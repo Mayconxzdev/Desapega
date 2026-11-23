@@ -530,6 +530,51 @@ export class MarketplaceAdapter {
   }
 
   /**
+   * Sessão de trabalho autenticada, exclusiva e restrita à operação autorizada.
+   * O chamador não pode fornecer uma URL arbitrária nem ativar homologação via payload.
+   */
+  async runAuthenticatedOperation(operation, opts = {}) {
+    const supported = new Set(['publish', 'readInbox', 'sendMessage', 'updateAvailability', 'editListing']);
+    if (!supported.has(operation)) throw new Error('Operação não suportada');
+    const approved = opts.authorization ?? {};
+    if (this.platform.id !== 'lab' && (!approved.livePublishingEnabled || !approved.approved ||
+        !approved.validatedAdapter || !approved.complianceApproved ||
+        !Array.isArray(approved.homologatedOperations) || !approved.homologatedOperations.includes(operation))) {
+      return { status: 'assisted_required', reason: 'Operação não autorizada/homologada.' };
+    }
+    const statePath = opts.storageStatePath ?? path.join(this.dataDir, 'sessions', `${this.platform.id}.state.enc`);
+    if (this.platform.id !== 'lab' && !fs.existsSync(statePath)) {
+      return { status: 'assisted_required', reason: 'Conecte a conta primeiro.' };
+    }
+    const state = fs.existsSync(statePath) ? await this.#loadEncryptedStorageState(statePath) : null;
+    // Uma conversa precisa ser identificada antes de navegar; nunca responder à aba que estiver aberta.
+    if (this.platform.id !== 'lab' && operation === 'sendMessage') {
+      return { status: 'assisted_required', reason: 'A identificação e navegação verificadas de conversas reais ainda precisam de homologação.' };
+    }
+    if (this.platform.id !== 'lab' && ['updateAvailability', 'editListing'].includes(operation)) {
+      return { status: 'assisted_required', reason: 'Alteração de anúncio requer identificação e confirmação independentes ainda não homologadas.' };
+    }
+    if (this.platform.id !== 'lab' && operation === 'publish' && !opts.skill?.steps?.length) {
+      return { status: 'assisted_required', reason: 'Não há procedimento de publicação validado para esta conta.' };
+    }
+    const {result} = await this.engine.withSession(this.platform.id, async ({page}) => {
+      await page.goto(this.platform.sellingUrl, {waitUntil:'domcontentloaded',timeout:30000});
+      if (!isAllowedUrl(this.platform.id,page.url()) || (await detectSecurityChallenge(page)).detected ||
+          !(await this.#hasAuthIndicator(page))) {
+        return {status:'assisted_required', reason:'Sessão não autenticada ou verificação de segurança necessária.'};
+      }
+      const url = operation === 'publish' ? this.platform.publishUrl :
+        ['readInbox','sendMessage'].includes(operation) ? this.platform.inboxUrl : this.platform.sellingUrl;
+      await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+      if (!isAllowedUrl(this.platform.id,page.url()) || (await detectSecurityChallenge(page)).detected) {
+        return {status:'assisted_required',reason:'Página não autorizada ou verificação de segurança necessária.'};
+      }
+      return await this[operation]({...opts,...approved,page,fallbackToAssisted:true});
+    },{headless:false,owner:`operation:${operation}`,storageState:state});
+    return result;
+  }
+
+  /**
    * Prepara o formulário de anúncio na plataforma usando passos ensinados ou seletores padrão.
    */
   async prepareForm({ page, product = null, draft = null, skill = null, params = null } = {}) {
@@ -691,7 +736,7 @@ export class MarketplaceAdapter {
     }
 
     if (skill?.steps?.length) {
-      await replaySteps(page, {
+      const replayResult = await replaySteps(page, {
         platform: this.platform.id,
         steps: skill.steps,
         params: {
@@ -703,7 +748,9 @@ export class MarketplaceAdapter {
         },
         engine: this.engine,
       });
+      if (replayResult.status !== 'replayed') return replayResult;
     } else {
+      if (this.platform.id !== 'lab') return { status:'assisted_required', reason:'Publicação sem procedimento validado não é permitida.' };
       const pubBtn = page.locator(this.selectors.publishButton);
       if ((await pubBtn.count()) >= 1) {
         await pubBtn.click({ timeout: 10000 });
@@ -935,6 +982,11 @@ export class MarketplaceAdapter {
     for (let i = 0; i < total; i++) {
       const text = (await threadsLoc.nth(i).innerText?.().catch(() => '')) ?? '';
       threads.push({ index: i, preview: String(text).trim().slice(0, 200) });
+    }
+    // Previews are not buyer messages. Do not present them as a synchronized inbox.
+    if (this.platform.id !== 'lab') {
+      return { platform:this.platform.id,status:'assisted_required',threads:[],
+        reason:'Leitura de prévias disponível, mas identificação estável de mensagens e produtos ainda não homologada.' };
     }
     return { platform: this.platform.id, threads };
   }

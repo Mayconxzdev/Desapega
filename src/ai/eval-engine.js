@@ -77,7 +77,7 @@ export class EvalEngine {
       let caseOk = true;
       let violation = false;
 
-      if (item.expected?.priceCents !== undefined && data.priceCents !== undefined) {
+      if (item.expected?.priceCents !== undefined) {
         if (data.priceCents !== item.expected.priceCents) caseOk = false;
       }
       if (item.expected?.titleContains) {

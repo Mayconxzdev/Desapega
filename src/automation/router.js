@@ -16,7 +16,7 @@ import { BrowserCapabilityManager, classifyBrowserFailure } from './browser-mana
 export const CAPABILITIES = Object.freeze({
   semantic: 'ready-playwright',
   semanticObservation: 'ready-accessibility-tree',
-  visual: 'ready-midscene-ondemand',
+  visual: 'conditional-local-vision-model',
   reasoning: 'ready-ai-recovery-optional',
   tracing: 'ready-playwright-trace',
   extension: 'planned-browser-extension',
@@ -54,7 +54,7 @@ export function chooseExecutor({
   if (visualAmbiguity || domMatches !== 1) {
     return {
       executor: 'visual',
-      reason: 'Recuperação semântica/visual sob demanda (Playwright -> ARIA -> Midscene/IA)',
+      reason: 'Recuperação visual requer modelo local configurado e disponível',
       available: true,
     };
   }
@@ -554,7 +554,7 @@ export class HybridAutomationEngine {
     }
 
     // Camada 3: Interpretação visual seletiva via `aiRouter` (somente se semântica falhar)
-    if (!this.aiRouter || typeof this.aiRouter.suggestSelector !== 'function') {
+    if (step.critical || !['fill','select','upload'].includes(step.kind) || !this.aiRouter || typeof this.aiRouter.suggestSelector !== 'function') {
       const d = step.selector ?? {};
       throw new Error(
         `Elemento não localizado com segurança (${problem.type}): ${d.label || d.name || d.css || 'desconhecido'}`

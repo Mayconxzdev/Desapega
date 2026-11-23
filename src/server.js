@@ -10,7 +10,7 @@ import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
 import { SALES_POLICY } from './policy.js';
-import { CAPABILITIES } from './automation/router.js';
+import { CAPABILITIES, HybridAutomationEngine } from './automation/router.js';
 import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
 import * as security from './security.js';
 import { runDiagnostics } from './diagnostics.js';
@@ -125,8 +125,9 @@ function safeDistFile(distRoot, routePath) {
 export function createApplication(config = appConfig(), deps = {}) {
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
-  const teach = deps.teach ?? new TeachService(store, config);
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
+  const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter });
+  const teach = deps.teach ?? new TeachService(store, config, { engine });
   const whatsapp =
     deps.whatsapp ??
     new WhatsAppChannel({ store, security, dataDir: config.dataDir });
@@ -142,85 +143,71 @@ export function createApplication(config = appConfig(), deps = {}) {
     if (!adapterCache.has(platformId)) {
       adapterCache.set(
         platformId,
-        new MarketplaceAdapter(platformId, { config, security, dataDir: config.dataDir }),
+        new MarketplaceAdapter(platformId, { config, security, store, engine, dataDir: config.dataDir }),
       );
     }
     return adapterCache.get(platformId);
   };
 
+  // Authorization comes from the local approved configuration, never from arbitrary job payload.
+  const runOperation = async (job, operation, input = {}) => {
+    const adapter = getAdapter(job.platform);
+    const saved = store.getAccountSession(job.platform);
+    const ops = store.getSetting('homologation.platforms', {})?.[job.platform]?.homologatedOperations;
+    const homologatedOperations = Array.isArray(ops) ? ops : [];
+    const authorized = Boolean(config.livePublishingEnabled && homologatedOperations.includes(operation));
+    if (job.platform !== 'lab' && !authorized) {
+      return {status:'assisted_required',reason:'Operação não homologada ou desabilitada.'};
+    }
+    return adapter.runAuthenticatedOperation(operation, {
+      ...input,
+      storageStatePath:saved?.storageStatePath || null,
+      authorization:{approved:authorized,validatedAdapter:authorized,complianceApproved:authorized,
+        livePublishingEnabled:authorized,homologatedOperations},
+    });
+  };
+
   const workerHandlers = {
-    async publishListing(job, { product }) {
-      const adapter = getAdapter(job.platform);
-      const storageState = store.getAccountSession(job.platform);
-      const result = await adapter.publish(product, { storageState, ...job.payload });
-      if (whatsapp.status === 'connected' && whatsapp.authorizedSellerPhone && result?.externalUrl) {
-        whatsapp
-          .sendMessage(
-            whatsapp.authorizedSellerPhone,
-            `Anúncio publicado na ${job.platform.toUpperCase()}: ${product.title} (${result.externalUrl})`,
-          )
-          .catch(() => {});
+    async publishListing(job, { product, draft }) {
+      const skill = job.payload?.skillId ? store.getSkill(job.payload.skillId) :
+        store.listSkills({platform:job.platform,operation:'publish'}).find(s=>s.status==='reviewed');
+      if (skill && (skill.platform !== job.platform || skill.operation !== 'publish' || skill.status !== 'reviewed')) {
+        return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
-      return result;
+      return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill});
     },
     async syncInbox(job) {
-      const adapter = getAdapter(job.platform);
-      const storageState = store.getAccountSession(job.platform);
-      const resInbox = await adapter.readInbox({ storageState, fallbackToAssisted: true });
-      if (resInbox?.status === 'assisted_required') {
-        return { synced: 0, status: 'assisted_required', reason: resInbox.reason };
-      }
-      const threads = Array.isArray(resInbox) ? resInbox : (resInbox?.threads || []);
-      const processed = [];
+      const result = await runOperation(job,'readInbox');
+      if (result?.status === 'assisted_required') return result;
+      const threads = Array.isArray(result?.threads) ? result.threads : [];
+      let synced = 0;
       for (const msg of threads) {
-        if (!msg?.productId) continue;
-        const res = await negotiation.processIncomingBuyerMessage({
-          platform: job.platform,
-          conversationExternalId: msg.conversationExternalId || msg.threadId,
-          messageExternalId: msg.messageExternalId || msg.id,
-          productId: msg.productId,
-          listingId: msg.listingId || null,
-          buyerName: msg.buyerName || 'Comprador',
-          buyerHandle: msg.buyerHandle || '',
-          text: msg.text || '',
+        if (!msg.productId || !msg.conversationExternalId || !msg.messageExternalId || !msg.text) continue;
+        const outcome = await negotiation.processIncomingBuyerMessage({
+          platform:job.platform,conversationExternalId:msg.conversationExternalId,
+          messageExternalId:msg.messageExternalId,productId:msg.productId,listingId:msg.listingId || null,
+          buyerName:msg.buyerName || 'Comprador',buyerHandle:msg.buyerHandle || '',text:msg.text,
         });
-        processed.push(res);
-        if (res && !res.duplicated && !res.approval && res.reply && typeof store.addJob === 'function') {
-          store.addJob({
-            productId: msg.productId,
-            platform: job.platform,
-            kind: 'reply-buyer',
-            idempotencyKey: `auto-reply:${res.conversation.id}:${msg.messageExternalId || msg.id}`,
-            payload: { conversationId: res.conversation.id, body: res.reply },
-          });
+        synced++;
+        if (outcome && !outcome.duplicated && !outcome.approval && outcome.reply) {
+          store.addJob({productId:msg.productId,platform:job.platform,kind:'reply-buyer',
+            idempotencyKey:`auto-reply:${outcome.conversation.id}:${msg.messageExternalId}`,
+            payload:{conversationId:outcome.conversation.id,body:outcome.reply}});
         }
       }
-      return { synced: processed.length };
+      return {synced};
     },
     async replyBuyer(job) {
-      const adapter = getAdapter(job.platform);
-      const storageState = store.getAccountSession(job.platform);
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
-      return adapter.sendMessage({
-        threadId: conv?.externalId || job.payload?.conversationExternalId,
-        text: job.payload?.body ?? job.payload?.text ?? '',
-        fallbackToAssisted: true,
-        storageState,
-      });
+      return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,
+        text:job.payload?.body ?? job.payload?.text ?? ''});
     },
     async updateListing(job) {
-      const adapter = getAdapter(job.platform);
-      const storageState = store.getAccountSession(job.platform);
-      return adapter.updateAvailability({
-        listingId: job.payload?.listingId,
-        availability: job.payload?.availability,
-        fallbackToAssisted: true,
-        storageState,
-      });
+      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,availability:job.payload?.availability});
     },
   };
 
-  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers });
+  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp });
   const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker });
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
 
@@ -660,7 +647,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         // WhatsApp
         if (route === '/api/whatsapp/connect') {
           const sellerPhone = b.authorizedSellerPhone ?? b.sellerPhone;
-          if (sellerPhone) whatsapp.setAuthorizedSellerPhone(sellerPhone);
+          if (sellerPhone !== undefined && sellerPhone !== null) whatsapp.setAuthorizedSellerPhone(String(sellerPhone));
           if (typeof b.dedicatedMode === 'boolean') whatsapp.setDedicatedMode(b.dedicatedMode);
           const status = await whatsapp.connect({ mode: b.mode || 'qr', phoneNumber: b.phoneNumber ?? b.phone ?? '' });
           return json(res, 200, status);
@@ -920,7 +907,9 @@ export function createApplication(config = appConfig(), deps = {}) {
             syncTimer = setInterval(() => {
               if (worker.isPaused()) return;
               try {
-                const connected = store.listAccounts().filter((a) => a.status === 'connected');
+                const allowed = store.getSetting('homologation.platforms', {}) || {};
+                const connected = store.listAccounts().filter(a => a.status === 'connected' &&
+                  config.livePublishingEnabled && allowed[a.platform]?.homologatedOperations?.includes('readInbox'));
                 for (const acc of connected) {
                   store.addJob({
                     platform: acc.platform,
