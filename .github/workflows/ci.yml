@@ -50,13 +50,14 @@ jobs:
             }
           }
 
-      - name: Executar suíte de testes completa
-        run: node --test --test-concurrency=1 tests/*.test.js
-
-      - name: Compilar frontend e sidecar
+      - name: Preparar Chromium, frontend e sidecar
         run: |
+          npx playwright install chromium
           npm --prefix frontend run build
           node scripts/build-sidecar.mjs
+
+      - name: Executar suíte de testes completa
+        run: node --test --test-concurrency=1 tests/*.test.js
 
   tauri-windows-build:
     name: Build Tauri Windows (sem credenciais reais)
@@ -84,3 +85,11 @@ jobs:
           npm --prefix frontend run build
           node scripts/build-sidecar.mjs
           npx tauri build --target x86_64-pc-windows-msvc
+
+
+      - name: Disponibilizar instalador para homologação
+        uses: actions/upload-artifact@v4
+        with:
+          name: desapega-windows-candidate
+          path: src-tauri/target/**/bundle/nsis/*.exe
+          if-no-files-found: error

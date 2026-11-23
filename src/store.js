@@ -799,11 +799,12 @@ export class Store {
       const stuck = this.db.prepare("SELECT * FROM jobs WHERE status = 'running'").all();
       const recovered = [];
       for (const job of stuck) {
-        const nextStatus = job.attempts >= maxAttempts ? 'failed' : 'queued';
+        const externalMutation = ['publish-listing', 'reply-buyer', 'update-listing'].includes(job.kind);
+        const nextStatus = externalMutation ? 'awaiting_verification' : job.attempts >= maxAttempts ? 'failed' : 'queued';
         const errorMsg =
           nextStatus === 'failed'
             ? 'Limite máximo de tentativas excedido após interrupção.'
-            : 'Tarefa recuperada automaticamente após reinício.';
+            : externalMutation ? 'Operação interrompida: aguarda confirmação externa antes de repetir.' : 'Tarefa recuperada automaticamente após reinício.';
         this.db
           .prepare('UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?')
           .run(nextStatus, errorMsg, now(), job.id);

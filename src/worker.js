@@ -115,12 +115,20 @@ export class WorkerQueue {
     const reconciled = [];
     for (const job of waiting) {
       let alreadyDone = false;
+      let confirmedAbsent = false;
       let externalUrl = null;
       if (typeof this.handlers.verifyOperation === 'function') {
-        const check = await this.handlers.verifyOperation(job, { store: this.store });
-        alreadyDone = Boolean(check?.verified);
-        externalUrl = check?.externalUrl || null;
-      } else if (job.kind === 'publish-listing' && this.adapters?.[job.platform]) {
+        try {
+          const check = await this.handlers.verifyOperation(job, { store: this.store });
+          alreadyDone = check?.verified === true;
+          confirmedAbsent = check?.confirmedAbsent === true && !alreadyDone;
+          externalUrl = check?.externalUrl || null;
+          if (job.kind === 'publish-listing' && !externalUrl) alreadyDone = false;
+        } catch {
+          // Falha de consulta não prova ausência.
+          continue;
+        }
+      } else if (job.platform === 'lab' && job.kind === 'publish-listing' && this.adapters?.[job.platform]) {
         try {
           const page = await this._resolvePage(job);
           const product = job.productId ? this.store.getProduct(job.productId) : null;
@@ -149,9 +157,11 @@ export class WorkerQueue {
           this.store.setJobStatus(job.id, 'completed');
         }
         reconciled.push({ job: this.store.getJob(job.id), outcome: 'verified_done' });
-      } else {
-        this.store.setJobStatus(job.id, 'queued', 'Reconciliado: ação anterior não confirmada; pronto para nova tentativa.');
+      } else if (confirmedAbsent) {
+        this.store.setJobStatus(job.id, 'queued', 'Ausência da ação anterior confirmada pelo verificador.');
         reconciled.push({ job: this.store.getJob(job.id), outcome: 'requeued' });
+      } else {
+        reconciled.push({ job: this.store.getJob(job.id), outcome: 'still_uncertain' });
       }
     }
     return reconciled;
@@ -270,7 +280,10 @@ export class WorkerQueue {
       }
 
       let nextStatus = 'failed';
-      if (cause === 'auth_challenge') {
+      // Uma exceção após início de operação externa não prova que ela não ocorreu.
+      if (['publish-listing', 'reply-buyer', 'update-listing'].includes(job.kind)) {
+        nextStatus = 'awaiting_verification';
+      } else if (cause === 'auth_challenge') {
         nextStatus = 'needs_attention';
       } else if (cause === 'selector_changed') {
         nextStatus = 'needs_teaching';
@@ -414,6 +427,10 @@ export class WorkerQueue {
     }
 
     const externalUrl = pubResult?.listingUrl || pubResult?.externalUrl || null;
+    if (!['published', 'already_published'].includes(pubResult?.status) || !externalUrl ||
+        (pubResult.status === 'published' && pubResult.evidence?.verified !== true)) {
+      return this._finishExternal(job, pubResult, false);
+    }
     const listing = this.store.updateListingStatus(draft.id, 'published', externalUrl);
     this.store.setJobStatus(job.id, 'published');
     this.store.recordEvidence({
@@ -431,11 +448,22 @@ export class WorkerQueue {
     };
   }
 
+  // Only explicit, verified results can complete external operations.
+  _finishExternal(job, result, verified) {
+    const blocked = result?.blocked || ['assisted_required', 'not_implemented', 'needs_human_approval'].includes(result?.status);
+    const status = blocked ? 'needs_attention' : verified ? 'completed' : 'awaiting_verification';
+    this.store.setJobStatus(job.id, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
+    this.store.recordEvidence({
+      entityType: 'job', entityId: job.id, action: job.kind, status,
+      details: { platform: job.platform, resultStatus: result?.status ?? 'unknown', verified: status === 'completed' },
+    });
+    return { job: this.store.getJob(job.id), result };
+  }
+
   async _handleSyncInbox(job) {
     if (typeof this.handlers.syncInbox === 'function') {
       const result = await this.handlers.syncInbox(job, { store: this.store, config: this.config });
-      this.store.setJobStatus(job.id, 'completed');
-      return { job: this.store.getJob(job.id), result };
+      return this._finishExternal(job, result, Number.isInteger(result?.synced) && result.synced >= 0 && !result.status);
     }
 
     const adapter = this.adapters?.[job.platform];
@@ -459,8 +487,9 @@ export class WorkerQueue {
 
     for (const thread of threads) {
       if (!this.negotiation) continue;
-      const productId = thread.productId || job.productId || defaultProduct?.id;
+      const productId = thread.productId || (job.platform === 'lab' ? job.productId || defaultProduct?.id : null);
       if (!productId) continue;
+      if (job.platform !== 'lab' && (!thread.conversationExternalId || !thread.messageExternalId)) continue;
 
       const convExtId = String(thread.conversationExternalId || thread.externalId || `thread-${thread.index ?? 0}`);
       const msgExtId = String(thread.messageExternalId || `${convExtId}:${thread.preview || thread.body || ''}`);
@@ -514,8 +543,7 @@ export class WorkerQueue {
   async _handleReplyBuyer(job) {
     if (typeof this.handlers.replyBuyer === 'function') {
       const result = await this.handlers.replyBuyer(job, { store: this.store, config: this.config });
-      this.store.setJobStatus(job.id, 'completed');
-      return { job: this.store.getJob(job.id), result };
+      return this._finishExternal(job, result, result?.status === 'sent' && result?.verified === true);
     }
 
     const adapter = this.adapters?.[job.platform];
@@ -540,6 +568,7 @@ export class WorkerQueue {
       return { job: this.store.getJob(job.id), blocked: true, reason: sendRes.reason };
     }
 
+    if (sendRes?.status !== 'sent' || sendRes?.verified !== true) return this._finishExternal(job, sendRes, false);
     this.store.setJobStatus(job.id, 'completed');
     this.store.recordEvidence({
       entityType: 'job',
@@ -554,8 +583,7 @@ export class WorkerQueue {
   async _handleUpdateListing(job) {
     if (typeof this.handlers.updateListing === 'function') {
       const result = await this.handlers.updateListing(job, { store: this.store, config: this.config });
-      this.store.setJobStatus(job.id, 'completed');
-      return { job: this.store.getJob(job.id), result };
+      return this._finishExternal(job, result, result?.status === 'availability_updated' && result?.verified === true);
     }
 
     const adapter = this.adapters?.[job.platform];
@@ -576,6 +604,7 @@ export class WorkerQueue {
       livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
     });
 
+    if (res?.status !== 'availability_updated' || res?.verified !== true) return this._finishExternal(job, res, false);
     if (job.payload?.listingId) {
       const mappedStatus = availability === 'active' ? 'published' : availability;
       if (['published', 'paused', 'sold'].includes(mappedStatus)) {
