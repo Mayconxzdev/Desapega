@@ -761,14 +761,18 @@ export function createApplication(config = appConfig(), deps = {}) {
             const engine = new evalMod.EvalEngine();
             const bench = await engine.runBenchmark(
               async (item) => {
-                const text = await aiRouter.chat([{ role: 'user', content: item.prompt }]);
-                return { text: typeof text === 'string' ? text : JSON.stringify(text || '') };
+                if (item.expected?.priceCents !== undefined) {
+                  const extracted = await aiRouter.extractJson(item.prompt,{title:'',priceCents:0});
+                  return {data:extracted.data,text:JSON.stringify(extracted.data),provider:extracted.provider,model:extracted.model};
+                }
+                const output = await aiRouter.chat([{ role: 'user', content: item.prompt }]);
+                return {text:typeof output==='string'?output:output?.text||'',provider:output?.provider,model:output?.model};
               },
               { modelId: b.modelId || status.activeProvider || 'deterministic' },
             );
             return json(res, 200, bench);
           }
-          return json(res, 200, { ok: true, mode: status.activeProvider, results: [] });
+          throw new HttpError('Motor de avaliação indisponível.',503);
         }
 
         // Backups

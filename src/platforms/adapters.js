@@ -917,6 +917,17 @@ export class MarketplaceAdapter {
     if (!isAllowedUrl(this.platform.id, page.url())) {
       throw new Error('Janela fora do domínio permitido');
     }
+    if (this.platform.id === 'lab' && listingId && /^[a-zA-Z0-9_-]+$/.test(String(listingId))) {
+      const listing = page.locator(`[data-listing-id="${listingId}"]`);
+      if (await listing.count() === 1) {
+        const control = listing.locator(`button[data-set-availability="${availability}"]`);
+        if (await control.count() === 1) {
+          await control.click({timeout:10000});
+          const verified = await listing.getAttribute('data-availability') === availability;
+          return {status:verified?'availability_updated':'awaiting_verification',verified,listingId,availability,platform:'lab'};
+        }
+      }
+    }
     if (arguments[0]?.skill?.steps?.length) {
       const replayRes = await replaySteps(page, {
         platform: this.platform.id,

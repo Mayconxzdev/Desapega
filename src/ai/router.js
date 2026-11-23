@@ -245,6 +245,7 @@ export class AiRouter {
       ...(cloudOptIn !== undefined ? { cloudOptIn: Boolean(cloudOptIn) } : {}),
       ...(models.ollamaModel ? { ollamaModel: models.ollamaModel } : {}),
       ...(models.lmstudioModel ? { lmstudioModel: models.lmstudioModel } : {}),
+      ...(typeof models.visionModel === 'string' ? {visionModel: models.visionModel.trim()} : {}),
       ...(models.openaiModel ? { openaiModel: models.openaiModel } : {}),
       ...(models.geminiModel ? { geminiModel: models.geminiModel } : {}),
       ...(models.anthropicModel ? { anthropicModel: models.anthropicModel } : {}),
@@ -333,7 +334,7 @@ export class AiRouter {
     const allowedCloud = ['gemini','openai','anthropic'].filter(p=>keys[p]);
     const local = totalRamBytes >= LOW_RAM_BYTES ? ['ollama','lmstudio'].filter(p=>p==='ollama'?ollama.available:lmstudio.available) : [];
     const eligible = [...local,...allowedCloud];
-    const chain = requested === 'deterministic' && !opts.provider ? [] :
+    const chain = requested === 'deterministic' || cfg.preferredMode === 'deterministic' ? [] :
       [...new Set([requested,...eligible])].filter(p=>eligible.includes(p));
     const attempted = [];
     for (const provider of chain) {
@@ -367,7 +368,7 @@ export class AiRouter {
     if (!screenshotBase64 || screenshotBase64.length > 8_000_000 || step?.critical || !['fill','select','upload'].includes(step?.kind)) return null;
     const cfg=this._loadConfig();
     const saved=this.store?.getSetting('ai.config',{}) || {};
-    const model=saved.visionModel;
+    const model=saved.visionModel || this.registry.selectCandidate({requireVision:true})?.id;
     if (typeof model!=='string' || !model || cfg.preferredMode==='deterministic') return null;
     const candidates=[cfg.ollamaUrl,cfg.lmstudioUrl];
     for (const endpoint of candidates) {

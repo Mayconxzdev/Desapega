@@ -174,6 +174,17 @@ test('E2E Phase 7: fluxo completo de venda (WhatsApp -> /lab Playwright -> Inbox
     assert.equal(approvalCmd.action, 'offer_approved');
     assert.equal(store.getApproval(offerRes.approval.id).status, 'approved');
 
+    // Fixture visual de disponibilidade, com alvo explícito e verificação real de DOM.
+    await page.evaluate((id) => {
+      const listing=document.createElement('section');
+      listing.dataset.listingId=id;
+      listing.dataset.availability='active';
+      const sold=document.createElement('button');
+      sold.dataset.setAvailability='sold';
+      sold.textContent='Marcar vendido (laboratório)';
+      sold.addEventListener('click',()=>{listing.dataset.availability='sold';});
+      listing.appendChild(sold);document.body.appendChild(listing);
+    },labPub.listing.id);
     // Envia aceite ao comprador e atualiza anúncio para vendido
     store.addJob({
       productId: product.id,
@@ -193,6 +204,7 @@ test('E2E Phase 7: fluxo completo de venda (WhatsApp -> /lab Playwright -> Inbox
     assert.ok(closingResults.some((r) => r.job.kind === 'reply-buyer' && r.job.status === 'completed'));
     assert.ok(closingResults.some((r) => r.job.kind === 'update-listing' && r.job.status === 'completed'));
     assert.equal(store.getListing(labPub.listing.id).status, 'sold');
+    assert.equal(await page.locator(`[data-listing-id="${labPub.listing.id}"]`).getAttribute('data-availability'),'sold');
   } finally {
     if (browser) await browser.close();
     if (app) await app.close();
