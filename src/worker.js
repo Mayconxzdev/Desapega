@@ -1,24 +1,610 @@
-import { prepareListingCopy } from './policy.js';
+import { canCommitLiveAction, prepareListingCopy } from './policy.js';
+import { classifyFailureCause, getRetryPolicy } from './contracts.js';
+import { redactSecrets } from './security.js';
 
-/** Safe default worker: only prepares local drafts; no external publication. */
+const SUPPORTED_KINDS = new Set([
+  'prepare-listing',
+  'publish-listing',
+  'sync-inbox',
+  'reply-buyer',
+  'update-listing',
+]);
+
+/**
+ * Worker síncrono padrão: prepara rascunhos locais de forma segura sem publicação externa.
+ * Mantido para compatibilidade com chamadas síncronas e testes existentes.
+ */
 export function workOne(store) {
-  const job=store.claimNextJob();
+  if (store.getSetting('worker.paused', false)) return null;
+  const job = store.claimNextJob({ kinds: ['prepare-listing'] });
   if (!job) return null;
+
   try {
     if (job.kind !== 'prepare-listing') throw new Error('Tipo de tarefa não suportado');
-    const product=store.getProduct(job.productId);
+    const product = store.getProduct(job.productId);
     if (!product) throw new Error('Produto removido');
-    const copy=prepareListingCopy(product,job.platform);
-    const listing=store.saveListingDraft(product.id,job.platform,copy);
-    store.setJobStatus(job.id,'prepared');
-    return {job:store.getJob(job.id),listing};
+    const copy = prepareListingCopy(product, job.platform);
+    const listing = store.saveListingDraft(product.id, job.platform, copy);
+    store.setJobStatus(job.id, 'prepared');
+    return { job: store.getJob(job.id), listing };
   } catch (error) {
-    store.setJobStatus(job.id,'failed',String(error.message));
-    return {job:store.getJob(job.id),error:String(error.message)};
+    store.setJobStatus(job.id, 'failed', String(error.message));
+    return { job: store.getJob(job.id), error: String(error.message) };
   }
 }
-export function workAll(store,limit=30) {
-  const results=[];
-  for(let i=0;i<limit;i++) { const r=workOne(store); if(!r) break; results.push(r); }
+
+export function workAll(store, limit = 30) {
+  const results = [];
+  for (let i = 0; i < limit; i++) {
+    const r = workOne(store);
+    if (!r) break;
+    results.push(r);
+  }
   return results;
+}
+
+/**
+ * Fila persistente com suporte a pausa/retomada, recuperação pós-queda,
+ * idempotência, pré-checagem anti-duplicidade e execução dos 5 tipos de tarefa.
+ */
+export class WorkerQueue {
+  constructor({
+    store,
+    config = {},
+    handlers = {},
+    adapters = {},
+    policy = null,
+    negotiation = null,
+    whatsapp = null,
+    teachService = null,
+    getPage = null,
+    circuitBreakerThreshold = 3,
+    circuitCooldownMs = 30_000,
+  }) {
+    if (!store) throw new Error('Store é obrigatório para o WorkerQueue.');
+    this.store = store;
+    this.config = config;
+    this.handlers = handlers;
+    this.adapters = adapters;
+    this.policy = policy;
+    this.negotiation = negotiation;
+    this.whatsapp = whatsapp;
+    this.teachService = teachService;
+    this.getPage = getPage;
+    this.circuitBreakerThreshold = circuitBreakerThreshold;
+    this.circuitCooldownMs = circuitCooldownMs;
+    this._circuitBreakers = new Map(); // `${platform}:${kind}` -> { failures, openUntil }
+  }
+
+  _circuitKey(platform, kind) {
+    return `${platform}:${kind}`;
+  }
+
+  isCircuitOpen(platform, kind) {
+    const entry = this._circuitBreakers.get(this._circuitKey(platform, kind));
+    if (!entry || !entry.openUntil) return false;
+    if (Date.now() >= entry.openUntil) {
+      this._circuitBreakers.delete(this._circuitKey(platform, kind));
+      return false;
+    }
+    return true;
+  }
+
+  resetCircuit(platform, kind) {
+    this._circuitBreakers.delete(this._circuitKey(platform, kind));
+  }
+
+  _recordCircuitFailure(platform, kind) {
+    const key = this._circuitKey(platform, kind);
+    const prev = this._circuitBreakers.get(key) || { failures: 0, openUntil: null };
+    const failures = prev.failures + 1;
+    const openUntil = failures >= this.circuitBreakerThreshold ? Date.now() + this.circuitCooldownMs : null;
+    this._circuitBreakers.set(key, { failures, openUntil });
+    if (openUntil) {
+      this.store.audit('worker.circuit_opened', { platform, kind, failures, cooldownMs: this.circuitCooldownMs });
+    }
+    return { failures, openUntil };
+  }
+
+  /**
+   * Reconcilia tarefas em `awaiting_verification` antes de qualquer retentativa,
+   * evitando republicação ou reenvio duplicado após queda de rede.
+   */
+  async reconcileAwaitingVerification() {
+    const waiting = this.store.listJobs({ status: 'awaiting_verification' });
+    const reconciled = [];
+    for (const job of waiting) {
+      let alreadyDone = false;
+      let externalUrl = null;
+      if (typeof this.handlers.verifyOperation === 'function') {
+        const check = await this.handlers.verifyOperation(job, { store: this.store });
+        alreadyDone = Boolean(check?.verified);
+        externalUrl = check?.externalUrl || null;
+      } else if (job.kind === 'publish-listing' && this.adapters?.[job.platform]) {
+        try {
+          const page = await this._resolvePage(job);
+          const product = job.productId ? this.store.getProduct(job.productId) : null;
+          if (page && product) {
+            const existing = await this.adapters[job.platform].listListings({ page });
+            const match = existing.find(
+              (item) => item.title && item.title.trim().toLowerCase() === product.title.trim().toLowerCase(),
+            );
+            if (match) {
+              alreadyDone = true;
+              externalUrl = match.url || null;
+            }
+          }
+        } catch {
+          // Mantém awaiting_verification se não foi possível confirmar.
+          continue;
+        }
+      }
+
+      if (alreadyDone) {
+        if (job.kind === 'publish-listing' && job.productId) {
+          const draft = this.store.getListingByProductAndPlatform(job.productId, job.platform);
+          if (draft) this.store.updateListingStatus(draft.id, 'published', externalUrl);
+          this.store.setJobStatus(job.id, 'published');
+        } else {
+          this.store.setJobStatus(job.id, 'completed');
+        }
+        reconciled.push({ job: this.store.getJob(job.id), outcome: 'verified_done' });
+      } else {
+        this.store.setJobStatus(job.id, 'queued', 'Reconciliado: ação anterior não confirmada; pronto para nova tentativa.');
+        reconciled.push({ job: this.store.getJob(job.id), outcome: 'requeued' });
+      }
+    }
+    return reconciled;
+  }
+
+  /**
+   * Recupera tarefas que ficaram presas em 'running' durante uma interrupção anterior.
+   */
+  recoverOnStartup({ maxAttempts = 5 } = {}) {
+    return this.store.recoverInterruptedJobs({ maxAttempts });
+  }
+
+  isPaused() {
+    return Boolean(this.store.getSetting('worker.paused', false));
+  }
+
+  pause(reason = 'Pausado manualmente') {
+    this.store.setSetting('worker.paused', true);
+    this.store.audit('worker.paused', { reason });
+    return { paused: true, reason };
+  }
+
+  resume() {
+    this.store.setSetting('worker.paused', false);
+    this.store.audit('worker.resumed', {});
+    return { paused: false };
+  }
+
+  getStatus() {
+    const jobs = this.store.listJobs();
+    const counts = { queued: 0, running: 0, prepared: 0, completed: 0, published: 0, failed: 0, needs_attention: 0 };
+    for (const j of jobs) {
+      if (j.status in counts) counts[j.status] += 1;
+    }
+    return {
+      paused: this.isPaused(),
+      total: jobs.length,
+      counts,
+    };
+  }
+
+  async _notifySeller(text) {
+    if (this.whatsapp && this.whatsapp.status === 'connected' && this.whatsapp.authorizedSellerPhone) {
+      try {
+        await this.whatsapp.sendMessage(this.whatsapp.authorizedSellerPhone, text);
+      } catch {
+        // Não interrompe o fluxo principal se a notificação falhar.
+      }
+    }
+  }
+
+  _isOperationAllowed(platform, operation, jobPayload = {}) {
+    if (platform === 'lab') return true;
+    const homologations = this.store.getSetting('homologation.platforms', {}) || {};
+    const platformOps = homologations[platform]?.homologatedOperations;
+    const opHomologated = Array.isArray(platformOps) ? platformOps.includes(operation) : false;
+
+    const approved = Boolean((this.config.livePublishingEnabled || opHomologated) && (jobPayload.approved ?? true));
+    return canCommitLiveAction({
+      platform,
+      approved,
+      validatedAdapter: Boolean(jobPayload.validatedAdapter ?? opHomologated),
+      complianceApproved: Boolean(jobPayload.complianceApproved ?? opHomologated),
+    });
+  }
+
+  async _resolvePage(job) {
+    if (job.payload?.page) return job.payload.page;
+    if (typeof this.getPage === 'function') {
+      return await this.getPage(job.platform, job);
+    }
+    return null;
+  }
+
+  /**
+   * Executa a próxima tarefa elegível da fila.
+   */
+  async processNext() {
+    if (this.isPaused()) return null;
+
+    const job = this.store.claimNextJob();
+    if (!job) return null;
+
+    if (this.isCircuitOpen(job.platform, job.kind)) {
+      const reason = `Circuit breaker aberto para ${job.platform}:${job.kind}; tarefa aguardando resfriamento.`;
+      this.store.setJobStatus(job.id, 'queued', reason);
+      return { job: this.store.getJob(job.id), circuitOpen: true, reason };
+    }
+
+    try {
+      if (!SUPPORTED_KINDS.has(job.kind)) {
+        throw new Error(`Tipo de tarefa não suportado: ${job.kind}`);
+      }
+
+      let outcome = null;
+      if (job.kind === 'prepare-listing') {
+        outcome = await this._handlePrepareListing(job);
+      } else if (job.kind === 'publish-listing') {
+        outcome = await this._handlePublishListing(job);
+      } else if (job.kind === 'sync-inbox') {
+        outcome = await this._handleSyncInbox(job);
+      } else if (job.kind === 'reply-buyer') {
+        outcome = await this._handleReplyBuyer(job);
+      } else if (job.kind === 'update-listing') {
+        outcome = await this._handleUpdateListing(job);
+      }
+      this.resetCircuit(job.platform, job.kind);
+      return outcome;
+    } catch (error) {
+      const msg = String(error?.message || error);
+      const cause = classifyFailureCause(error);
+      const retryPolicy = getRetryPolicy(cause);
+
+      if (retryPolicy.countsForCircuit) {
+        this._recordCircuitFailure(job.platform, job.kind);
+      }
+
+      let nextStatus = 'failed';
+      if (cause === 'auth_challenge') {
+        nextStatus = 'needs_attention';
+      } else if (cause === 'selector_changed') {
+        nextStatus = 'needs_teaching';
+      } else if (retryPolicy.retryable && job.attempts < retryPolicy.maxAttempts) {
+        nextStatus =
+          (job.kind === 'publish-listing' || job.kind === 'reply-buyer') && cause === 'network'
+            ? 'awaiting_verification'
+            : 'queued';
+      }
+
+      this.store.setJobStatus(job.id, nextStatus, msg);
+      this.store.recordEvidence({
+        entityType: 'job',
+        entityId: job.id,
+        action: job.kind,
+        status: nextStatus,
+        details: redactSecrets({ error: msg, cause, attempts: job.attempts, retryable: retryPolicy.retryable }),
+      });
+      return { job: this.store.getJob(job.id), error: msg, cause };
+    }
+    return null;
+  }
+
+  async _handlePrepareListing(job) {
+    const product = this.store.getProduct(job.productId);
+    if (!product) throw new Error('Produto removido');
+    const copyFn = this.policy?.prepareListingCopy || prepareListingCopy;
+    const copy = job.platform === 'lab'
+      ? {
+          title: product.title,
+          priceCents: product.priceCents,
+          description: product.description,
+          location: product.location,
+          photos: [...product.photos],
+          platform: 'lab',
+        }
+      : copyFn(product, job.platform);
+
+    const listing = this.store.saveListingDraft(product.id, job.platform, copy);
+    this.store.setJobStatus(job.id, 'prepared');
+    this.store.recordEvidence({
+      entityType: 'job',
+      entityId: job.id,
+      action: 'prepare-listing',
+      status: 'prepared',
+      details: { listingId: listing.id, platform: job.platform },
+    });
+    return { job: this.store.getJob(job.id), listing };
+  }
+
+  async _handlePublishListing(job) {
+    const product = this.store.getProduct(job.productId);
+    if (!product) throw new Error('Produto removido');
+
+    // Pré-checagem local para evitar anúncio duplicado na mesma plataforma.
+    const existingLocal = this.store.getListingByProductAndPlatform(product.id, job.platform);
+    if (existingLocal && existingLocal.status === 'published' && existingLocal.externalUrl) {
+      this.store.setJobStatus(job.id, 'published');
+      return { job: this.store.getJob(job.id), listing: existingLocal, deduplicated: true };
+    }
+
+    // Pré-checagem remota antes de retry (attempts > 1) via handler customizado.
+    if (job.attempts > 1 && typeof this.handlers.checkExistingListing === 'function') {
+      const remoteExisting = await this.handlers.checkExistingListing(job, { product, store: this.store });
+      if (remoteExisting?.externalUrl) {
+        const draft = existingLocal || this.store.saveListingDraft(product.id, job.platform, product);
+        const updated = this.store.updateListingStatus(draft.id, 'published', remoteExisting.externalUrl);
+        this.store.setJobStatus(job.id, 'published');
+        this.store.recordEvidence({
+          entityType: 'listing',
+          entityId: updated.id,
+          action: 'publish-deduplicated',
+          status: 'published',
+          details: { externalUrl: remoteExisting.externalUrl, attempts: job.attempts },
+        });
+        return { job: this.store.getJob(job.id), listing: updated, deduplicated: true };
+      }
+    }
+
+    const allowed = this._isOperationAllowed(job.platform, 'publish', job.payload);
+    if (!allowed) {
+      const reason = 'Publicação ao vivo bloqueada: aguardando habilitação e homologação.';
+      this.store.setJobStatus(job.id, 'needs_attention', reason);
+      this.store.recordEvidence({
+        entityType: 'job',
+        entityId: job.id,
+        action: 'publish-blocked',
+        status: 'needs_attention',
+        details: { platform: job.platform, reason },
+      });
+      return { job: this.store.getJob(job.id), blocked: true, reason };
+    }
+
+    const draft =
+      existingLocal ||
+      this.store.saveListingDraft(
+        product.id,
+        job.platform,
+        job.platform === 'lab'
+          ? { title: product.title, priceCents: product.priceCents, description: product.description, location: product.location, photos: [...product.photos], platform: 'lab' }
+          : prepareListingCopy(product, job.platform),
+      );
+
+    let pubResult;
+    if (typeof this.handlers.publishListing === 'function') {
+      pubResult = await this.handlers.publishListing(job, { product, draft, store: this.store, config: this.config });
+    } else if (this.adapters?.[job.platform]) {
+      const adapter = this.adapters[job.platform];
+      const page = await this._resolvePage(job);
+      const skill = job.payload?.skillId
+        ? this.store.getSkill(job.payload.skillId)
+        : this.store.listSkills({ platform: job.platform, operation: 'publish' }).find((s) => s.status === 'reviewed') || null;
+      pubResult = await adapter.publish({
+        page,
+        product,
+        draft: draft.data,
+        skill,
+        approved: true,
+        validatedAdapter: true,
+        complianceApproved: true,
+        livePublishingEnabled: true,
+        retryAfterFailure: job.attempts > 1,
+      });
+    } else {
+      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador publishListing não conectado.');
+      return { job: this.store.getJob(job.id), skipped: true };
+    }
+
+    if (pubResult?.blocked || pubResult?.status === 'assisted_required') {
+      const reason = pubResult.reason || 'Verificação de segurança ou intervenção humana necessária.';
+      this.store.setJobStatus(job.id, 'needs_attention', reason);
+      this.store.recordEvidence({
+        entityType: 'job',
+        entityId: job.id,
+        action: 'publish-assisted-required',
+        status: 'needs_attention',
+        details: { platform: job.platform, reason },
+      });
+      await this._notifySeller(`Atenção necessária na publicação de "${product.title}" (${job.platform}): ${reason}`);
+      return { job: this.store.getJob(job.id), blocked: true, reason };
+    }
+
+    const externalUrl = pubResult?.listingUrl || pubResult?.externalUrl || null;
+    const listing = this.store.updateListingStatus(draft.id, 'published', externalUrl);
+    this.store.setJobStatus(job.id, 'published');
+    this.store.recordEvidence({
+      entityType: 'listing',
+      entityId: listing.id,
+      action: 'publish-listing',
+      status: 'published',
+      details: { externalUrl: listing.externalUrl, deduplicated: Boolean(pubResult?.deduplicated) },
+    });
+    await this._notifySeller(`Anúncio publicado em ${job.platform}: "${product.title}" (${externalUrl || 'sem URL'}).`);
+    return {
+      job: this.store.getJob(job.id),
+      listing,
+      deduplicated: Boolean(pubResult?.deduplicated),
+    };
+  }
+
+  async _handleSyncInbox(job) {
+    if (typeof this.handlers.syncInbox === 'function') {
+      const result = await this.handlers.syncInbox(job, { store: this.store, config: this.config });
+      this.store.setJobStatus(job.id, 'completed');
+      return { job: this.store.getJob(job.id), result };
+    }
+
+    const adapter = this.adapters?.[job.platform];
+    if (!adapter) {
+      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador syncInbox não conectado.');
+      return { job: this.store.getJob(job.id), skipped: true };
+    }
+
+    const page = await this._resolvePage(job);
+    const inbox = await adapter.readInbox({
+      page,
+      approved: true,
+      validatedAdapter: true,
+      complianceApproved: true,
+      livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
+    });
+
+    const threads = Array.isArray(inbox?.threads) ? inbox.threads : [];
+    const processed = [];
+    const defaultProduct = this.store.listProducts()[0] || null;
+
+    for (const thread of threads) {
+      if (!this.negotiation) continue;
+      const productId = thread.productId || job.productId || defaultProduct?.id;
+      if (!productId) continue;
+
+      const convExtId = String(thread.conversationExternalId || thread.externalId || `thread-${thread.index ?? 0}`);
+      const msgExtId = String(thread.messageExternalId || `${convExtId}:${thread.preview || thread.body || ''}`);
+      const bodyText = String(thread.body || thread.text || thread.preview || '').trim();
+      if (!bodyText) continue;
+
+      const processFn =
+        this.negotiation.processIncomingBuyerMessage?.bind(this.negotiation) ||
+        this.negotiation.processIncomingMessage?.bind(this.negotiation);
+      if (!processFn) continue;
+
+      const negRes = await processFn({
+        platform: job.platform,
+        conversationExternalId: convExtId,
+        messageExternalId: msgExtId,
+        productId,
+        listingId: thread.listingId || null,
+        buyerName: thread.buyerName || 'Comprador',
+        buyerHandle: thread.buyerHandle || '',
+        text: bodyText,
+        approvedMinimumCents: job.payload?.approvedMinimumCents ?? null,
+      });
+
+      processed.push(negRes);
+      if (!negRes.duplicated && negRes.reply) {
+        this.store.addJob({
+          productId,
+          platform: job.platform,
+          kind: 'reply-buyer',
+          idempotencyKey: `reply:${negRes.conversation.id}:${msgExtId}`,
+          payload: {
+            conversationId: negRes.conversation.id,
+            threadId: convExtId,
+            text: negRes.reply,
+          },
+        });
+      }
+    }
+
+    this.store.setJobStatus(job.id, 'completed');
+    this.store.recordEvidence({
+      entityType: 'job',
+      entityId: job.id,
+      action: 'sync-inbox',
+      status: 'completed',
+      details: { platform: job.platform, threadsRead: threads.length, processed: processed.length },
+    });
+    return { job: this.store.getJob(job.id), threadsRead: threads.length, processed };
+  }
+
+  async _handleReplyBuyer(job) {
+    if (typeof this.handlers.replyBuyer === 'function') {
+      const result = await this.handlers.replyBuyer(job, { store: this.store, config: this.config });
+      this.store.setJobStatus(job.id, 'completed');
+      return { job: this.store.getJob(job.id), result };
+    }
+
+    const adapter = this.adapters?.[job.platform];
+    if (!adapter) {
+      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador replyBuyer não conectado.');
+      return { job: this.store.getJob(job.id), skipped: true };
+    }
+
+    const page = await this._resolvePage(job);
+    const sendRes = await adapter.sendMessage({
+      page,
+      threadId: job.payload?.threadId || null,
+      text: job.payload?.text || '',
+      approved: true,
+      validatedAdapter: true,
+      complianceApproved: true,
+      livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
+    });
+
+    if (sendRes?.blocked || sendRes?.status === 'assisted_required') {
+      this.store.setJobStatus(job.id, 'needs_attention', sendRes.reason || 'Envio bloqueado por verificação.');
+      return { job: this.store.getJob(job.id), blocked: true, reason: sendRes.reason };
+    }
+
+    this.store.setJobStatus(job.id, 'completed');
+    this.store.recordEvidence({
+      entityType: 'job',
+      entityId: job.id,
+      action: 'reply-buyer',
+      status: 'completed',
+      details: { platform: job.platform, threadId: job.payload?.threadId, verified: Boolean(sendRes?.verified) },
+    });
+    return { job: this.store.getJob(job.id), result: sendRes };
+  }
+
+  async _handleUpdateListing(job) {
+    if (typeof this.handlers.updateListing === 'function') {
+      const result = await this.handlers.updateListing(job, { store: this.store, config: this.config });
+      this.store.setJobStatus(job.id, 'completed');
+      return { job: this.store.getJob(job.id), result };
+    }
+
+    const adapter = this.adapters?.[job.platform];
+    if (!adapter) {
+      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador updateListing não conectado.');
+      return { job: this.store.getJob(job.id), skipped: true };
+    }
+
+    const page = await this._resolvePage(job);
+    const availability = job.payload?.availability || 'paused';
+    const res = await adapter.updateAvailability({
+      page,
+      listingId: job.payload?.listingId,
+      availability,
+      approved: true,
+      validatedAdapter: true,
+      complianceApproved: true,
+      livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
+    });
+
+    if (job.payload?.listingId) {
+      const mappedStatus = availability === 'active' ? 'published' : availability;
+      if (['published', 'paused', 'sold'].includes(mappedStatus)) {
+        this.store.updateListingStatus(job.payload.listingId, mappedStatus);
+      }
+    }
+
+    this.store.setJobStatus(job.id, 'completed');
+    this.store.recordEvidence({
+      entityType: 'job',
+      entityId: job.id,
+      action: 'update-listing',
+      status: 'completed',
+      details: { platform: job.platform, listingId: job.payload?.listingId, availability },
+    });
+    return { job: this.store.getJob(job.id), result: res };
+  }
+
+  async processAll(limit = 30) {
+    const results = [];
+    for (let i = 0; i < limit; i++) {
+      const r = await this.processNext();
+      if (!r) break;
+      results.push(r);
+    }
+    return results;
+  }
+}
+
+export function createWorker(options) {
+  return new WorkerQueue(options);
 }

@@ -1,0 +1,365 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { checkWebView2Runtime, detectInstalledBrowsers } from './diagnostics.js';
+import { isDpapiAvailable } from './security.js';
+import { now } from './utils.js';
+
+const require = createRequire(import.meta.url);
+
+export const PROVISION_STATES = Object.freeze({
+  NAO_INICIADO: 'nao_iniciado',
+  VERIFICANDO: 'verificando',
+  PREPARANDO: 'preparando',
+  PRONTO: 'pronto',
+  PARCIAL: 'parcial',
+  PENDENTE_USUARIO: 'pendente_usuario',
+  IGNORADO: 'ignorado',
+  FALHA: 'falha',
+  INDISPONIVEL: 'indisponivel',
+});
+
+const DEFAULT_COMPONENTS = {
+  storage: {
+    id: 'storage',
+    name: 'Banco SQLite e Permissões',
+    dependencies: ['node:sqlite'],
+  },
+  security: {
+    id: 'security',
+    name: 'Proteção DPAPI / Segredos',
+    dependencies: ['@primno/dpapi'],
+  },
+  browser: {
+    id: 'browser',
+    name: 'Navegador de Automação (Chrome / Edge / Chromium)',
+    dependencies: ['playwright'],
+  },
+  webview2: {
+    id: 'webview2',
+    name: 'Microsoft Edge WebView2 Runtime',
+    dependencies: [],
+  },
+};
+
+const SETTINGS_KEY = 'provisioner.components';
+
+function resolvePlaywrightCli() {
+  try {
+    const pwPkg = path.dirname(require.resolve('playwright/package.json'));
+    const cli = path.join(pwPkg, 'cli.js');
+    if (fs.existsSync(cli)) return cli;
+  } catch {
+    // Tenta playwright-core como fallback.
+  }
+  try {
+    const corePkg = path.dirname(require.resolve('playwright-core/package.json'));
+    const cli = path.join(corePkg, 'cli.js');
+    if (fs.existsSync(cli)) return cli;
+  } catch {
+    // Sem CLI local.
+  }
+  return null;
+}
+
+function getPlaywrightChromiumInfo() {
+  try {
+    const pw = require('playwright');
+    const execPath = pw?.chromium?.executablePath?.();
+    const exists = Boolean(execPath && fs.existsSync(execPath));
+    const version = require('playwright/package.json')?.version || null;
+    return { available: exists, execPath: execPath || null, version };
+  } catch {
+    return { available: false, execPath: null, version: null };
+  }
+}
+
+/**
+ * Provisionador automático persistente de componentes do Desapega.
+ * Mantém estado por componente no SQLite (`settings`) e suporta instalação
+ * sob demanda do Chromium do Playwright com verificação de integridade e retentativas limitadas.
+ */
+export class Provisioner {
+  constructor({ store, config = {}, installerRunner = null } = {}) {
+    if (!store) throw new Error('Store é obrigatório para o Provisioner.');
+    this.store = store;
+    this.config = config;
+    this.installerRunner = installerRunner;
+  }
+
+  _loadMap() {
+    const saved = this.store.getSetting(SETTINGS_KEY, {});
+    const map = {};
+    for (const [id, meta] of Object.entries(DEFAULT_COMPONENTS)) {
+      map[id] = {
+        id,
+        name: meta.name,
+        state: PROVISION_STATES.NAO_INICIADO,
+        version: null,
+        integrityOk: false,
+        dependencies: meta.dependencies,
+        failureReason: null,
+        humanAction: null,
+        updatedAt: null,
+        ...(saved?.[id] || {}),
+      };
+    }
+    return map;
+  }
+
+  _saveComponent(id, patch) {
+    const map = this._loadMap();
+    const prev = map[id] || { id, name: id, dependencies: [] };
+    map[id] = {
+      ...prev,
+      ...patch,
+      updatedAt: now(),
+    };
+    this.store.setSetting(SETTINGS_KEY, map);
+    return map[id];
+  }
+
+  getStatus() {
+    const components = this._loadMap();
+    const list = Object.values(components);
+    let overallState = PROVISION_STATES.PRONTO;
+    if (list.some((c) => c.state === PROVISION_STATES.FALHA || c.state === PROVISION_STATES.INDISPONIVEL)) {
+      overallState = PROVISION_STATES.FALHA;
+    } else if (list.some((c) => c.state === PROVISION_STATES.PREPARANDO || c.state === PROVISION_STATES.VERIFICANDO)) {
+      overallState = PROVISION_STATES.PREPARANDO;
+    } else if (
+      list.some((c) =>
+        [PROVISION_STATES.NAO_INICIADO, PROVISION_STATES.PARCIAL, PROVISION_STATES.PENDENTE_USUARIO, PROVISION_STATES.IGNORADO].includes(c.state),
+      )
+    ) {
+      overallState = PROVISION_STATES.PARCIAL;
+    }
+
+    return {
+      overallState,
+      components,
+    };
+  }
+
+  /**
+   * Marca um componente como explicitamente ignorado pelo usuário (nunca aparece como pronto/verde).
+   */
+  skipComponent(id, reason = 'Ignorado pelo usuário') {
+    if (!DEFAULT_COMPONENTS[id]) throw new Error(`Componente desconhecido: ${id}`);
+    const updated = this._saveComponent(id, {
+      state: PROVISION_STATES.IGNORADO,
+      failureReason: reason,
+      humanAction: 'Etapa ignorada; funcionalidade dependente pode exigir configuração futura.',
+    });
+    this.store.audit('provisioner.skipped', { componentId: id, reason });
+    return updated;
+  }
+
+  resetComponent(id) {
+    if (!DEFAULT_COMPONENTS[id]) throw new Error(`Componente desconhecido: ${id}`);
+    return this._saveComponent(id, {
+      state: PROVISION_STATES.NAO_INICIADO,
+      integrityOk: false,
+      failureReason: null,
+      humanAction: null,
+    });
+  }
+
+  /**
+   * Verifica todos os componentes locais sem baixar arquivos externos.
+   */
+  async checkComponents({ onProgress = null } = {}) {
+    const emit = (ev) => {
+      if (typeof onProgress === 'function') onProgress(ev);
+    };
+
+    // 1. Storage
+    this._saveComponent('storage', { state: PROVISION_STATES.VERIFICANDO });
+    emit({ id: 'storage', state: PROVISION_STATES.VERIFICANDO });
+    try {
+      this.store.listProducts();
+      this._saveComponent('storage', {
+        state: PROVISION_STATES.PRONTO,
+        version: `sqlite-v${this.store.getSchemaVersion()}`,
+        integrityOk: true,
+        failureReason: null,
+        humanAction: null,
+      });
+    } catch (err) {
+      this._saveComponent('storage', {
+        state: PROVISION_STATES.INDISPONIVEL,
+        integrityOk: false,
+        failureReason: err.message,
+        humanAction: 'Verifique permissões de escrita na pasta de dados.',
+      });
+    }
+
+    // 2. Security / DPAPI
+    const dpapiOk = isDpapiAvailable();
+    this._saveComponent('security', {
+      state: dpapiOk ? PROVISION_STATES.PRONTO : PROVISION_STATES.PARCIAL,
+      version: dpapiOk ? 'dpapi-current-user' : 'aes-256-gcm-fallback',
+      integrityOk: true,
+      failureReason: dpapiOk ? null : 'DPAPI nativo indisponível fora do Windows.',
+      humanAction: null,
+    });
+
+    // 3. Browser
+    this._saveComponent('browser', { state: PROVISION_STATES.VERIFICANDO });
+    emit({ id: 'browser', state: PROVISION_STATES.VERIFICANDO });
+    const browsers = detectInstalledBrowsers();
+    const pwInfo = getPlaywrightChromiumInfo();
+    if (browsers.chrome || browsers.edge || pwInfo.available) {
+      const activeVersion =
+        browsers.details.chrome.version ||
+        browsers.details.edge.version ||
+        pwInfo.version ||
+        'detectado';
+      this._saveComponent('browser', {
+        state: PROVISION_STATES.PRONTO,
+        version: activeVersion,
+        integrityOk: true,
+        failureReason: null,
+        humanAction: null,
+      });
+    } else {
+      this._saveComponent('browser', {
+        state: PROVISION_STATES.PENDENTE_USUARIO,
+        version: pwInfo.version,
+        integrityOk: false,
+        failureReason: 'Nenhum Chrome, Edge ou Chromium do Playwright encontrado.',
+        humanAction: 'Clique em "Preparar navegador" para instalar o Chromium do Playwright.',
+      });
+    }
+
+    // 4. WebView2
+    const wv2 = checkWebView2Runtime();
+    this._saveComponent('webview2', {
+      state: wv2.available ? PROVISION_STATES.PRONTO : process.platform === 'win32' ? PROVISION_STATES.PENDENTE_USUARIO : PROVISION_STATES.PRONTO,
+      version: wv2.version || (wv2.available ? 'installed' : null),
+      integrityOk: wv2.available || process.platform !== 'win32',
+      failureReason: wv2.available ? null : wv2.detail,
+      humanAction: wv2.available || process.platform !== 'win32' ? null : 'Instale o Microsoft Edge WebView2 Runtime.',
+    });
+
+    return this.getStatus();
+  }
+
+  async _runPlaywrightInstall({ onProgress = null } = {}) {
+    if (typeof this.installerRunner === 'function') {
+      return await this.installerRunner({ onProgress });
+    }
+
+    const cliPath = resolvePlaywrightCli();
+    const cmd = cliPath ? process.execPath : process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    const args = cliPath ? [cliPath, 'install', 'chromium'] : ['playwright', 'install', 'chromium'];
+
+    return await new Promise((resolve, reject) => {
+      const child = spawn(cmd, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        const line = chunk.toString('utf8').trim();
+        if (line && typeof onProgress === 'function') {
+          onProgress({ id: 'browser', state: PROVISION_STATES.PREPARANDO, message: line.slice(0, 200) });
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve({ ok: true });
+        else reject(new Error(stderr.trim() || `Instalador Playwright encerrou com código ${code}`));
+      });
+    });
+  }
+
+  /**
+   * Provisiona o Chromium do Playwright sob demanda com retentativa limitada e checagem de integridade.
+   */
+  async provisionBrowser({ onProgress = null, maxRetries = 2, verifyIntegrity = null } = {}) {
+    const emit = (ev) => {
+      if (typeof onProgress === 'function') onProgress(ev);
+    };
+
+    const checkFn = verifyIntegrity || (() => getPlaywrightChromiumInfo());
+    const initial = checkFn();
+    if (initial.available) {
+      return this._saveComponent('browser', {
+        state: PROVISION_STATES.PRONTO,
+        version: initial.version || 'chromium',
+        integrityOk: true,
+        failureReason: null,
+        humanAction: null,
+      });
+    }
+
+    let lastError = null;
+    const attempts = Math.max(1, Math.min(3, maxRetries));
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      this._saveComponent('browser', {
+        state: PROVISION_STATES.PREPARANDO,
+        failureReason: null,
+        humanAction: null,
+      });
+      emit({ id: 'browser', state: PROVISION_STATES.PREPARANDO, attempt, maxAttempts: attempts });
+
+      try {
+        await this._runPlaywrightInstall({ onProgress });
+        const verified = checkFn();
+        if (!verified.available) {
+          throw new Error('Download concluído, mas o executável do Chromium não passou na verificação de integridade.');
+        }
+
+        const ready = this._saveComponent('browser', {
+          state: PROVISION_STATES.PRONTO,
+          version: verified.version || 'chromium',
+          integrityOk: true,
+          failureReason: null,
+          humanAction: null,
+        });
+        this.store.audit('provisioner.browser.ready', { attempt, version: ready.version });
+        emit({ id: 'browser', state: PROVISION_STATES.PRONTO, version: ready.version });
+        return ready;
+      } catch (err) {
+        lastError = err?.message || String(err);
+        this.store.audit('provisioner.browser.attempt_failed', { attempt, error: lastError });
+      }
+    }
+
+    const failed = this._saveComponent('browser', {
+      state: PROVISION_STATES.FALHA,
+      integrityOk: false,
+      failureReason: lastError || 'Falha ao provisionar Chromium.',
+      humanAction: 'Verifique a conexão com a internet ou instale o Google Chrome / Microsoft Edge manualmente.',
+    });
+    emit({ id: 'browser', state: PROVISION_STATES.FALHA, error: failed.failureReason });
+    return failed;
+  }
+
+  /**
+   * Executa o provisionamento completo: verifica todos os componentes e prepara o navegador se necessário.
+   */
+  async runProvisioning({ installBrowserIfMissing = true, onProgress = null } = {}) {
+    await this.checkComponents({ onProgress });
+    const status = this.getStatus();
+    if (
+      installBrowserIfMissing &&
+      status.components.browser.state !== PROVISION_STATES.PRONTO &&
+      status.components.browser.state !== PROVISION_STATES.IGNORADO
+    ) {
+      await this.provisionBrowser({ onProgress });
+    }
+    return this.getStatus();
+  }
+}
+
+export function createProvisioner(options) {
+  return new Provisioner(options);
+}

@@ -1,0 +1,50 @@
+import React from 'react';
+
+const STATUS_MAP = {
+  pronto: { label: 'Pronto', cls: 'badge-success' },
+  ok: { label: 'Pronto', cls: 'badge-success' },
+  ready: { label: 'Pronto', cls: 'badge-success' },
+  connected: { label: 'Conectado', cls: 'badge-success' },
+  conectado: { label: 'Conectado', cls: 'badge-success' },
+  published: { label: 'Publicado', cls: 'badge-success' },
+  approved: { label: 'Aprovado', cls: 'badge-success' },
+  done: { label: 'Concluído', cls: 'badge-success' },
+  available: { label: 'Disponível', cls: 'badge-success' },
+
+  parcial: { label: 'Parcial', cls: 'badge-warning' },
+  warning: { label: 'Atenção', cls: 'badge-warning' },
+  homologacao_real: { label: 'Requer homologação real', cls: 'badge-warning' },
+  pending: { label: 'Pendente do usuário', cls: 'badge-warning' },
+  pendente: { label: 'Pendente do usuário', cls: 'badge-warning' },
+  verificando: { label: 'Verificando', cls: 'badge-info' },
+  checking: { label: 'Verificando', cls: 'badge-info' },
+  preparando: { label: 'Preparando', cls: 'badge-info' },
+  connecting: { label: 'Conectando...', cls: 'badge-info' },
+  abrindo_navegador: { label: 'Abrindo navegador', cls: 'badge-info' },
+  aguardando_usuario: { label: 'Aguardando usuário', cls: 'badge-warning' },
+  verificando_sessao: { label: 'Verificando sessão', cls: 'badge-info' },
+  draft: { label: 'Rascunho', cls: 'badge-info' },
+  paused: { label: 'Pausado', cls: 'badge-warning' },
+  assisted: { label: 'Modo assistido', cls: 'badge-warning' },
+  qr_ready: { label: 'Aguardando QR/Código', cls: 'badge-warning' },
+
+  nao_iniciado: { label: 'Não iniciado', cls: 'badge-neutral' },
+  ignorado: { label: 'Ignorado', cls: 'badge-neutral' },
+  skipped: { label: 'Ignorado', cls: 'badge-neutral' },
+
+  indisponivel: { label: 'Indisponível', cls: 'badge-danger' },
+  falha: { label: 'Falha', cls: 'badge-danger' },
+  falha_recuperavel: { label: 'Falha recuperável', cls: 'badge-warning' },
+  impedimento_externo: { label: 'Impedimento externo', cls: 'badge-danger' },
+  disconnected: { label: 'Desconectado', cls: 'badge-neutral' },
+  error: { label: 'Falha', cls: 'badge-danger' },
+  failed: { label: 'Falha', cls: 'badge-danger' },
+  rejected: { label: 'Rejeitado', cls: 'badge-danger' },
+  sold: { label: 'Vendido', cls: 'badge-neutral' },
+};
+
+export function StatusBadge({ status, label }) {
+  const key = String(status || '').toLowerCase();
+  const mapped = STATUS_MAP[key] || { label: label || status || '—', cls: 'badge-neutral' };
+  return <span className={`badge ${mapped.cls}`}>{label || mapped.label}</span>;
+}

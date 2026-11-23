@@ -1,0 +1,222 @@
+import React, { useEffect, useState } from 'react';
+import { Download, RotateCcw, Save } from 'lucide-react';
+import { api, formatDateTime } from '../api.js';
+import { StatusBadge } from '../components/StatusBadge.jsx';
+
+export function SettingsView({ data, onRefresh }) {
+  const [aiMode, setAiMode] = useState('auto');
+  const [cloudProvider, setCloudProvider] = useState('openai');
+  const [cloudKey, setCloudKey] = useState('');
+  const [cloudOptIn, setCloudOptIn] = useState(false);
+  const [aiInfo, setAiInfo] = useState(null);
+  const [aiModels, setAiModels] = useState(null);
+
+  const [backups, setBackups] = useState([]);
+  const [autostart, setAutostart] = useState(false);
+  const [isTauri, setIsTauri] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api.aiStatus().then((res) => {
+      setAiInfo(res);
+      if (res?.mode) setAiMode(res.mode);
+      if (typeof res?.cloudOptIn === 'boolean') setCloudOptIn(res.cloudOptIn);
+    }).catch(() => {});
+    api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
+    api.listBackups().then((res) => setBackups(Array.isArray(res) ? res : res?.backups || [])).catch(() => {});
+
+    const tauriInvoke = window.__TAURI__?.core?.invoke;
+    if (tauriInvoke) {
+      setIsTauri(true);
+      tauriInvoke('get_autostart').then(setAutostart).catch(() => {});
+    }
+  }, []);
+
+  async function handleSaveAi(e) {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    try {
+      await api.aiConfig({
+        mode: aiMode,
+        provider: cloudProvider,
+        apiKey: cloudKey || undefined,
+        cloudOptIn,
+      });
+      setCloudKey('');
+      const st = await api.aiStatus();
+      setAiInfo(st);
+      setMsg('Configuração de IA salva com criptografia local.');
+    } catch (error) {
+      setErr(error.message);
+    }
+  }
+
+  async function handleCreateBackup() {
+    setErr('');
+    try {
+      await api.createBackup();
+      const res = await api.listBackups();
+      setBackups(Array.isArray(res) ? res : res?.backups || []);
+      setMsg('Backup criado com verificação SHA-256.');
+    } catch (error) {
+      setErr(error.message);
+    }
+  }
+
+  async function handleRestoreBackup(filePath) {
+    setErr('');
+    try {
+      await api.restoreBackup(filePath);
+      setMsg('Backup restaurado com sucesso.');
+      await onRefresh();
+    } catch (error) {
+      setErr(error.message);
+    }
+  }
+
+  async function handleToggleAutostart(enabled) {
+    const tauriInvoke = window.__TAURI__?.core?.invoke;
+    if (!tauriInvoke) return;
+    try {
+      await tauriInvoke('set_autostart', { enabled });
+      setAutostart(enabled);
+      setMsg(enabled ? 'Inicialização com o Windows ativada.' : 'Inicialização com o Windows desativada.');
+    } catch (error) {
+      setErr(String(error));
+    }
+  }
+
+  const accounts = data?.accounts || [];
+
+  return (
+    <div className="stack">
+      {err && <div className="alert alert-danger">{err}</div>}
+      {msg && <div className="alert alert-success">{msg}</div>}
+
+      <div className="grid-2">
+        <div className="card stack">
+          <h3 className="card-title">Contas Conectadas</h3>
+          {['olx', 'facebook'].map((plat) => {
+            const acc = accounts.find((a) => a.platform === plat);
+            return (
+              <div key={plat} className="row" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
+                <div>
+                  <strong style={{ textTransform: 'uppercase' }}>{plat}</strong>
+                  <div className="muted" style={{ fontSize: 12 }}>{acc?.account_label || 'Não conectada'}</div>
+                </div>
+                <div className="row">
+                  <StatusBadge status={acc?.status || 'disconnected'} />
+                  <button className="btn btn-sm" onClick={async () => { await api.connectAccount(plat); await onRefresh(); }}>
+                    Conectar
+                  </button>
+                  {acc && (
+                    <button className="btn btn-sm" onClick={async () => { await api.disconnectAccount(plat); await onRefresh(); }}>
+                      Desconectar
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <form className="card stack" onSubmit={handleSaveAi}>
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h3 className="card-title">Inteligência Artificial</h3>
+            <StatusBadge status={aiInfo?.activeMode ? 'pronto' : 'draft'} label={aiInfo?.activeMode || 'Determinístico'} />
+          </div>
+          <div className="field">
+            <label>Modo de operação</label>
+            <select className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
+              <option value="auto">Automático (detecta Ollama / LM Studio / fallback)</option>
+              <option value="ollama">Ollama local (localhost:11434)</option>
+              <option value="lmstudio">LM Studio local (localhost:1234)</option>
+              <option value="cloud">Nuvem (OpenAI / Gemini / Anthropic)</option>
+              <option value="deterministic">Sem IA (Modo determinístico offline)</option>
+            </select>
+          </div>
+          <label className="row" style={{ fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={cloudOptIn}
+              onChange={(e) => setCloudOptIn(e.target.checked)}
+            />
+            Permitir uso opcional de IA na nuvem (opt-in explícito)
+          </label>
+          {aiModels?.hardwareProfile && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              Perfil de hardware detectado: <strong>{aiModels.hardwareProfile}</strong>
+              {aiModels.activeModelId ? ` • Modelo ativo: ${aiModels.activeModelId}` : ''}
+            </div>
+          )}
+          {aiMode === 'cloud' && (
+            <>
+              <div className="field">
+                <label>Provedor</label>
+                <select className="select" value={cloudProvider} onChange={(e) => setCloudProvider(e.target.value)}>
+                  <option value="openai">OpenAI</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Chave de API (armazenada com DPAPI)</label>
+                <input className="input" type="password" placeholder="sk-..." value={cloudKey} onChange={(e) => setCloudKey(e.target.value)} />
+              </div>
+            </>
+          )}
+          <button className="btn btn-primary" type="submit"><Save size={14} /> Salvar IA</button>
+        </form>
+      </div>
+
+      <div className="grid-2">
+        <div className="card stack">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <h3 className="card-title">Backups e Restauração</h3>
+            <button className="btn btn-sm btn-primary" onClick={handleCreateBackup}>
+              <Download size={14} /> Criar backup agora
+            </button>
+          </div>
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            Backups incluem produtos, anúncios, habilidades e histórico, com verificação SHA-256 (sem expor cookies).
+          </p>
+          {backups.length === 0 ? (
+            <div className="muted">Nenhum backup criado ainda.</div>
+          ) : (
+            backups.map((b) => (
+              <div key={b.id || b.file_path} className="row" style={{ justifyContent: 'space-between', fontSize: 12, padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
+                <div>
+                  <strong>{String(b.file_path).split(/[\\/]/).pop()}</strong>
+                  <div className="muted">{formatDateTime(b.created_at)}</div>
+                </div>
+                <button className="btn btn-sm" onClick={() => handleRestoreBackup(b.file_path)}>
+                  <RotateCcw size={13} /> Restaurar
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="card stack">
+          <h3 className="card-title">Aplicativo Desktop Windows</h3>
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={autostart}
+              disabled={!isTauri}
+              onChange={(e) => handleToggleAutostart(e.target.checked)}
+            />
+            Iniciar Desapega automaticamente ao ligar o Windows
+          </label>
+          {!isTauri && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              Disponível quando executado pelo aplicativo instalado (Tauri Desktop).
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

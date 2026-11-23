@@ -1,23 +1,15 @@
-# Relatório de homologação técnica — Desapega Hybrid v0.1.0
+# Histórico e Relatório de Testes — Desapega Hybrid
 
-**Data:** 23/11/2026
+> **Nota de atualização:** Este documento preserva o registro da entrega inicial (`v0.1.0`) e aponta para o relatório unificado atual da Fase 8 em [`docs/RELATORIO_DE_HOMOLOGACAO.md`](RELATORIO_DE_HOMOLOGACAO.md).
 
-## Verificações executadas neste ambiente
+## Estado Atual (23/11/2026)
 
-- `node --test tests/*.test.js`: **18 testes passaram; 0 falharam**.
-- Node.js 22.16.0 e SQLite embutido disponíveis.
-- A API foi exercitada via HTTP real em porta efêmera: autenticação local, produto, preparação de duas tarefas, processamento de fila e bloqueio de origem não autorizada.
-- Persistência de SQLite confirmada após fechar e abrir o banco.
-- Fila e rascunhos confirmados sem duplicação por produto e plataforma.
-- Regras comerciais e bloqueio de ação crítica validados com mocks.
-- Upload de arquivo PNG e rejeição de path traversal confirmados.
+- **`npm test` (`node --test tests/*.test.js`):** **40/40 testes passaram, 0 falharam** (`duration_ms ~3976ms`), incluindo testes unitários, de integração HTTP/SQLite/DPAPI/WhatsApp e **3 testes E2E em Chrome headless real** contra o laboratório `/lab` (`tests/teach-e2e.test.js` e `tests/e2e-sales-flow.test.js`).
+- **`npm run doctor`:** Node `v22.22.0`, SQLite embutido `OK`, Playwright `instalado`, `OLX/Facebook: aguardando homologação. Nenhuma publicação ao vivo habilitada.`
+- **Detalhes completos e tabela unificada de homologação:** consulte [`docs/RELATORIO_DE_HOMOLOGACAO.md`](RELATORIO_DE_HOMOLOGACAO.md).
 
-## O que NÃO foi comprovado
+---
 
-- Execução do Playwright com navegador real neste ambiente (módulo Playwright não está instalado).
-- Gravação e replay E2E com a interface do laboratório em Windows.
-- Login real, preenchimento ou publicação na OLX e no Facebook Marketplace.
-- Leitura de inbox, mensagens enviadas, negociação por IA, WhatsApp ou Telegram.
-- Instalação Tauri/Windows, estabilidade prolongada, atualização automática e performance em notebook de baixo recurso.
+## Registro Histórico — Entrega Inicial (v0.1.0)
 
-**Critério de comunicação:** Testes passando no núcleo não significam produto final pronto. Ação externa não é executada nesta entrega.
+Na entrega inicial (pré-Tauri/Baileys/E2E), a suíte executava 18 testes unitários/API sem Playwright instalado. Todos os itens então listados como pendentes de implementação (Playwright, Tauri v2 + NSIS, WhatsApp Baileys, DPAPI, IA adaptativa e E2E no `/lab`) foram implementados posteriormente, restando apenas a homologação em contas reais de OLX, Facebook Marketplace e pareamento WhatsApp em aparelho físico.

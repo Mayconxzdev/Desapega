@@ -6,121 +6,883 @@ import { fileURLToPath } from 'node:url';
 import { appConfig } from './config.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
-import { workAll } from './worker.js';
+import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
+import { MarketplaceAdapter } from './platforms/adapters.js';
 import { SALES_POLICY } from './policy.js';
 import { CAPABILITIES } from './automation/router.js';
 import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
+import * as security from './security.js';
+import { runDiagnostics } from './diagnostics.js';
+import { createBackup, restoreBackup } from './backup.js';
+import { createProvisioner } from './provisioner.js';
+import { AiRouter } from './ai/router.js';
+import { WhatsAppChannel } from './channels/whatsapp.js';
+import { TelegramChannel } from './channels/telegram.js';
+import { SalesNlpProcessor } from './sales/nlp.js';
+import { NegotiationEngine } from './sales/negotiation.js';
 
-const uiRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'ui');
-const assets={
-  '/': ['index.html','text/html; charset=utf-8'],
-  '/lab': ['lab.html','text/html; charset=utf-8'],
-  '/main.css':['main.css','text/css; charset=utf-8'],
-  '/main.js':['main.js','text/javascript; charset=utf-8'],
-  '/lab.js':['lab.js','text/javascript; charset=utf-8'],
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const uiRoot = path.resolve(__dirname, 'ui');
+const frontendDistRoot = path.resolve(__dirname, '..', 'frontend', 'dist');
+
+const legacyAssets = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/lab': ['lab.html', 'text/html; charset=utf-8'],
+  '/main.css': ['main.css', 'text/css; charset=utf-8'],
+  '/main.js': ['main.js', 'text/javascript; charset=utf-8'],
+  '/lab.js': ['lab.js', 'text/javascript; charset=utf-8'],
 };
-class HttpError extends Error { constructor(message,status=400){super(message);this.status=status;} }
-const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(obj));};
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+};
+
+class HttpError extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const json = (res, status, obj) => {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(obj));
+};
+
 async function bodyOf(req) {
-  const max=9*1024*1024;
-  let size=0,buf=[];
-  for await(const chunk of req) {
-    size+=chunk.length;
-    if(size>max) throw new HttpError('Solicitação maior que 9 MB',413);
+  const max = 9 * 1024 * 1024;
+  let size = 0;
+  const buf = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > max) throw new HttpError('Solicitação maior que 9 MB', 413);
     buf.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(buf).toString('utf8')); }
-  catch { throw new HttpError('JSON inválido'); }
+  const raw = Buffer.concat(buf).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError('JSON inválido');
+  }
 }
-function ensureLocal(req,config) {
-  const origin=req.headers.origin;
-  if (origin && ![ `http://${config.host}:${config.port}`,`http://localhost:${config.port}`,`http://127.0.0.1:${config.port}`].includes(origin))
-    throw new HttpError('Origem não autorizada',403);
-  const host=req.headers.host;
-  if(host && ![`${config.host}:${config.port}`,`localhost:${config.port}`,`127.0.0.1:${config.port}`].includes(host))
-    throw new HttpError('Host não autorizado',403);
+
+function ensureLocal(req, config) {
+  const origin = req.headers.origin;
+  if (
+    origin &&
+    ![
+      `http://${config.host}:${config.port}`,
+      `http://localhost:${config.port}`,
+      `http://127.0.0.1:${config.port}`,
+      'tauri://localhost',
+      'http://tauri.localhost',
+    ].includes(origin)
+  ) {
+    throw new HttpError('Origem não autorizada', 403);
+  }
+  const host = req.headers.host;
+  if (
+    host &&
+    ![
+      `${config.host}:${config.port}`,
+      `localhost:${config.port}`,
+      `127.0.0.1:${config.port}`,
+    ].includes(host)
+  ) {
+    throw new HttpError('Host não autorizado', 403);
+  }
 }
-export function createApplication(config=appConfig()) {
-  const sessionToken=randomBytes(32).toString('hex');
-  const store=new Store(config.dataDir);
-  const teach=new TeachService(store,config);
-  const server=http.createServer(async(req,res)=>{
-    res.setHeader('x-content-type-options','nosniff');
-    res.setHeader('referrer-policy','no-referrer');
-    res.setHeader('content-security-policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'");
+
+function safeDistFile(distRoot, routePath) {
+  const rel = routePath === '/' ? 'index.html' : routePath.replace(/^\/+/, '');
+  const resolved = path.resolve(distRoot, rel);
+  if (!resolved.startsWith(distRoot + path.sep) && resolved !== distRoot) return null;
+  if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) return resolved;
+  return null;
+}
+
+/**
+ * Cria a aplicação HTTP local do Desapega Hybrid integrando Store, Worker,
+ * Teach Studio, IA, Diagnósticos, Backups, WhatsApp, Telegram e Motor de Negociação.
+ */
+export function createApplication(config = appConfig(), deps = {}) {
+  const sessionToken = randomBytes(32).toString('hex');
+  const store = deps.store ?? new Store(config.dataDir);
+  const teach = deps.teach ?? new TeachService(store, config);
+  const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
+  const whatsapp =
+    deps.whatsapp ??
+    new WhatsAppChannel({ store, security, dataDir: config.dataDir });
+  const telegram =
+    deps.telegram ??
+    new TelegramChannel({ store, security });
+  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter });
+
+  const getAdapter = (platformId) =>
+    deps.getAdapter
+      ? deps.getAdapter(platformId)
+      : new MarketplaceAdapter(platformId, { config, security, dataDir: config.dataDir });
+
+  const workerHandlers = {
+    async publishListing(job, { product }) {
+      const adapter = getAdapter(job.platform);
+      const storageState = store.getAccountSession(job.platform);
+      const result = await adapter.publish(product, { storageState, ...job.payload });
+      if (whatsapp.status === 'connected' && whatsapp.authorizedSellerPhone && result?.externalUrl) {
+        whatsapp
+          .sendMessage(
+            whatsapp.authorizedSellerPhone,
+            `Anúncio publicado na ${job.platform.toUpperCase()}: ${product.title} (${result.externalUrl})`,
+          )
+          .catch(() => {});
+      }
+      return result;
+    },
+    async syncInbox(job) {
+      const adapter = getAdapter(job.platform);
+      const storageState = store.getAccountSession(job.platform);
+      const threads = await adapter.readInbox({ storageState });
+      const processed = [];
+      for (const msg of threads || []) {
+        if (!msg?.productId) continue;
+        const res = await negotiation.processIncomingBuyerMessage({
+          platform: job.platform,
+          conversationExternalId: msg.conversationExternalId || msg.threadId,
+          messageExternalId: msg.messageExternalId || msg.id,
+          productId: msg.productId,
+          listingId: msg.listingId || null,
+          buyerName: msg.buyerName || 'Comprador',
+          buyerHandle: msg.buyerHandle || '',
+          text: msg.text || '',
+        });
+        processed.push(res);
+        if (res && !res.duplicated && !res.approval && res.reply && typeof store.addJob === 'function') {
+          store.addJob({
+            productId: msg.productId,
+            platform: job.platform,
+            kind: 'reply-buyer',
+            idempotencyKey: `auto-reply:${res.conversation.id}:${msg.messageExternalId || msg.id}`,
+            payload: { conversationId: res.conversation.id, body: res.reply },
+          });
+        }
+      }
+      return { synced: processed.length };
+    },
+    async replyBuyer(job) {
+      const adapter = getAdapter(job.platform);
+      const storageState = store.getAccountSession(job.platform);
+      const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
+      return adapter.sendMessage({
+        conversationExternalId: conv?.externalId || job.payload?.conversationExternalId,
+        body: job.payload?.body,
+        storageState,
+      });
+    },
+    async updateListing(job) {
+      const adapter = getAdapter(job.platform);
+      const storageState = store.getAccountSession(job.platform);
+      return adapter.updateAvailability({
+        listingId: job.payload?.listingId,
+        availability: job.payload?.availability,
+        storageState,
+      });
+    },
+  };
+
+  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers });
+  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker });
+  const provisioner = deps.provisioner ?? createProvisioner({ store, config });
+
+  let lastDiagnostics = null;
+  let workerTimer = null;
+  let syncTimer = null;
+  let workerBusy = false;
+
+  // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
+  whatsapp.onMessage(async (msg) => {
+    if (!msg.isAuthorizedSeller && whatsapp.authorizedSellerPhone) return;
+    const result = await nlp.handleSellerMessage({
+      senderKey: `wa:${msg.senderPhone || msg.from}`,
+      text: msg.text,
+      media: msg.media,
+      isFromMe: Boolean(msg.isFromMe),
+    });
+    if (result?.reply && whatsapp.status === 'connected') {
+      await whatsapp.sendMessage(msg.from, result.reply).catch(() => {});
+    }
+  });
+
+  telegram.onMessage(async (msg) => {
+    const result = await nlp.handleSellerMessage({
+      senderKey: `tg:${msg.chatId}`,
+      text: msg.text,
+      media: [],
+    });
+    if (result?.reply) {
+      await telegram.sendMessage(msg.chatId, result.reply).catch(() => {});
+    }
+  });
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader(
+      'content-security-policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+    );
+
     try {
-      ensureLocal(req,config);
-      const u=new URL(req.url,`http://${config.host}:${config.port}`);
-      const route=u.pathname;
-      if(route.startsWith('/api/')) {
-        const cookies=String(req.headers.cookie || '').split(';').map(x=>x.trim());
-        if(!cookies.includes(`desapega_session=${sessionToken}`)) throw new HttpError('Sessão local não autorizada',401);
+      ensureLocal(req, config);
+      const u = new URL(req.url, `http://${config.host}:${config.port}`);
+      const route = u.pathname;
+
+      if (route.startsWith('/api/')) {
+        const cookies = String(req.headers.cookie || '')
+          .split(';')
+          .map((x) => x.trim());
+        const headerToken = req.headers['x-desapega-session'];
+        if (!cookies.includes(`desapega_session=${sessionToken}`) && headerToken !== sessionToken) {
+          throw new HttpError('Sessão local não autorizada', 401);
+        }
       }
-      if(req.method==='GET' && assets[route]) {
-        if(route==='/' || route==='/lab') res.setHeader('set-cookie',`desapega_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict`);
-        const [file,contentType]=assets[route];
-        res.writeHead(200,{'content-type':contentType});
-        fs.createReadStream(path.join(uiRoot,file)).pipe(res);
-        return;
+
+      // 1. Servir arquivos estáticos (frontend/dist prioritário, fallback para src/ui/)
+      if (req.method === 'GET' && !route.startsWith('/api/')) {
+        // Mantém /lab acessível mesmo quando frontend/dist existe
+        if (route === '/lab' || route === '/lab.js') {
+          const [file, contentType] = legacyAssets[route];
+          if (route === '/lab') {
+            res.setHeader('set-cookie', `desapega_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict`);
+          }
+          res.writeHead(200, { 'content-type': contentType });
+          fs.createReadStream(path.join(uiRoot, file)).pipe(res);
+          return;
+        }
+
+        const hasReactBuild = fs.existsSync(path.join(frontendDistRoot, 'index.html'));
+        if (hasReactBuild) {
+          const directFile = safeDistFile(frontendDistRoot, route);
+          const targetFile = directFile || path.join(frontendDistRoot, 'index.html');
+          const ext = path.extname(targetFile).toLowerCase();
+          if (targetFile.endsWith('index.html')) {
+            res.setHeader('set-cookie', `desapega_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict`);
+          }
+          res.writeHead(200, { 'content-type': MIME_TYPES[ext] || 'application/octet-stream' });
+          fs.createReadStream(targetFile).pipe(res);
+          return;
+        }
+
+        if (legacyAssets[route]) {
+          if (route === '/') {
+            res.setHeader('set-cookie', `desapega_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict`);
+          }
+          const [file, contentType] = legacyAssets[route];
+          res.writeHead(200, { 'content-type': contentType });
+          fs.createReadStream(path.join(uiRoot, file)).pipe(res);
+          return;
+        }
       }
-      if(req.method==='GET' && route.startsWith('/api/media/')) {
-        const id=route.slice('/api/media/'.length);
-        const file=getImagePath(config.dataDir,id);
-        const ext=path.extname(file).toLowerCase();
-        res.writeHead(200,{'content-type':ext==='.png'?'image/png':ext==='.webp'?'image/webp':'image/jpeg',
-          'cache-control':'private, max-age=600'});
+
+      // 2. Mídia local
+      if (req.method === 'GET' && route.startsWith('/api/media/')) {
+        const id = route.slice('/api/media/'.length);
+        const file = getImagePath(config.dataDir, id);
+        const ext = path.extname(file).toLowerCase();
+        res.writeHead(200, {
+          'content-type': ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg',
+          'cache-control': 'private, max-age=600',
+        });
         fs.createReadStream(file).pipe(res);
         return;
       }
-      if(req.method==='GET' && route==='/api/health') return json(res,200,{ok:true,version:'0.1.0',mode:'draft-only',date:new Date().toISOString()});
-      if(req.method==='GET' && route==='/api/overview') return json(res,200,{
-        products:store.listProducts(),jobs:store.listJobs(),listings:store.listListings(),
-        skills:store.listSkills(),audit:store.listAudit(25),teachSessions:teach.active(),
-        platforms,capabilities:CAPABILITIES,policy:SALES_POLICY,livePublishingEnabled:false,
-      });
-      if(req.method==='GET' && route==='/api/products') return json(res,200,store.listProducts());
-      if(req.method==='GET' && route==='/api/listings') return json(res,200,store.listListings());
-      if(req.method==='GET' && route==='/api/jobs') return json(res,200,store.listJobs());
-      if(req.method==='GET' && route==='/api/skills') return json(res,200,store.listSkills());
-      if(req.method==='GET' && route==='/api/teach/active') return json(res,200,teach.active());
-      if(req.method==='POST') {
-        const b=await bodyOf(req);
-        if(route==='/api/products') return json(res,201,store.addProduct(b));
-        if(route==='/api/uploads') return json(res,201,uploadImage(config.dataDir,b));
-        if(route==='/api/jobs/prepare') {
-          const platformsRequested=Array.isArray(b.platforms)?b.platforms:['olx','facebook'];
-          if(platformsRequested.length<1||platformsRequested.length>2||
-            platformsRequested.some(p=>!['olx','facebook'].includes(p))) throw new Error('Plataformas inválidas');
-          return json(res,201,[...new Set(platformsRequested)].map(p=>store.addPrepareJob(b.productId,p)));
+
+      // 3. Endpoints GET
+      if (req.method === 'GET') {
+        if (route === '/api/health') {
+          return json(res, 200, {
+            ok: true,
+            version: '0.1.0',
+            mode: config.livePublishingEnabled ? 'live-enabled' : 'draft-only',
+            date: new Date().toISOString(),
+          });
         }
-        if(route==='/api/jobs/run') return json(res,200,workAll(store));
-        if(route==='/api/teach/start') return json(res,201,await teach.start(b.platform,b.operation));
-        if(route==='/api/teach/stop') return json(res,200,await teach.stop(b.runId));
-        const matched=route.match(/^\/api\/skills\/([0-9a-f-]{36})\/review$/);
-        if(matched) return json(res,200,store.reviewSkill(matched[1]));
-        if(route==='/api/lab/replay') {
-          const skill=store.getSkill(b.skillId);
-          if(!skill) throw new Error('Habilidade inexistente');
-          const params={...b.params,photos:resolvePhotoPaths(config.dataDir,b.params?.photos)};
-          return json(res,200,await teach.replayLab(skill,params));
+        if (route === '/api/overview') {
+          return json(res, 200, {
+            products: store.listProducts(),
+            jobs: store.listJobs(),
+            listings: store.listListings(),
+            skills: store.listSkills(),
+            audit: store.listAudit(25),
+            teachSessions: teach.active(),
+            platforms,
+            capabilities: CAPABILITIES,
+            policy: SALES_POLICY,
+            livePublishingEnabled: Boolean(config.livePublishingEnabled),
+            whatsapp: whatsapp.getStatus(),
+            telegram: telegram.getStatus(),
+            worker: worker.getStatus(),
+            ai: await aiRouter.getStatus({ skipProbes: true }),
+            setup: {
+              completed: store.getSetting('setup_completed') === true || store.getSetting('setup_completed') === 'true',
+              rulesConfirmed: store.getSetting('setup_rules_confirmed') === true || store.getSetting('setup_rules_confirmed') === 'true',
+            },
+          });
+        }
+        if (route === '/api/products') return json(res, 200, store.listProducts());
+        if (route === '/api/listings') return json(res, 200, store.listListings());
+        if (route === '/api/jobs') return json(res, 200, store.listJobs());
+        if (route === '/api/skills') return json(res, 200, store.listSkills());
+        if (route === '/api/teach/active') return json(res, 200, teach.active());
+
+        // Diagnósticos e Provisionamento automático
+        if (route === '/api/diagnostics') {
+          if (!lastDiagnostics) {
+            lastDiagnostics = await runDiagnostics({ config, store, skipNetwork: true });
+          }
+          return json(res, 200, lastDiagnostics);
+        }
+        if (route === '/api/provision/status') {
+          return json(res, 200, provisioner.getStatus());
+        }
+
+        // Setup
+        if (route === '/api/setup/status') {
+          const accounts = store.listAccounts();
+          const wa = whatsapp.getStatus();
+          return json(res, 200, {
+            completed: store.getSetting('setup_completed') === true || store.getSetting('setup_completed') === 'true',
+            rulesConfirmed: store.getSetting('setup_rules_confirmed') === true || store.getSetting('setup_rules_confirmed') === 'true',
+            accountsConnected: accounts.filter((a) => a.status === 'connected').map((a) => a.platform),
+            whatsappConnected: wa.connected,
+            aiMode: (await aiRouter.getStatus({ skipProbes: true })).activeProvider,
+          });
+        }
+        if (route === '/api/setup/rules') {
+          const custom = store.getSetting('commercial_rules_json');
+          return json(res, 200, {
+            policy: SALES_POLICY,
+            confirmed: store.getSetting('setup_rules_confirmed') === true || store.getSetting('setup_rules_confirmed') === 'true',
+            custom: typeof custom === 'string' ? JSON.parse(custom) : (custom || {}),
+          });
+        }
+
+        // Contas
+        if (route === '/api/accounts') {
+          return json(res, 200, store.listAccounts());
+        }
+
+        // Canais
+        if (route === '/api/whatsapp/status') return json(res, 200, whatsapp.getStatus());
+        if (route === '/api/telegram/status') return json(res, 200, telegram.getStatus());
+
+        // Conversas e aprovações
+        if (route === '/api/conversations') {
+          return json(res, 200, store.listConversations({
+            platform: u.searchParams.get('platform') || null,
+            status: u.searchParams.get('status') || null,
+          }));
+        }
+        const convMsgsMatch = route.match(/^\/api\/conversations\/([^/]+)\/messages$/);
+        if (convMsgsMatch) {
+          return json(res, 200, store.listMessages(convMsgsMatch[1]));
+        }
+        if (route === '/api/approvals') {
+          return json(res, 200, store.listApprovals({ status: u.searchParams.get('status') || null }));
+        }
+
+        // IA e Backups
+        if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
+        if (route === '/api/ai/models') {
+          if (typeof aiRouter.listModels === 'function') {
+            return json(res, 200, await aiRouter.listModels());
+          }
+          const reg = await import('./ai/model-registry.js').catch(() => null);
+          if (reg?.DEFAULT_MODEL_CATALOG) {
+            return json(res, 200, { models: reg.DEFAULT_MODEL_CATALOG });
+          }
+          return json(res, 200, { models: [] });
+        }
+        if (route === '/api/capabilities') {
+          const persisted = typeof store.listCapabilities === 'function' ? store.listCapabilities() : [];
+          return json(res, 200, {
+            engine: CAPABILITIES,
+            platforms: {
+              olx: getAdapter('olx').capabilities(),
+              facebook: getAdapter('facebook').capabilities(),
+              lab: getAdapter('lab').capabilities(),
+            },
+            persisted,
+          });
+        }
+        if (route === '/api/operations') {
+          const ops = typeof store.listOperations === 'function'
+            ? store.listOperations({ status: u.searchParams.get('status') || null })
+            : [];
+          return json(res, 200, ops);
+        }
+        if (route === '/api/backups') return json(res, 200, store.listBackups());
+      }
+
+      // 4. Endpoints POST
+      if (req.method === 'POST') {
+        const b = await bodyOf(req);
+
+        // Existentes
+        if (route === '/api/products') return json(res, 201, store.addProduct(b));
+        if (route === '/api/uploads') {
+          return json(
+            res,
+            201,
+            uploadImage(config.dataDir, {
+              name: b.name ?? b.filename ?? '',
+              mime: b.mime ?? b.mimeType,
+              base64: b.base64 ?? b.dataBase64,
+            }),
+          );
+        }
+        if (route === '/api/jobs/prepare') {
+          const platformsRequested = Array.isArray(b.platforms) ? b.platforms : ['olx', 'facebook'];
+          if (
+            platformsRequested.length < 1 ||
+            platformsRequested.length > 2 ||
+            platformsRequested.some((p) => !['olx', 'facebook'].includes(p))
+          ) {
+            throw new Error('Plataformas inválidas');
+          }
+          return json(
+            res,
+            201,
+            [...new Set(platformsRequested)].map((p) => store.addPrepareJob(b.productId, p)),
+          );
+        }
+        if (route === '/api/jobs/run') return json(res, 200, await worker.processAll());
+        if (route === '/api/teach/start') return json(res, 201, await teach.start(b.platform, b.operation));
+        if (route === '/api/teach/stop') return json(res, 200, await teach.stop(b.runId));
+
+        const reviewMatch = route.match(/^\/api\/skills\/([0-9a-f-]{36})\/review$/);
+        if (reviewMatch) return json(res, 200, store.reviewSkill(reviewMatch[1]));
+
+        if (route === '/api/lab/replay') {
+          const skill = store.getSkill(b.skillId);
+          if (!skill) throw new Error('Habilidade inexistente');
+          const params = { ...b.params, photos: resolvePhotoPaths(config.dataDir, b.params?.photos) };
+          return json(res, 200, await teach.replayLab(skill, params));
+        }
+
+        // Diagnósticos e Provisionamento automático
+        if (route === '/api/diagnostics/run') {
+          lastDiagnostics = await runDiagnostics({
+            config,
+            store,
+            skipNetwork: Boolean(b.skipNetwork),
+          });
+          return json(res, 200, lastDiagnostics);
+        }
+        if (route === '/api/provision/run') {
+          const status = await provisioner.runProvisioning({
+            installBrowserIfMissing: b.installBrowserIfMissing !== false,
+          });
+          return json(res, 200, status);
+        }
+        if (route === '/api/provision/browser') {
+          const component = await provisioner.provisionBrowser(b);
+          return json(res, 200, { component, status: provisioner.getStatus() });
+        }
+
+        // Setup
+        if (route === '/api/setup/complete') {
+          store.setSetting('setup_completed', 'true');
+          store.audit('setup.completed', {});
+          return json(res, 200, { completed: true });
+        }
+        if (route === '/api/setup/rules') {
+          store.setSetting('setup_rules_confirmed', 'true');
+          if (b && Object.keys(b).length > 0) {
+            store.setSetting('commercial_rules_json', JSON.stringify(b));
+          }
+          store.audit('setup.rules_confirmed', {});
+          return json(res, 200, { confirmed: true, policy: SALES_POLICY });
+        }
+
+        // Contas
+        const accConnect = route.match(/^\/api\/accounts\/connect\/(olx|facebook|lab)$/);
+        if (accConnect) {
+          const platformId = accConnect[1];
+          const adapter = getAdapter(platformId);
+          const result = await adapter.connectAccount(b);
+          const isConnected = Boolean(result?.connected);
+          const accountStatus = isConnected
+            ? 'connected'
+            : result?.blocked
+              ? 'assisted_required'
+              : result?.status || 'disconnected';
+          const account = store.upsertAccount({
+            platform: platformId,
+            status: accountStatus,
+            accountLabel: result?.accountLabel || b.accountLabel || '',
+            session: result?.storageStatePath ? { storageStatePath: result.storageStatePath } : null,
+            capabilities: result?.availableOperations || adapter.capabilities(),
+            lastCheckedAt: new Date().toISOString(),
+          });
+          return json(res, 200, {
+            account,
+            result,
+            connected: isConnected,
+            status: accountStatus,
+            message:
+              result?.reason ||
+              (isConnected
+                ? `Conta ${platformId.toUpperCase()} conectada e verificada com sucesso.`
+                : `Não foi possível concluir o login na ${platformId.toUpperCase()}.`),
+          });
+        }
+
+        const accFinish = route.match(/^\/api\/accounts\/finish-login\/(olx|facebook|lab)$/);
+        if (accFinish) {
+          const platformId = accFinish[1];
+          const adapter = getAdapter(platformId);
+          const savedSession = store.getAccountSession(platformId);
+          const result =
+            typeof adapter.finishLogin === 'function'
+              ? await adapter.finishLogin({ ...b, storageStatePath: savedSession?.storageStatePath || null })
+              : await adapter.connectAccount({ ...b, finishLoginSignal: true });
+          const isConnected = Boolean(result?.connected || result?.authenticated);
+          const accountStatus = isConnected ? 'connected' : (result?.status || 'disconnected');
+          const account = store.upsertAccount({
+            platform: platformId,
+            status: accountStatus,
+            accountLabel: result?.accountLabel || b.accountLabel || '',
+            session: result?.storageStatePath ? { storageStatePath: result.storageStatePath } : savedSession,
+            capabilities: result?.availableOperations || adapter.capabilities(),
+            lastCheckedAt: new Date().toISOString(),
+          });
+          return json(res, 200, {
+            account,
+            result,
+            connected: isConnected,
+            status: accountStatus,
+            message:
+              result?.reason ||
+              (isConnected
+                ? `Login na ${platformId.toUpperCase()} confirmado e verificado.`
+                : `Login na ${platformId.toUpperCase()} ainda não foi concluído.`),
+          });
+        }
+
+        const accCheck = route.match(/^\/api\/accounts\/check\/(olx|facebook|lab)$/);
+        if (accCheck) {
+          const platformId = accCheck[1];
+          const adapter = getAdapter(platformId);
+          const savedSession = store.getAccountSession(platformId);
+          const result = await adapter.checkSession({
+            storageStatePath: savedSession?.storageStatePath || null,
+          });
+          const isAuth = Boolean(result?.authenticated);
+          const account = store.upsertAccount({
+            platform: platformId,
+            status: isAuth ? 'connected' : (result?.status || 'disconnected'),
+            capabilities: result?.operations || adapter.capabilities(),
+            lastCheckedAt: new Date().toISOString(),
+          });
+          return json(res, 200, {
+            account,
+            result,
+            authenticated: isAuth,
+            status: account.status,
+            message:
+              result?.reason ||
+              (isAuth
+                ? `Sessão ${platformId.toUpperCase()} ativa.`
+                : `Sessão ${platformId.toUpperCase()} não autenticada.`),
+          });
+        }
+
+        // WhatsApp
+        if (route === '/api/whatsapp/connect') {
+          const sellerPhone = b.authorizedSellerPhone ?? b.sellerPhone;
+          if (sellerPhone) whatsapp.setAuthorizedSellerPhone(sellerPhone);
+          if (typeof b.dedicatedMode === 'boolean') whatsapp.setDedicatedMode(b.dedicatedMode);
+          const status = await whatsapp.connect({ mode: b.mode || 'qr', phoneNumber: b.phoneNumber ?? b.phone ?? '' });
+          return json(res, 200, status);
+        }
+        if (route === '/api/whatsapp/pair') {
+          const sellerPhone = b.authorizedSellerPhone ?? b.sellerPhone;
+          if (sellerPhone) whatsapp.setAuthorizedSellerPhone(sellerPhone);
+          const status = await whatsapp.connect({ mode: 'pairing', phoneNumber: b.phoneNumber ?? b.phone });
+          return json(res, 200, status);
+        }
+        if (route === '/api/whatsapp/disconnect') {
+          const status = await whatsapp.disconnect({ clearAuth: Boolean(b.clearAuth) });
+          return json(res, 200, status);
+        }
+        if (route === '/api/whatsapp/test') {
+          const sent = await whatsapp.sendTestMessage(b.phoneNumber ?? b.phone, b.text ?? b.message);
+          return json(res, 200, sent);
+        }
+
+        // Telegram
+        if (route === '/api/telegram/config') {
+          const tgPayload = {
+            ...b,
+            allowedChatIds: b.allowedChatIds ?? (b.chatId ? [String(b.chatId)] : undefined),
+            enabled: b.enabled ?? (b.botToken ? true : undefined),
+          };
+          const status = telegram.configure(tgPayload);
+          if (status.enabled && b.start !== false && !status.running) {
+            await telegram.start().catch(() => {});
+          } else if (!status.enabled && status.running) {
+            telegram.stop();
+          }
+          return json(res, 200, telegram.getStatus());
+        }
+
+        // Conversas e Aprovações
+        const convReply = route.match(/^\/api\/conversations\/([^/]+)\/reply$/);
+        if (convReply) {
+          const conversationId = convReply[1];
+          const conv = store.getConversation(conversationId);
+          if (!conv) throw new HttpError('Conversa não encontrada', 404);
+          const text = String(b.text ?? b.body ?? '').trim();
+          if (!text) throw new Error('Mensagem de resposta não pode ser vazia.');
+          const added = store.addMessage({
+            conversationId,
+            externalId: `manual:${Date.now()}:${randomBytes(4).toString('hex')}`,
+            direction: 'outbound',
+            sender: 'Vendedor',
+            body: text,
+            status: 'queued',
+          });
+          return json(res, 201, added.message);
+        }
+
+        const appResolve = route.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
+        if (appResolve) {
+          const approvalId = appResolve[1];
+          const status =
+            b.status ??
+            (b.decision === 'approved' || b.approved === true ? 'approved' : 'rejected');
+          const resolved = store.resolveApproval(approvalId, {
+            status,
+            decisionNote: b.decisionNote ?? b.note ?? null,
+          });
+          return json(res, 200, resolved);
+        }
+
+        // Anúncios (pause / sold)
+        const listPause = route.match(/^\/api\/listings\/([^/]+)\/pause$/);
+        if (listPause) {
+          const updated = store.updateListingStatus(listPause[1], 'paused');
+          return json(res, 200, updated);
+        }
+        const listSold = route.match(/^\/api\/listings\/([^/]+)\/sold$/);
+        if (listSold) {
+          const listing = store.getListing(listSold[1]);
+          if (!listing) throw new HttpError('Anúncio não encontrado', 404);
+          const result = negotiation.markProductSold(listing.productId, { soldPlatform: listing.platform });
+          return json(res, 200, result);
+        }
+
+        // Worker pause/resume
+        if (route === '/api/worker/pause') return json(res, 200, worker.pause(b.reason));
+        if (route === '/api/worker/resume') return json(res, 200, worker.resume());
+
+        // IA
+        if (route === '/api/ai/config') {
+          const aiPayload = {
+            ...b,
+            preferredMode: b.preferredMode ?? b.mode,
+            apiKeys: b.apiKeys ?? (b.provider && b.apiKey ? { [b.provider]: b.apiKey } : undefined),
+          };
+          return json(res, 200, await aiRouter.configure(aiPayload));
+        }
+        if (route === '/api/ai/benchmark') {
+          if (typeof aiRouter.runBenchmark === 'function') {
+            return json(res, 200, await aiRouter.runBenchmark(b));
+          }
+          const evalMod = await import('./ai/eval-engine.js').catch(() => null);
+          const status = await aiRouter.getStatus({ skipProbes: true });
+          if (evalMod?.EvalEngine) {
+            const engine = new evalMod.EvalEngine();
+            const bench = await engine.runBenchmark(
+              async (item) => {
+                const text = await aiRouter.chat([{ role: 'user', content: item.prompt }]);
+                return { text: typeof text === 'string' ? text : JSON.stringify(text || '') };
+              },
+              { modelId: b.modelId || status.activeProvider || 'deterministic' },
+            );
+            return json(res, 200, bench);
+          }
+          return json(res, 200, { ok: true, mode: status.activeProvider, results: [] });
+        }
+
+        // Backups
+        if (route === '/api/backups/create') {
+          const backup = createBackup({ store, dataDir: config.dataDir });
+          return json(res, 201, backup);
+        }
+        if (route === '/api/backups/restore') {
+          const restored = restoreBackup(b.filePath, {
+            store,
+            dataDir: config.dataDir,
+            expectedSha256: b.sha256 || null,
+          });
+          return json(res, 200, restored);
+        }
+
+        // Teach Studio: rollback e teste de skill
+        const skillRollback = route.match(/^\/api\/teach\/skills\/([^/]+)\/rollback$/);
+        if (skillRollback) {
+          const rolled =
+            b.version !== undefined
+              ? teach.rollbackSkill(skillRollback[1], Number(b.version))
+              : store.rollbackSkill(skillRollback[1]);
+          return json(res, 200, rolled);
+        }
+        const skillTest = route.match(/^\/api\/teach\/skills\/([^/]+)\/test$/);
+        if (skillTest) {
+          const skill = store.getSkill(skillTest[1]);
+          if (!skill) throw new HttpError('Habilidade não encontrada', 404);
+          const params = { ...b.params, photos: resolvePhotoPaths(config.dataDir, b.params?.photos) };
+          if (skill.platform === 'lab' || b.dryRun) {
+            const resDry =
+              skill.platform === 'lab'
+                ? await teach.replayLab(skill, params)
+                : { ok: true, dryRun: true, skillId: skill.id, stepsCount: skill.steps.length };
+            return json(res, 200, resDry);
+          }
+          return json(res, 200, { ok: true, dryRun: true, skillId: skill.id, stepsCount: skill.steps.length });
         }
       }
-      throw new HttpError('Rota não encontrada',404);
-    } catch(e) {
-      const status=e instanceof HttpError?e.status:400;
-      console.error('[desapega]',e.message);
-      if(!res.headersSent) json(res,status,{error:String(e.message)});
+
+      // 5. Endpoints DELETE
+      if (req.method === 'DELETE') {
+        const accDelete = route.match(/^\/api\/accounts\/(olx|facebook|lab)$/);
+        if (accDelete) {
+          const deleted = store.deleteAccount(accDelete[1]);
+          return json(res, 200, { deleted });
+        }
+      }
+
+      throw new HttpError('Rota não encontrada', 404);
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 400;
+      console.error('[desapega]', e.message);
+      if (!res.headersSent) json(res, status, { error: String(e.message) });
       else res.end();
     }
   });
-  return {server,store,teach,config,listen(){return new Promise(resolve=>server.listen(config.port,config.host,()=>{config.port=server.address().port;resolve();}));},
-    close(){return new Promise(resolve=>server.close(()=>{store.close();resolve();}));}};
+
+  return {
+    server,
+    store,
+    teach,
+    worker,
+    aiRouter,
+    whatsapp,
+    telegram,
+    nlp,
+    negotiation,
+    config,
+    listen() {
+      return new Promise((resolve) =>
+        server.listen(config.port, config.host, () => {
+          config.port = server.address().port;
+
+          // Recupera tarefas interrompidas e inicia loop de execução em segundo plano
+          try {
+            worker.recoverOnStartup();
+          } catch {
+            // ignora erro de recuperação inicial
+          }
+
+          if (!config.disableBackgroundWorker && !workerTimer) {
+            const workerIntervalMs = Number(config.workerIntervalMs || 3000);
+            workerTimer = setInterval(async () => {
+              if (workerBusy || worker.isPaused()) return;
+              workerBusy = true;
+              try {
+                await worker.processAll(5);
+              } catch {
+                // erro já registrado no job/store
+              } finally {
+                workerBusy = false;
+              }
+            }, workerIntervalMs);
+            workerTimer.unref?.();
+
+            const syncIntervalMs = Number(config.syncInboxIntervalMs || 45_000);
+            syncTimer = setInterval(() => {
+              if (worker.isPaused()) return;
+              try {
+                const connected = store.listAccounts().filter((a) => a.status === 'connected');
+                for (const acc of connected) {
+                  store.addJob({
+                    platform: acc.platform,
+                    kind: 'sync-inbox',
+                    idempotencyKey: `sync-inbox:${acc.platform}:${Math.floor(Date.now() / syncIntervalMs)}`,
+                    payload: {},
+                  });
+                }
+              } catch {
+                // ignora falha transitória de agendamento
+              }
+            }, syncIntervalMs);
+            syncTimer.unref?.();
+          }
+
+          if (!config.disableAutoRestore && whatsapp.hasSavedSession()) {
+            whatsapp.autoRestoreIfSaved().catch(() => {});
+          }
+
+          resolve();
+        }),
+      );
+    },
+    async close() {
+      if (workerTimer) {
+        clearInterval(workerTimer);
+        workerTimer = null;
+      }
+      if (syncTimer) {
+        clearInterval(syncTimer);
+        syncTimer = null;
+      }
+      telegram.stop();
+      await whatsapp.disconnect().catch(() => {});
+      return new Promise((resolve) =>
+        server.close(() => {
+          store.close();
+          resolve();
+        }),
+      );
+    },
+  };
 }
-if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const app=createApplication();
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const app = createApplication();
   await app.listen();
   console.log(`Desapega Hybrid iniciado: http://${app.config.host}:${app.config.port}`);
   console.log('Modo seguro: rascunhos locais. Nenhuma publicação externa é executada.');
-  process.on('SIGINT',async()=>{await app.close();process.exit(0);});
+  process.on('SIGINT', async () => {
+    await app.close();
+    process.exit(0);
+  });
 }
