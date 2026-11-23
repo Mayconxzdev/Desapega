@@ -1,0 +1,86 @@
+name: Desapega Hybrid CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-sidecar:
+    name: Testes, Segurança e Sidecar
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependências (raiz e frontend)
+        run: |
+          npm ci
+          npm --prefix frontend ci
+
+      - name: Auditoria de dependências (alta severidade)
+        run: |
+          npm audit --audit-level=high
+          npm --prefix frontend audit --audit-level=high
+
+      - name: Verificação de segredos no repositório
+        shell: pwsh
+        run: |
+          $patterns = @('sk-[A-Za-z0-9]{20,}', 'AIza[0-9A-Za-z_-]{35}', '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----')
+          $files = git ls-files | Where-Object { $_ -notmatch '^(node_modules|frontend/node_modules|src-tauri/target|releases)/' }
+          foreach ($f in $files) {
+            if (Test-Path $f -PathType Leaf) {
+              $content = Get-Content -Raw -ErrorAction SilentlyContinue $f
+              foreach ($p in $patterns) {
+                if ($content -match $p) {
+                  Write-Error "Possível segredo encontrado em $f"
+                  exit 1
+                }
+              }
+            }
+          }
+
+      - name: Executar suíte de testes completa
+        run: node --test --test-concurrency=1 tests/*.test.js
+
+      - name: Compilar frontend e sidecar
+        run: |
+          npm --prefix frontend run build
+          node scripts/build-sidecar.mjs
+
+  tauri-windows-build:
+    name: Build Tauri Windows (sem credenciais reais)
+    needs: test-and-sidecar
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Instalar dependências e gerar build Tauri
+        run: |
+          npm ci
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          node scripts/build-sidecar.mjs
+          npx tauri build --target x86_64-pc-windows-msvc

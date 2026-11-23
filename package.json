@@ -1,0 +1,28 @@
+{
+  "name": "desapega-hybrid",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Desapega Hybrid: local-first selling assistant core, teach-by-demonstration and guarded browser automation",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test tests/*.test.js",
+    "doctor": "node src/cli.js doctor",
+    "demo": "node src/cli.js demo",
+    "teach": "node src/cli.js teach",
+    "replay": "node src/cli.js replay"
+  },
+  "dependencies": {
+    "@primno/dpapi": "^2.0.1",
+    "@whiskeysockets/baileys": "^6.7.24",
+    "playwright": "^1.65.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6",
+    "esbuild": "^0.28.2"
+  }
+}

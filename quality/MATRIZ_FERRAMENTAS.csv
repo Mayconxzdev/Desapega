@@ -1,0 +1,11 @@
+Categoria,Ferramenta,Papel_no_Desapega,Estado,Justificativa_Tecnica
+1_Shell_Desktop_Windows,Tauri v2 (Rust + WebView2) + NSIS,Shell nativo + tray + single-instance + Desapega-Setup.exe,Adotada e implementada,Menor consumo de RAM que Electron e integração nativa com Windows WebView2/NSIS
+2_Backend_Local,Node.js 22 ESM (sidecar portatil + esbuild),Servidor HTTP loopback + orquestração + automação,Adotada e implementada,Unifica stack JS/ESM com SQLite nativo sem exigir instalação externa do usuário
+3_Persistencia_Local,node:sqlite (DatabaseSync WAL + FK),Banco relacional único local em %LOCALAPPDATA%\Desapega,Adotada e implementada,Nativo no Node.js 22 sem compilação nativa C++ extra
+4_Seguranca_e_Cofre,@primno/dpapi (Windows DPAPI CurrentUser) + AES-256-GCM fallback,Criptografia de sessões e credenciais locais,Adotada e implementada,Protege cookies e tokens vinculados ao usuário Windows atual
+5_Frontend_UI,React 19 + Vite 6 + Lucide Icons,Assistente 7 etapas + Painel de operação,Adotada e implementada,Interface responsiva leve servida localmente pelo sidecar
+6_Mensageria_WhatsApp,@whiskeysockets/baileys 6.7.24 + qrcode,Canal principal de comandos e notificações do vendedor,Adotada e implementada,Roda em processo único sem Docker (exige pareamento real e cuidado com protocolo não oficial)
+7_Mensageria_Secundaria,Telegram Bot API (long-polling),Canal alternativo opcional desabilitado por padrão,Adotada como opcional,Alternativa oficial sem risco de bloqueio de conta pessoal quando habilitada
+8_Automacao_Browser,Playwright 1.65.1 (Chrome/Edge do sistema + Chromium fallback),Executor determinístico primário + Teach Studio + traces,Adotada e implementada,Determinístico, suporta perfis isolados, tracing nativo e modo assistido
+9_Recuperacao_Visual_IA,Camada semântica/visual seletiva sob demanda (ModelRegistry + EvalEngine),Recuperação apenas quando seletor determinístico falha,Adotada sob demanda,Evita dependências pesadas (Stagehand/Browser-Use completos) e protege PCs < 8 GB RAM
+10_Qualidade_e_Testes,node:test (nativo Node.js) + Playwright headless contra /lab,Testes unitários, integração, fault-injection e E2E de personas,Adotada e implementada,Sem dependências externas de framework de teste; executa em Windows nativo

@@ -1,0 +1,1201 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { getPlatform, isAllowedUrl } from './registry.js';
+import { canCommitLiveAction, prepareListingCopy } from '../policy.js';
+import { HybridAutomationEngine, detectSecurityChallenge } from '../automation/router.js';
+import { classifyBrowserFailure } from '../automation/browser-manager.js';
+import { replaySteps } from '../browser/replay.js';
+
+export const CONNECT_STATES = Object.freeze({
+  OPENING_BROWSER: 'abrindo_navegador',
+  BROWSER_STARTED: 'navegador_iniciado',
+  LOADING_PAGE: 'carregando_pagina',
+  WAITING_USER: 'aguardando_usuario',
+  AUTHENTICATING: 'autenticando',
+  VERIFYING_SESSION: 'verificando_sessao',
+  CONNECTED: 'conectado',
+  RECOVERABLE_FAILURE: 'falha_recuperavel',
+  NEEDS_INTERVENTION: 'intervencao_necessaria',
+});
+
+const PLATFORM_SELECTORS = Object.freeze({
+  olx: {
+    authIndicator:
+      '[data-testid="user-menu"], a[href*="meus-anuncios"], [data-testid="my-ads-list"], [data-ds-component="DS-Avatar"]',
+    loginPrompt:
+      'input[type="password"], a[href*="/login"], form[action*="login"], [data-testid="login-button"]',
+    loginUrlPattern: /(\/login|accounts\.olx\.com\.br|\/entrar)/i,
+    listingItem:
+      '[data-testid="listing-item"], .olx-ad-card, [data-ad-id], a[href*="olx.com.br/d/"]',
+    publishButton:
+      'button[type="submit"], [data-testid="publish-button"], button:has-text("Enviar anúncio"), button:has-text("Publicar")',
+    publishedUrlPattern: /olx\.com\.br\/(?:.*-)?(\d{6,})/,
+    inboxThread: '[data-testid="chat-thread"], .chat-thread-item, [data-testid="conversation-item"]',
+    messageInput: 'textarea[name="message"], [data-testid="chat-input"], textarea[placeholder*="mensagem" i]',
+    sendButton: 'button[type="submit"], [data-testid="chat-send"], button[aria-label*="Enviar" i]',
+    messageItem: '[data-testid="chat-message"], .chat-message, [data-testid="message-bubble"]',
+  },
+  facebook: {
+    authIndicator:
+      'a[href*="/marketplace/you/selling"], [aria-label*="Seu perfil" i], [data-testid="marketplace_you_selling"]',
+    loginPrompt:
+      'input[type="password"], form[action*="login"], input[name="email"][type="text"]',
+    loginUrlPattern: /(facebook\.com\/login|\/checkpoint)/i,
+    listingItem:
+      '[data-testid="marketplace-listing-item"], a[href*="/marketplace/item/"], div[role="listitem"]',
+    publishButton:
+      '[aria-label="Publicar"], [aria-label="Publish"], div[role="button"]:has-text("Publicar"), button[type="submit"]',
+    publishedUrlPattern: /facebook\.com\/marketplace\/item\/(\d+)/,
+    inboxThread: '[data-testid="mwthreadlist-item"], [role="row"], a[href*="/messages/t/"]',
+    messageInput: '[role="textbox"][contenteditable="true"], textarea[aria-label*="mensagem" i]',
+    sendButton:
+      '[aria-label="Enviar"], [aria-label="Send"], [aria-label*="Pressione Enter" i]',
+    messageItem: '[data-testid="message-container"], [role="gridcell"], div[dir="auto"]',
+  },
+  lab: {
+    authIndicator: '#lab-user-authenticated, #lab-title',
+    loginPrompt: '#lab-login-prompt',
+    loginUrlPattern: /$^/,
+    listingItem: '.lab-listing-item, [data-listing-id]',
+    publishButton: '#lab-publish',
+    publishedUrlPattern: /\/lab.*#?listing-(\w+)/,
+    inboxThread: '.lab-thread',
+    messageInput: '#lab-message-input',
+    sendButton: '#lab-message-send',
+    messageItem: '.lab-message',
+  },
+});
+
+/**
+ * Adaptador uniforme de marketplace com isolamento por plataforma,
+ * portões rígidos de publicação, proteção contra duplicidade e transição
+ * automática para modo assistido em desafios de segurança (CAPTCHA/2FA).
+ */
+export class MarketplaceAdapter {
+  /**
+   * @param {string} platformId `'olx' | 'facebook' | 'lab'`
+   * @param {object} [deps]
+   */
+  constructor(platformId, deps = {}) {
+    if (!['olx', 'facebook', 'lab'].includes(platformId)) {
+      throw new Error('Adaptador somente OLX/Facebook/Lab');
+    }
+    this.platform = getPlatform(platformId);
+    this.selectors = PLATFORM_SELECTORS[platformId];
+    this.engine = deps.engine ?? new HybridAutomationEngine({ config: deps.config ?? {} });
+    this.security = deps.security ?? null;
+    this.store = deps.store ?? null;
+    this.dataDir = deps.dataDir ?? deps.config?.dataDir ?? path.resolve('./data');
+    this.homologatedOperations = deps.homologatedOperations ?? null;
+    this.policyConfig = {
+      livePublishingEnabled: false,
+      approved: false,
+      validatedAdapter: false,
+      complianceApproved: false,
+      ...deps.policyConfig,
+    };
+    this.recordedBlocks = [];
+  }
+
+  /**
+   * Verifica se uma operação específica está homologada nesta plataforma.
+   * Substitui a suposição puramente global por portões granulares por plataforma e operação.
+   * @param {string} operation
+   * @param {object} [overrides]
+   */
+  isOperationHomologated(operation, overrides = {}) {
+    if (this.platform.id === 'lab') return true;
+
+    const opsMap =
+      overrides.homologatedOperations ??
+      this.homologatedOperations ??
+      this.#readStoreHomologatedOperations();
+
+    if (opsMap) {
+      if (Array.isArray(opsMap)) {
+        return opsMap.includes(operation);
+      }
+      if (typeof opsMap === 'object' && Object.hasOwn(opsMap, operation)) {
+        return Boolean(opsMap[operation]);
+      }
+    }
+
+    return this.#isLiveAuthorized(overrides);
+  }
+
+  /**
+   * Informa apenas as capacidades reais habilitadas no estado atual de homologação.
+   */
+  capabilities() {
+    return {
+      id: this.platform.id,
+      name: this.platform.name,
+      homepage: this.platform.homepage,
+      createLocalDraft: true,
+      openForManualDemonstration: true,
+      inspectCurrentPage: true,
+      connectAccount: true,
+      checkSession: true,
+      prepareForm: true,
+      uploadPhotos: this.isOperationHomologated('uploadPhotos'),
+      publishLive: this.isOperationHomologated('publish'),
+      monitorInbox: this.isOperationHomologated('readInbox'),
+      sendMessage: this.isOperationHomologated('sendMessage'),
+      editLiveListing: this.isOperationHomologated('editListing'),
+      updateAvailability: this.isOperationHomologated('updateAvailability'),
+      closeLiveListing: this.isOperationHomologated('updateAvailability'),
+    };
+  }
+
+  /**
+   * Gate E.2–E.4: Retorna status detalhado por plataforma e operação
+   * (`available`, `technicallyVerified`, `permitted`, `blockedReason`).
+   * @param {string} operation
+   */
+  operationStatus(operation) {
+    if (this.platform.id === 'lab') {
+      return {
+        platform: 'lab',
+        operation,
+        available: true,
+        technicallyVerified: true,
+        permitted: true,
+        blockedReason: null,
+      };
+    }
+    const readOnlyOps = ['createLocalDraft', 'inspectCurrentPage', 'connectAccount', 'checkSession'];
+    if (readOnlyOps.includes(operation)) {
+      return {
+        platform: this.platform.id,
+        operation,
+        available: true,
+        technicallyVerified: true,
+        permitted: true,
+        blockedReason: null,
+      };
+    }
+    const permitted = this.isOperationHomologated(operation);
+    return {
+      platform: this.platform.id,
+      operation,
+      available: permitted,
+      technicallyVerified: permitted,
+      permitted,
+      blockedReason: permitted
+        ? null
+        : `Operação '${operation}' não homologada em ${this.platform.name}; requer aprovação ou modo assistido.`,
+    };
+  }
+
+  /**
+   * Lista todas as capacidades granulares da plataforma no contrato Gate E.
+   */
+  detailedCapabilities() {
+    const ops = [
+      'createLocalDraft',
+      'inspectCurrentPage',
+      'connectAccount',
+      'checkSession',
+      'prepareForm',
+      'uploadPhotos',
+      'publish',
+      'listListings',
+      'editListing',
+      'updateAvailability',
+      'readInbox',
+      'sendMessage',
+    ];
+    return ops.map((op) => this.operationStatus(op));
+  }
+
+  /**
+   * Prepara o rascunho local de anúncio respeitando as regras comerciais da plataforma.
+   * @param {object} product
+   */
+  createDraft(product) {
+    if (this.platform.id === 'lab') {
+      return {
+        title: product.title,
+        priceCents: product.priceCents,
+        description: [
+          product.description,
+          product.condition && `Estado: ${product.condition}`,
+          'Pagamento: Pix ou dinheiro. Entrega em local público. Não aceito trocas.',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        location: product.location,
+        photos: [...(product.photos ?? [])],
+        platform: 'lab',
+      };
+    }
+    return prepareListingCopy(product, this.platform.id);
+  }
+
+  /**
+   * Inspeção somente leitura da página atual (nunca lê senhas ou mensagens privadas).
+   * @param {import('playwright').Page} page
+   */
+  async inspectCurrentPage(page) {
+    const url = page.url();
+    if (!isAllowedUrl(this.platform.id, url)) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    return {
+      platform: this.platform.id,
+      url,
+      title: await page.title(),
+      fields: await page
+        .locator('input:not([type="password"]):not([type="hidden"]),textarea,select')
+        .count(),
+      buttons: await page.getByRole('button').count(),
+      status: 'read_only_inspection',
+    };
+  }
+
+  /**
+   * Sinaliza externamente (ex.: botão "Terminei o login") que o usuário concluiu o login manual.
+   */
+  signalFinishLogin() {
+    if (typeof this._resolveFinishLogin === 'function') {
+      this._resolveFinishLogin();
+      this._resolveFinishLogin = null;
+    }
+  }
+
+  /**
+   * Abre janela visível dedicada para login manual (nunca solicita senha no Desapega),
+   * aguarda estado autenticado ou sinal explícito `finishLoginSignal` ("Terminei o login"),
+   * salva `storageState` criptografado com DPAPI e verifica acesso à área restrita do vendedor.
+   */
+  async connectAccount(opts = {}) {
+    const {
+      page = null,
+      context = null,
+      storageStatePath = null,
+      waitForAuth = null,
+      finishLoginSignal = null,
+      timeoutMs = 180_000,
+      onStateChange = () => {},
+    } = opts || {};
+
+    const targetPath =
+      storageStatePath ?? path.join(this.dataDir, 'sessions', `${this.platform.id}.state.enc`);
+
+    const emitState = (state, detail = null) => {
+      try {
+        onStateChange({ platform: this.platform.id, state, detail });
+      } catch {
+        // Ignora erro de callback de UI
+      }
+    };
+
+    emitState(CONNECT_STATES.OPENING_BROWSER);
+
+    // Pré-checagem de DNS antes de tentar navegar para detectar impedimentos externos (ex.: NXDOMAIN)
+    if (this.engine?.browserManager?.checkDns) {
+      const dnsCheck = await this.engine.browserManager.checkDns(this.platform.homepage);
+      if (!dnsCheck.ok) {
+        emitState(CONNECT_STATES.RECOVERABLE_FAILURE, dnsCheck.reason);
+        return {
+          connected: false,
+          platform: this.platform.id,
+          status: 'falha_recuperavel',
+          state: CONNECT_STATES.RECOVERABLE_FAILURE,
+          reasonCode: dnsCheck.code,
+          externalImpediment: true,
+          recoverable: true,
+          diagnosis: dnsCheck.reason,
+          reason: dnsCheck.reason,
+        };
+      }
+    }
+
+    const runConnect = async (activeContext, activePage) => {
+      emitState(CONNECT_STATES.BROWSER_STARTED);
+
+      if (typeof activePage.goto === 'function') {
+        emitState(CONNECT_STATES.LOADING_PAGE, this.platform.homepage);
+        try {
+          await activePage.goto(this.platform.homepage, {
+            waitUntil: 'domcontentloaded',
+            timeout: 30000,
+          });
+        } catch (err) {
+          const classified = classifyBrowserFailure(err);
+          const diagnosis =
+            classified.code === 'dns_error'
+              ? `DNS local/rede não resolveu ${new URL(this.platform.homepage).hostname} — impedimento externo de rede.`
+              : classified.messagePtBr;
+          emitState(CONNECT_STATES.RECOVERABLE_FAILURE, diagnosis);
+          return {
+            connected: false,
+            platform: this.platform.id,
+            status: 'falha_recuperavel',
+            state: CONNECT_STATES.RECOVERABLE_FAILURE,
+            reasonCode: classified.code,
+            externalImpediment: classified.code === 'dns_error',
+            recoverable: true,
+            diagnosis,
+            reason: diagnosis,
+          };
+        }
+      }
+
+      const challenge = await detectSecurityChallenge(activePage);
+      if (challenge.detected) {
+        this.#recordBlock('connectAccount', challenge.reason, activePage.url());
+        emitState(CONNECT_STATES.NEEDS_INTERVENTION, challenge.reason);
+        return {
+          connected: false,
+          platform: this.platform.id,
+          status: 'assisted_required',
+          state: CONNECT_STATES.NEEDS_INTERVENTION,
+          blocked: true,
+          recoverable: true,
+          reason: challenge.reason,
+        };
+      }
+
+      emitState(CONNECT_STATES.WAITING_USER);
+      let windowClosedManually = false;
+      const onManualClose = () => {
+        windowClosedManually = true;
+      };
+      if (typeof activeContext?.on === 'function') {
+        activeContext.on('close', onManualClose);
+      }
+
+      const authOutcome = await this.#waitUntilAuthenticated(
+        activePage,
+        waitForAuth,
+        timeoutMs,
+        finishLoginSignal,
+        () => windowClosedManually
+      );
+
+      if (windowClosedManually || authOutcome === 'window_closed') {
+        const msg = 'Janela do navegador fechada manualmente antes da confirmação de login.';
+        emitState(CONNECT_STATES.RECOVERABLE_FAILURE, msg);
+        return {
+          connected: false,
+          platform: this.platform.id,
+          status: 'window_closed_by_user',
+          state: CONNECT_STATES.RECOVERABLE_FAILURE,
+          reasonCode: 'window_closed',
+          recoverable: true,
+          reason: msg,
+        };
+      }
+
+      if (!authOutcome) {
+        const msg = 'Login manual não concluído dentro do tempo limite. A janela permanece disponível para nova tentativa.';
+        emitState(CONNECT_STATES.RECOVERABLE_FAILURE, msg);
+        return {
+          connected: false,
+          platform: this.platform.id,
+          status: 'auth_timeout',
+          state: CONNECT_STATES.RECOVERABLE_FAILURE,
+          reasonCode: 'not_logged_in',
+          recoverable: true,
+          reason: msg,
+        };
+      }
+
+      emitState(CONNECT_STATES.VERIFYING_SESSION);
+      // Verifica acesso à área restrita de anúncios/vendas (positivo + negativo) antes de persistir sessão
+      let sellingAreaVerified = true;
+      if (typeof activePage.goto === 'function' && this.platform.sellingUrl) {
+        await activePage.goto(this.platform.sellingUrl, {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        });
+        sellingAreaVerified =
+          isAllowedUrl(this.platform.id, activePage.url()) &&
+          (await this.#hasAuthIndicator(activePage));
+      }
+
+      if (!sellingAreaVerified) {
+        const msg = 'Sessão não confirmada na área restrita de anúncios após login.';
+        emitState(CONNECT_STATES.RECOVERABLE_FAILURE, msg);
+        return {
+          connected: false,
+          platform: this.platform.id,
+          status: 'not_authenticated',
+          state: CONNECT_STATES.RECOVERABLE_FAILURE,
+          reasonCode: 'not_logged_in',
+          sellingAreaVerified: false,
+          recoverable: true,
+          reason: msg,
+        };
+      }
+
+      const rawState =
+        typeof activeContext?.storageState === 'function'
+          ? await activeContext.storageState()
+          : { cookies: [], origins: [] };
+      const savedPath = await this.#saveEncryptedStorageState(targetPath, rawState);
+
+      emitState(CONNECT_STATES.CONNECTED);
+      return {
+        connected: true,
+        platform: this.platform.id,
+        status: 'connected',
+        state: CONNECT_STATES.CONNECTED,
+        sellingAreaVerified,
+        storageStatePath: savedPath,
+        availableOperations: this.capabilities(),
+      };
+    };
+
+    if (page) {
+      return runConnect(context, page);
+    }
+
+    const { result } = await this.engine.withSession(
+      this.platform.id,
+      async ({ context: ctx, page: p }) => runConnect(ctx, p),
+      { headless: false, owner: 'connectAccount', keepOpenOnRecoverable: true }
+    );
+    return result;
+  }
+
+  /**
+   * Verifica se a sessão salva continua autenticada sem criar anúncios.
+   */
+  async checkSession(opts = {}) {
+    const { storageStatePath = null, page = null } = opts || {};
+    const targetPath =
+      storageStatePath ?? path.join(this.dataDir, 'sessions', `${this.platform.id}.state.enc`);
+
+    let restoredState = null;
+    if (fs.existsSync(targetPath)) {
+      restoredState = await this.#loadEncryptedStorageState(targetPath);
+    } else if (!page) {
+      return {
+        authenticated: false,
+        platform: this.platform.id,
+        status: 'not_connected',
+        reason: 'Nenhuma sessão salva encontrada.',
+        operations: this.capabilities(),
+      };
+    }
+
+    const runCheck = async (activePage) => {
+      if (typeof activePage.goto === 'function') {
+        await activePage.goto(this.platform.sellingUrl ?? this.platform.homepage, {
+          waitUntil: 'domcontentloaded',
+          timeout: 30000,
+        });
+      }
+      if (!isAllowedUrl(this.platform.id, activePage.url())) {
+        return {
+          authenticated: false,
+          platform: this.platform.id,
+          status: 'domain_mismatch',
+          reason: 'Redirecionado para fora do domínio permitido.',
+        };
+      }
+      const challenge = await detectSecurityChallenge(activePage);
+      if (challenge.detected) {
+        this.#recordBlock('checkSession', challenge.reason, activePage.url());
+        return {
+          authenticated: false,
+          platform: this.platform.id,
+          status: 'assisted_required',
+          blocked: true,
+          reason: challenge.reason,
+        };
+      }
+      const isAuth = await this.#hasAuthIndicator(activePage);
+      return {
+        authenticated: isAuth,
+        platform: this.platform.id,
+        status: isAuth ? 'authenticated' : 'session_expired',
+        operations: this.capabilities(),
+        hasSavedState: Boolean(restoredState),
+      };
+    };
+
+    if (page) {
+      return runCheck(page);
+    }
+
+    const { result } = await this.engine.withSession(
+      this.platform.id,
+      async ({ page: p }) => runCheck(p),
+      { headless: true, owner: 'checkSession', storageState: restoredState }
+    );
+    return result;
+  }
+
+  /**
+   * Prepara o formulário de anúncio na plataforma usando passos ensinados ou seletores padrão.
+   */
+  async prepareForm({ page, product = null, draft = null, skill = null, params = null } = {}) {
+    if (!page) throw new Error('Página do navegador é obrigatória para preparar formulário.');
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+
+    const challenge = await detectSecurityChallenge(page);
+    if (challenge.detected) {
+      this.#recordBlock('prepareForm', challenge.reason, page.url());
+      return {
+        status: 'assisted_required',
+        blocked: true,
+        reason: challenge.reason,
+      };
+    }
+
+    const resolvedDraft = draft ?? (product ? this.createDraft(product) : {});
+    const templateParams = params ?? {
+      title: resolvedDraft.title ?? '',
+      price: resolvedDraft.priceCents ? resolvedDraft.priceCents / 100 : resolvedDraft.price,
+      description: resolvedDraft.description ?? '',
+      location: resolvedDraft.location ?? '',
+      photos: resolvedDraft.photos ?? [],
+    };
+
+    if (skill?.steps?.length) {
+      return replaySteps(page, {
+        platform: this.platform.id,
+        steps: skill.steps,
+        params: templateParams,
+        engine: this.engine,
+      });
+    }
+
+    // Sem procedimento ensinado, nunca retornar `prepared` falso
+    return {
+      status: 'assisted_required',
+      platform: this.platform.id,
+      draft: resolvedDraft,
+      reason: 'Nenhum procedimento ensinado disponível; prepare o formulário manualmente ou grave no Teach Studio.',
+    };
+  }
+
+  /**
+   * Realiza upload de fotos no formulário do anúncio (sujeito ao portão de plataforma real).
+   */
+  async uploadPhotos({ page, photos = [], selector = 'input[type="file"]' } = {}) {
+    if (!page) throw new Error('Página do navegador é obrigatória para upload.');
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    if (!Array.isArray(photos) || photos.length === 0) {
+      throw new Error('Fotos não informadas');
+    }
+    if (photos.length > 20) {
+      throw new Error('Máximo interno de 20 fotos excedido.');
+    }
+
+    const challenge = await detectSecurityChallenge(page);
+    if (challenge.detected) {
+      this.#recordBlock('uploadPhotos', challenge.reason, page.url());
+      return {
+        status: 'assisted_required',
+        blocked: true,
+        reason: challenge.reason,
+      };
+    }
+
+    if (this.platform.id !== 'lab' && !this.isOperationHomologated('uploadPhotos')) {
+      return {
+        status: 'needs_human_approval',
+        reason: 'Upload em plataforma real requer homologação e aprovação explícita.',
+      };
+    }
+
+    const fileInput = page.locator(selector);
+    if ((await fileInput.count()) < 1) {
+      throw new Error('Campo de upload de fotos não localizado.');
+    }
+    await fileInput.setInputFiles(photos, { timeout: 10000 });
+    return { status: 'uploaded', count: photos.length };
+  }
+
+  /**
+   * Publica um anúncio na plataforma.
+   * Estritamente bloqueado sem homologação (`canCommitLiveAction` + `livePublishingEnabled`),
+   * verifica duplicidade via `listListings` antes de tentar novamente após falha e
+   * retorna URL/ID verificados.
+   */
+  async publish({
+    page = null,
+    product = null,
+    draft = null,
+    skill = null,
+    approved = this.policyConfig.approved,
+    validatedAdapter = this.policyConfig.validatedAdapter,
+    complianceApproved = this.policyConfig.complianceApproved,
+    livePublishingEnabled = this.policyConfig.livePublishingEnabled,
+    homologatedOperations = null,
+    fallbackToAssisted = false,
+    retryAfterFailure = false,
+  } = {}) {
+    if (
+      !this.isOperationHomologated('publish', {
+        approved,
+        validatedAdapter,
+        complianceApproved,
+        livePublishingEnabled,
+        homologatedOperations,
+      })
+    ) {
+      if (fallbackToAssisted) {
+        return {
+          status: 'assisted_required',
+          operation: 'publish',
+          reason: 'Publicação não homologada na plataforma; redirecionado para modo assistido.',
+        };
+      }
+      throw new Error('Publicação real não homologada; ação bloqueada.');
+    }
+    if (!page) {
+      throw new Error('Página do navegador é obrigatória para publicação.');
+    }
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+
+    const challenge = await detectSecurityChallenge(page);
+    if (challenge.detected) {
+      this.#recordBlock('publish', challenge.reason, page.url());
+      return {
+        status: 'assisted_required',
+        blocked: true,
+        reason: challenge.reason,
+      };
+    }
+
+    const resolvedDraft = draft ?? (product ? this.createDraft(product) : null);
+
+    // Antes de tentar novamente após falha, verifica anúncios existentes para evitar duplicidade
+    if (retryAfterFailure && resolvedDraft?.title) {
+      const existing = await this.listListings({ page });
+      const duplicate = existing.find(
+        (item) =>
+          item.title &&
+          item.title.trim().toLowerCase() === resolvedDraft.title.trim().toLowerCase()
+      );
+      if (duplicate) {
+        return {
+          status: 'already_published',
+          deduplicated: true,
+          platform: this.platform.id,
+          listingId: duplicate.id,
+          listingUrl: duplicate.url,
+        };
+      }
+    }
+
+    if (skill?.steps?.length) {
+      await replaySteps(page, {
+        platform: this.platform.id,
+        steps: skill.steps,
+        params: {
+          title: resolvedDraft?.title ?? '',
+          price: resolvedDraft?.priceCents ? resolvedDraft.priceCents / 100 : resolvedDraft?.price,
+          description: resolvedDraft?.description ?? '',
+          location: resolvedDraft?.location ?? '',
+          photos: resolvedDraft?.photos ?? [],
+        },
+        engine: this.engine,
+      });
+    } else {
+      const pubBtn = page.locator(this.selectors.publishButton);
+      if ((await pubBtn.count()) >= 1) {
+        await pubBtn.click({ timeout: 10000 });
+      }
+    }
+
+    const evidence = await this.#verifyPublishedEvidence(page);
+    if (!evidence.verified) {
+      return {
+        status: 'awaiting_verification',
+        reconciliationRequired: true,
+        platform: this.platform.id,
+        listingId: evidence.listingId ?? null,
+        listingUrl: evidence.listingUrl ?? page.url(),
+        evidence,
+        reason: 'Publicação submetida, mas URL/ID ainda não confirmados no DOM; aguardando reconciliação antes de qualquer retentativa.',
+      };
+    }
+
+    return {
+      status: 'published',
+      platform: this.platform.id,
+      listingId: evidence.listingId,
+      listingUrl: evidence.listingUrl,
+      evidence,
+    };
+  }
+
+  /**
+   * Lista os anúncios visíveis na área de vendas da plataforma.
+   */
+  async listListings({ page = null } = {}) {
+    if (!page) {
+      throw new Error('Página do navegador é obrigatória para listar anúncios.');
+    }
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    const items = page.locator(this.selectors.listingItem);
+    const total = await items.count();
+    const listings = [];
+    for (let i = 0; i < total; i++) {
+      const item = items.nth(i);
+      const id =
+        (await item.getAttribute?.('data-listing-id').catch(() => null)) ??
+        (await item.getAttribute?.('data-ad-id').catch(() => null)) ??
+        `item-${i + 1}`;
+      const href = (await item.getAttribute?.('href').catch(() => null)) ?? page.url();
+      const text = (await item.innerText?.().catch(() => '')) ?? '';
+      const firstLine = String(text).split('\n')[0].trim();
+      listings.push({
+        id,
+        title: firstLine,
+        url: href,
+        status: 'active',
+        platform: this.platform.id,
+      });
+    }
+    return listings;
+  }
+
+  /**
+   * Edita um anúncio publicado na plataforma.
+   */
+  async editListing({
+    page = null,
+    listingId,
+    patch = {},
+    approved = this.policyConfig.approved,
+    validatedAdapter = this.policyConfig.validatedAdapter,
+    complianceApproved = this.policyConfig.complianceApproved,
+    livePublishingEnabled = this.policyConfig.livePublishingEnabled,
+    homologatedOperations = null,
+    fallbackToAssisted = false,
+  } = {}) {
+    if (
+      !this.isOperationHomologated('editListing', {
+        approved,
+        validatedAdapter,
+        complianceApproved,
+        livePublishingEnabled,
+        homologatedOperations,
+      })
+    ) {
+      if (fallbackToAssisted) {
+        return {
+          status: 'assisted_required',
+          operation: 'editListing',
+          reason: 'Edição não homologada na plataforma; redirecionado para modo assistido.',
+        };
+      }
+      throw new Error('Edição real não homologada; ação bloqueada.');
+    }
+    if (!page) throw new Error('Página do navegador é obrigatória para editar anúncio.');
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    if (!listingId) throw new Error('listingId obrigatório para edição.');
+    if (patch?.skill?.steps?.length) {
+      const replayRes = await replaySteps(page, {
+        platform: this.platform.id,
+        steps: patch.skill.steps,
+        params: patch.params ?? patch,
+        engine: this.engine,
+      });
+      return {
+        status: replayRes.status === 'replayed' ? 'updated' : replayRes.status,
+        platform: this.platform.id,
+        listingId,
+        replay: replayRes,
+      };
+    }
+    return {
+      status: 'not_implemented',
+      platform: this.platform.id,
+      listingId,
+      reason: 'Edição automática requer procedimento ensinado validado para esta plataforma.',
+    };
+  }
+
+  /**
+   * Alias de compatibilidade com a interface anterior.
+   */
+  async updateListing(opts = {}) {
+    return this.editListing(opts);
+  }
+
+  /**
+   * Atualiza disponibilidade do anúncio (`active`, `paused`, `sold`).
+   */
+  async updateAvailability({
+    page = null,
+    listingId,
+    availability,
+    approved = this.policyConfig.approved,
+    validatedAdapter = this.policyConfig.validatedAdapter,
+    complianceApproved = this.policyConfig.complianceApproved,
+    livePublishingEnabled = this.policyConfig.livePublishingEnabled,
+    homologatedOperations = null,
+    fallbackToAssisted = false,
+  } = {}) {
+    if (!['active', 'paused', 'sold'].includes(availability)) {
+      throw new Error(`Disponibilidade inválida: ${availability}`);
+    }
+    if (
+      !this.isOperationHomologated('updateAvailability', {
+        approved,
+        validatedAdapter,
+        complianceApproved,
+        livePublishingEnabled,
+        homologatedOperations,
+      })
+    ) {
+      if (fallbackToAssisted) {
+        return {
+          status: 'assisted_required',
+          operation: 'updateAvailability',
+          reason: 'Alteração de disponibilidade não homologada; redirecionado para modo assistido.',
+        };
+      }
+      throw new Error('Alteração de disponibilidade real não homologada; ação bloqueada.');
+    }
+    if (!page) throw new Error('Página do navegador é obrigatória.');
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    if (arguments[0]?.skill?.steps?.length) {
+      const replayRes = await replaySteps(page, {
+        platform: this.platform.id,
+        steps: arguments[0].skill.steps,
+        params: { listingId, availability },
+        engine: this.engine,
+      });
+      return {
+        status: replayRes.status === 'replayed' ? 'availability_updated' : replayRes.status,
+        platform: this.platform.id,
+        listingId,
+        availability,
+        replay: replayRes,
+      };
+    }
+    return {
+      status: 'not_implemented',
+      platform: this.platform.id,
+      listingId,
+      availability,
+      reason: 'Alteração de disponibilidade automática requer procedimento ensinado ou ação assistida.',
+    };
+  }
+
+  /**
+   * Lê conversas da caixa de entrada da plataforma.
+   */
+  async readInbox({
+    page = null,
+    approved = this.policyConfig.approved,
+    validatedAdapter = this.policyConfig.validatedAdapter,
+    complianceApproved = this.policyConfig.complianceApproved,
+    livePublishingEnabled = this.policyConfig.livePublishingEnabled,
+    homologatedOperations = null,
+    fallbackToAssisted = false,
+  } = {}) {
+    if (
+      !this.isOperationHomologated('readInbox', {
+        approved,
+        validatedAdapter,
+        complianceApproved,
+        livePublishingEnabled,
+        homologatedOperations,
+      })
+    ) {
+      if (fallbackToAssisted) {
+        return {
+          status: 'assisted_required',
+          operation: 'readInbox',
+          reason: 'Leitura de inbox não homologada; redirecionado para modo assistido.',
+          threads: [],
+        };
+      }
+      throw new Error('Leitura de inbox não homologada; ação bloqueada.');
+    }
+    if (!page) throw new Error('Página do navegador é obrigatória para ler inbox.');
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    const threadsLoc = page.locator(this.selectors.inboxThread);
+    const total = await threadsLoc.count();
+    const threads = [];
+    for (let i = 0; i < total; i++) {
+      const text = (await threadsLoc.nth(i).innerText?.().catch(() => '')) ?? '';
+      threads.push({ index: i, preview: String(text).trim().slice(0, 200) });
+    }
+    return { platform: this.platform.id, threads };
+  }
+
+  /**
+   * Envia mensagem ao comprador com verificação pós-envio no DOM da conversa.
+   */
+  async sendMessage({
+    page = null,
+    threadId = null,
+    text = '',
+    approved = this.policyConfig.approved,
+    validatedAdapter = this.policyConfig.validatedAdapter,
+    complianceApproved = this.policyConfig.complianceApproved,
+    livePublishingEnabled = this.policyConfig.livePublishingEnabled,
+    homologatedOperations = null,
+    fallbackToAssisted = false,
+  } = {}) {
+    if (
+      !this.isOperationHomologated('sendMessage', {
+        approved,
+        validatedAdapter,
+        complianceApproved,
+        livePublishingEnabled,
+        homologatedOperations,
+      })
+    ) {
+      if (fallbackToAssisted) {
+        return {
+          status: 'assisted_required',
+          operation: 'sendMessage',
+          reason: 'Envio de mensagem não homologado; redirecionado para modo assistido.',
+        };
+      }
+      throw new Error('Envio de mensagem não homologado; ação bloqueada.');
+    }
+    if (!page) throw new Error('Página do navegador é obrigatória para enviar mensagem.');
+    if (!isAllowedUrl(this.platform.id, page.url())) {
+      throw new Error('Janela fora do domínio permitido');
+    }
+    const cleanText = String(text ?? '').trim();
+    if (!cleanText) throw new Error('Texto da mensagem não pode ser vazio.');
+
+    const challenge = await detectSecurityChallenge(page);
+    if (challenge.detected) {
+      this.#recordBlock('sendMessage', challenge.reason, page.url());
+      return { status: 'assisted_required', blocked: true, reason: challenge.reason };
+    }
+
+    const input = page.locator(this.selectors.messageInput);
+    if ((await input.count()) < 1) {
+      throw new Error('Campo de mensagem não localizado.');
+    }
+    await input.fill(cleanText, { timeout: 10000 });
+
+    const sendBtn = page.locator(this.selectors.sendButton);
+    if ((await sendBtn.count()) >= 1) {
+      await sendBtn.click({ timeout: 10000 });
+    }
+
+    // Verificação pós-envio: confirma se a mensagem apareceu na conversa
+    const msgsLoc = page.locator(this.selectors.messageItem);
+    const msgCount = await msgsLoc.count();
+    let confirmed = false;
+    if (msgCount > 0) {
+      const lastMsg = await msgsLoc.nth(msgCount - 1).innerText?.().catch(() => '');
+      confirmed = String(lastMsg).includes(cleanText.slice(0, 40));
+    }
+
+    if (!confirmed) {
+      return {
+        status: 'awaiting_verification',
+        reconciliationRequired: true,
+        platform: this.platform.id,
+        threadId,
+        verified: false,
+        reason: 'Mensagem submetida sem confirmação visual imediata na conversa; aguardando reconciliação.',
+      };
+    }
+
+    return {
+      status: 'sent',
+      platform: this.platform.id,
+      threadId,
+      verified: true,
+    };
+  }
+
+  #readStoreHomologatedOperations() {
+    if (!this.store) return null;
+    try {
+      if (typeof this.store.getSetting === 'function') {
+        const setting = this.store.getSetting('homologated_operations');
+        if (setting && typeof setting === 'object' && setting[this.platform.id]) {
+          return setting[this.platform.id];
+        }
+      }
+      if (typeof this.store.getAccount === 'function') {
+        const acc = this.store.getAccount(this.platform.id);
+        if (acc?.homologatedOperations) return acc.homologatedOperations;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  #isLiveAuthorized(overrides = {}) {
+    if (this.platform.id === 'lab') return true;
+    const livePublishingEnabled =
+      overrides.livePublishingEnabled ?? this.policyConfig.livePublishingEnabled;
+    if (!livePublishingEnabled) return false;
+    return canCommitLiveAction({
+      platform: this.platform.id,
+      approved: overrides.approved ?? this.policyConfig.approved,
+      validatedAdapter: overrides.validatedAdapter ?? this.policyConfig.validatedAdapter,
+      complianceApproved: overrides.complianceApproved ?? this.policyConfig.complianceApproved,
+    });
+  }
+
+  async #waitUntilAuthenticated(
+    page,
+    waitForAuth,
+    timeoutMs = 180_000,
+    finishLoginSignal = null,
+    isWindowClosed = () => false
+  ) {
+    if (typeof waitForAuth === 'function') {
+      return Boolean(await waitForAuth(page));
+    }
+
+    let finishTriggered = false;
+    if (finishLoginSignal && typeof finishLoginSignal.then === 'function') {
+      finishLoginSignal.then(() => {
+        finishTriggered = true;
+      }).catch(() => {});
+    } else if (finishLoginSignal && typeof finishLoginSignal.addEventListener === 'function') {
+      if (finishLoginSignal.aborted) finishTriggered = true;
+      else finishLoginSignal.addEventListener('abort', () => { finishTriggered = true; }, { once: true });
+    }
+
+    const manualPromise = new Promise((resolve) => {
+      this._resolveFinishLogin = () => {
+        finishTriggered = true;
+        resolve(true);
+      };
+    });
+
+    const effectiveTimeout = Math.max(1000, Number(timeoutMs) || 180_000);
+    const deadline = Date.now() + effectiveTimeout;
+    while (Date.now() <= deadline) {
+      if (isWindowClosed()) {
+        this._resolveFinishLogin = null;
+        return 'window_closed';
+      }
+      if (finishTriggered || (await this.#hasAuthIndicator(page))) {
+        this._resolveFinishLogin = null;
+        return true;
+      }
+      await Promise.race([
+        new Promise((r) => setTimeout(r, 500)),
+        manualPromise,
+      ]);
+    }
+    this._resolveFinishLogin = null;
+    return false;
+  }
+
+  async #hasAuthIndicator(page) {
+    if (typeof page.locator !== 'function') return false;
+    try {
+      const url = typeof page.url === 'function' ? page.url() : '';
+      // Verificação negativa: URL de login nunca é considerada autenticada
+      if (this.selectors.loginUrlPattern && this.selectors.loginUrlPattern.test(url)) {
+        return false;
+      }
+      // Verificação negativa: presença de prompt de login/senha na página
+      if (this.selectors.loginPrompt) {
+        const loginLoc = page.locator(this.selectors.loginPrompt);
+        if ((await loginLoc.count()) > 0) {
+          return false;
+        }
+      }
+      // Verificação positiva: indicador restrito de vendedor logado
+      const loc = page.locator(this.selectors.authIndicator);
+      return (await loc.count()) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async #saveEncryptedStorageState(targetPath, stateObj) {
+    const encryptFn = this.security?.encryptSecret ?? this.security?.encrypt;
+    if (typeof encryptFn !== 'function') {
+      throw new Error('Helper de segurança DPAPI obrigatório para salvar sessão criptografada.');
+    }
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+    const encrypted = await encryptFn.call(this.security, JSON.stringify(stateObj));
+    fs.writeFileSync(targetPath, encrypted, { mode: 0o600 });
+    return targetPath;
+  }
+
+  async #loadEncryptedStorageState(targetPath) {
+    const decryptFn = this.security?.decryptSecret ?? this.security?.decrypt;
+    if (typeof decryptFn !== 'function') {
+      throw new Error('Helper de segurança DPAPI obrigatório para ler sessão criptografada.');
+    }
+    const cipherText = fs.readFileSync(targetPath, 'utf8');
+    const plain = await decryptFn.call(this.security, cipherText);
+    return JSON.parse(plain);
+  }
+
+  async #verifyPublishedEvidence(page) {
+    const url = page.url();
+    const match = url.match(this.selectors.publishedUrlPattern);
+    let listingId = match ? match[1] : null;
+    let listingUrl = match ? url : null;
+
+    if (!listingId && this.platform.id === 'lab' && typeof page.locator === 'function') {
+      const resultLoc = page.locator('#published-result');
+      if ((await resultLoc.count()) > 0) {
+        const txt = await resultLoc.innerText();
+        if (String(txt).startsWith('ANÚNCIO SIMULADO CRIADO:')) {
+          listingId = String(txt).replace('ANÚNCIO SIMULADO CRIADO:', '').trim() || 'lab-1';
+          listingUrl = url;
+        }
+      }
+    }
+
+    const screenshotPath = await this.engine
+      .captureScreenshot(page, `${this.platform.id}-published`)
+      .catch(() => null);
+
+    return {
+      verified: Boolean(listingId),
+      listingId,
+      listingUrl,
+      screenshotPath,
+    };
+  }
+
+  #recordBlock(operation, reason, url) {
+    this.recordedBlocks.push({
+      platform: this.platform.id,
+      operation,
+      reason,
+      url,
+      at: new Date().toISOString(),
+    });
+  }
+}
+
+/**
+ * Fábrica para instanciar adaptadores com dependências injetadas (engine, security, policyConfig).
+ * @param {string} platformId
+ * @param {object} [deps]
+ */
+export function createAdapter(platformId, deps = {}) {
+  return new MarketplaceAdapter(platformId, deps);
+}
+
+export const olxAdapter = new MarketplaceAdapter('olx');
+export const facebookAdapter = new MarketplaceAdapter('facebook');
+export const labAdapter = new MarketplaceAdapter('lab');

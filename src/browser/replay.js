@@ -1,0 +1,246 @@
+import { isAllowedUrl } from '../platforms/registry.js';
+import { buildLocatorCandidates } from '../automation/router.js';
+
+const PII_PATTERN = /(senha|password|token|c[oó]digo|otp|verification|cpf|rg|cnh|cvv|cart[aã]o)/i;
+
+/**
+ * Converte um descritor de demonstração em localizador Playwright único e confiável.
+ * @param {import('playwright').Page} page
+ * @param {object} step
+ */
+export async function resolveLocator(page, step) {
+  if (step.healedSelector) {
+    for (const { locator } of buildLocatorCandidates(page, step.healedSelector)) {
+      if ((await locator.count()) === 1) return locator;
+    }
+  }
+  const d = step.selector ?? {};
+  for (const { locator } of buildLocatorCandidates(page, d)) {
+    if ((await locator.count()) === 1) return locator;
+  }
+  throw new Error(
+    `Elemento não localizado com segurança: ${d.label || d.name || d.testId || d.css || 'desconhecido'}`
+  );
+}
+
+/**
+ * Resolve o valor de entrada de um passo usando `template` (`{{campo}}`) ou `input`.
+ * @param {object} step
+ * @param {object} params
+ */
+export function resolveTemplateValue(step, params = {}) {
+  if (step.template && typeof step.template === 'string') {
+    const exactMatch = step.template.match(/^\{\{(\w+)\}\}$/);
+    if (exactMatch) {
+      const key = exactMatch[1];
+      if (!Object.hasOwn(params, key)) {
+        throw new Error(`Mapeamento ausente para ${key}`);
+      }
+      if (key === 'price') {
+        const p = Number(params.price);
+        if (!Number.isFinite(p) || p <= 0) throw new Error('Preço inválido');
+        return String(p);
+      }
+      return String(params[key]);
+    }
+    return step.template.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+      if (!Object.hasOwn(params, key)) {
+        throw new Error(`Mapeamento ausente para ${key}`);
+      }
+      if (key === 'price') {
+        const p = Number(params.price);
+        if (!Number.isFinite(p) || p <= 0) throw new Error('Preço inválido');
+        return String(p);
+      }
+      return String(params[key]);
+    });
+  }
+
+  if (!step.input || !Object.hasOwn(params, step.input)) {
+    throw new Error(`Mapeamento ausente para ${step.input || 'campo não identificado'}`);
+  }
+  if (step.input === 'price') {
+    const p = Number(params.price);
+    if (!Number.isFinite(p) || p <= 0) throw new Error('Preço inválido');
+    return String(p);
+  }
+  return String(params[step.input]);
+}
+
+function selectorFingerprint(sel = {}) {
+  return JSON.stringify([sel.testId || '', sel.role || '', sel.name || '', sel.label || '', sel.css || '']);
+}
+
+/**
+ * Converte passos gravados em IR v2 com templates parametrizados (`{{title}}`, `{{price}}`,
+ * `{{description}}`, `{{location}}`, `{{photos}}`), coalescência de eventos repetidos,
+ * pré/pós-condições, remoção de coordenadas fixas x/y e proteção contra senha/PII.
+ * @param {Array<object>} steps
+ */
+export function parameterizeSteps(steps = []) {
+  if (!Array.isArray(steps)) return [];
+
+  const filtered = steps.filter((step) => {
+    if (!step || !['click', 'fill', 'select', 'upload'].includes(step.kind)) return false;
+    const d = step.selector ?? {};
+    const descText = `${d.label ?? ''} ${d.name ?? ''} ${d.placeholder ?? ''}`;
+    if (PII_PATTERN.test(descText)) return false;
+    return Boolean(d.css || d.testId || (d.role && d.name) || d.label || d.placeholder);
+  });
+
+  // Coalescência de eventos consecutivos `fill` no mesmo campo
+  const coalesced = [];
+  for (const step of filtered) {
+    const prev = coalesced[coalesced.length - 1];
+    if (
+      prev &&
+      prev.kind === 'fill' &&
+      step.kind === 'fill' &&
+      selectorFingerprint(prev.selector) === selectorFingerprint(step.selector)
+    ) {
+      coalesced[coalesced.length - 1] = { ...prev, ...step };
+    } else {
+      coalesced.push(step);
+    }
+  }
+
+  return coalesced.map((step) => {
+    const cleanSelector = { ...step.selector };
+    // Nunca depender apenas de coordenadas fixas x/y
+    delete cleanSelector.x;
+    delete cleanSelector.y;
+
+    let input = step.input ?? null;
+    if (!input && (step.kind === 'fill' || step.kind === 'select' || step.kind === 'upload')) {
+      const txt = `${cleanSelector.label ?? ''} ${cleanSelector.name ?? ''} ${cleanSelector.placeholder ?? ''} ${cleanSelector.css ?? ''}`.toLowerCase();
+      if (/t[ií]tulo|title|nome do produto|modelo/.test(txt)) input = 'title';
+      else if (/pre[cç]o|price|valor/.test(txt)) input = 'price';
+      else if (/descri[cç][aã]o|description|detalhes/.test(txt)) input = 'description';
+      else if (/localiza[cç][aã]o|bairro|cidade|cep|location/.test(txt)) input = 'location';
+      else if (/estado|condi[cç][aã]o|condition/.test(txt)) input = 'condition';
+      else if (/foto|imagem|image|arquivo|file|upload/.test(txt) || step.kind === 'upload') input = 'photos';
+    }
+
+    const template = step.template ?? (input ? `{{${input}}}` : null);
+    return {
+      irVersion: 2,
+      kind: step.kind,
+      selector: cleanSelector,
+      semanticLocators: {
+        testId: cleanSelector.testId,
+        role: cleanSelector.role,
+        name: cleanSelector.name,
+        label: cleanSelector.label,
+        placeholder: cleanSelector.placeholder,
+        css: cleanSelector.css,
+      },
+      ...(step.healedSelector ? { healedSelector: step.healedSelector } : {}),
+      input,
+      template,
+      params: input ? { key: input, template } : null,
+      preconditions: step.preconditions ?? { requireAllowedDomain: true },
+      postconditions: step.postconditions ?? null,
+      recovery: {
+        strategy: 'deterministic->semantic->visual',
+        ...(step.healedSelector ? { healedSelector: step.healedSelector } : {}),
+      },
+      critical: Boolean(step.critical),
+      url: step.url,
+      at: step.at,
+    };
+  });
+}
+
+/**
+ * Reprodução protegida de passos gravados.
+ * Em plataformas reais sem autorização de commit, interrompe antes de ações críticas.
+ * Suporta modo `dryRun` para validação sem efeitos colaterais e recuperação seletiva via `engine`.
+ */
+export async function replaySteps(
+  page,
+  {
+    platform,
+    steps,
+    params = {},
+    dryRun = false,
+    engine = null,
+    expectedUrl = null,
+    onStep = () => {},
+    onSkillHealed = null,
+  }
+) {
+  if (!Array.isArray(steps) || !steps.length) throw new Error('Procedimento vazio');
+  let healedSteps = 0;
+
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index];
+    if (!isAllowedUrl(platform, page.url())) {
+      throw new Error('Navegação fora do domínio permitido');
+    }
+    if (!['click', 'fill', 'select', 'upload'].includes(step.kind)) {
+      throw new Error('Ação desconhecida no procedimento');
+    }
+    if (step.critical && platform !== 'lab' && !dryRun) {
+      return {
+        status: 'needs_human_approval',
+        stoppedAt: index,
+        reason: 'Ação sensível na plataforma real',
+      };
+    }
+
+    let locator;
+    if (engine && typeof engine.resolveWithRecovery === 'function') {
+      const resolved = await engine.resolveWithRecovery(page, step, {
+        platform,
+        expectedUrl: expectedUrl ?? step.url ?? null,
+        onSkillHealed,
+      });
+      locator = resolved.locator;
+      if (resolved.healed) healedSteps += 1;
+    } else {
+      locator = await resolveLocator(page, step);
+    }
+
+    if (dryRun) {
+      if (step.kind === 'fill' || step.kind === 'select') {
+        resolveTemplateValue(step, params);
+      }
+      if (step.kind === 'upload' && (!Array.isArray(params.photos) || !params.photos.length)) {
+        throw new Error('Fotos não informadas');
+      }
+      onStep({ index, kind: step.kind, dryRun: true });
+      continue;
+    }
+
+    if (step.kind === 'click') {
+      await locator.click({ timeout: 10000 });
+    }
+    if (step.kind === 'fill') {
+      await locator.fill(resolveTemplateValue(step, params), { timeout: 10000 });
+    }
+    if (step.kind === 'select') {
+      await locator.selectOption({ label: resolveTemplateValue(step, params) }, { timeout: 10000 });
+    }
+    if (step.kind === 'upload') {
+      if (!Array.isArray(params.photos) || !params.photos.length) {
+        throw new Error('Fotos não informadas');
+      }
+      if (platform !== 'lab') {
+        return {
+          status: 'needs_human_approval',
+          stoppedAt: index,
+          reason: 'Upload real precisa validação',
+        };
+      }
+      await locator.setInputFiles(params.photos, { timeout: 10000 });
+    }
+    onStep({ index, kind: step.kind });
+  }
+
+  return {
+    status: dryRun ? 'dry_run_ok' : 'replayed',
+    steps: steps.length,
+    healedSteps,
+    verification: dryRun ? 'dry_run' : 'pending',
+  };
+}
