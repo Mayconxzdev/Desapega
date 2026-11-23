@@ -22,6 +22,27 @@ export function validateProduct(input) {
   if (photos.length > 20) errors.push('Máximo interno de 20 referências de fotos.');
   if (!Array.isArray(input?.photos) && input?.photos !== undefined) errors.push('Fotos devem ser uma lista.');
   if (errors.length) return { ok: false, errors };
+  const optional = {};
+  const brand = textValue(input?.brand, 60);
+  const model = textValue(input?.model, 80);
+  const storage = textValue(input?.storage, 40);
+  const city = textValue(input?.city, 80);
+  const neighborhood = textValue(input?.neighborhood, 80);
+  if (brand) optional.brand = brand;
+  if (model) optional.model = model;
+  if (storage) optional.storage = storage;
+  if (city) optional.city = city;
+  if (neighborhood) optional.neighborhood = neighborhood;
+  if (input?.batteryHealth !== undefined && input?.batteryHealth !== '' && input?.batteryHealth !== null) {
+    const rawBh = String(input.batteryHealth).replace(/[^\d]/g, '');
+    const bh = rawBh ? parseInt(rawBh, 10) : NaN;
+    if (Number.isFinite(bh) && bh >= 0 && bh <= 100) optional.batteryHealth = bh;
+  }
+  if (input?.minPrice !== undefined && input?.minPrice !== '' && input?.minPrice !== null) {
+    const mp = Math.round(Number(input.minPrice) * 100);
+    if (Number.isSafeInteger(mp) && mp > 0) optional.minPriceCents = mp;
+  }
+
   return {
     ok: true,
     value: {
@@ -30,7 +51,8 @@ export function validateProduct(input) {
       priceCents,
       photos,
       condition: textValue(input?.condition, 100),
-      location: textValue(input?.location, 200),
+      location: textValue(input?.location, 200) || [neighborhood, city].filter(Boolean).join(', '),
+      ...optional,
     },
   };
 }
@@ -78,13 +100,15 @@ export function canCommitLiveAction({ platform, approved, validatedAdapter, comp
  * Retorna a política efetiva combinando SALES_POLICY imutável com preferências operacionais salvas.
  */
 export function getEffectivePolicy(store = null) {
+  const commercial = store?.getSetting?.('commercial_rules_json', {}) || {};
   const custom = store?.getSetting?.('sales.rules', {}) || {};
+  const merged = { ...(typeof commercial === 'object' ? commercial : {}), ...(typeof custom === 'object' ? custom : {}) };
   return {
     ...SALES_POLICY,
-    preferredMeetingPlace: textValue(custom.preferredMeetingPlace || '', 200),
-    defaultDiscountPercent: Number.isFinite(Number(custom.defaultDiscountPercent))
-      ? Math.max(0, Math.min(50, Number(custom.defaultDiscountPercent)))
+    preferredMeetingPlace: textValue(merged.preferredMeetingPlace || merged.meetingPlace || '', 200),
+    defaultDiscountPercent: Number.isFinite(Number(merged.defaultDiscountPercent))
+      ? Math.max(0, Math.min(50, Number(merged.defaultDiscountPercent)))
       : 0,
-    autoReplyEnabled: Boolean(custom.autoReplyEnabled),
+    autoReplyEnabled: Boolean(merged.autoReplyEnabled),
   };
 }

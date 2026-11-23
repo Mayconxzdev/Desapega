@@ -61,24 +61,28 @@ export function ListingsView({ listings, products, onRefresh }) {
               <tr><td colSpan={6} className="muted">Nenhum anúncio criado ainda.</td></tr>
             ) : (
               listings.map((l) => {
-                const prod = productMap.get(l.product_id);
+                const prodId = l.productId ?? l.product_id;
+                const prod = productMap.get(prodId);
+                const extUrl = l.externalUrl ?? l.url;
+                const errText = l.lastError ?? l.last_error;
+                const updated = l.updatedAt ?? l.updated_at;
                 return (
                   <tr key={l.id}>
-                    <td><strong>{prod?.title || l.product_id}</strong></td>
+                    <td><strong>{prod?.title || prodId}</strong></td>
                     <td style={{ textTransform: 'uppercase', fontWeight: 600 }}>{l.platform}</td>
                     <td><StatusBadge status={l.status} /></td>
                     <td>
-                      {l.url ? (
-                        <a href={l.url} target="_blank" rel="noreferrer" className="row" style={{ gap: 4 }}>
+                      {extUrl ? (
+                        <a href={extUrl} target="_blank" rel="noreferrer" className="row" style={{ gap: 4 }}>
                           Abrir anúncio <ExternalLink size={13} />
                         </a>
-                      ) : l.last_error ? (
-                        <span style={{ color: 'var(--danger)' }}>{l.last_error}</span>
+                      ) : errText ? (
+                        <span style={{ color: 'var(--danger)' }}>{errText}</span>
                       ) : (
                         <span className="muted">Rascunho local</span>
                       )}
                     </td>
-                    <td className="muted">{formatDateTime(l.updated_at)}</td>
+                    <td className="muted">{formatDateTime(updated)}</td>
                     <td>
                       <div className="row">
                         <button className="btn btn-sm" disabled={busyId === l.id} onClick={() => handlePause(l.id)}>

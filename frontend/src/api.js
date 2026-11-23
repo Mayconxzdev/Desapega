@@ -128,7 +128,7 @@ export const api = {
   aiConfig: (payload) =>
     request('/api/ai/config', { method: 'POST', body: JSON.stringify(payload) }),
   aiModels: () => request('/api/ai/models').catch(() => null),
-  aiEval: () => request('/api/ai/eval', { method: 'POST', body: '{}' }).catch(() => null),
+  aiEval: () => request('/api/ai/benchmark', { method: 'POST', body: '{}' }).catch(() => null),
   capabilities: () => request('/api/capabilities').catch(() => null),
   listBackups: () => request('/api/backups'),
   createBackup: () => request('/api/backups/create', { method: 'POST', body: '{}' }),

@@ -21,12 +21,14 @@ export function isDpapiAvailable() {
   }
 }
 
+let ephemeralFallbackKey = null;
+
 /**
- * Deriva uma chave local determinística para fallback em ambientes não-Windows ou de teste.
- * Nunca deve ser exposta em logs.
+ * Deriva uma chave local segura para fallback em ambientes não-Windows ou de teste.
+ * Nunca usa string estática hardcoded; sem dataDir usa chave efêmera aleatória por processo.
  */
 function getFallbackKey(dataDir = null) {
-  const envSecret = process.env.DESAPEGA_SECRET_KEY;
+  const envSecret = process.env.DESAPEGA_FALLBACK_KEY || process.env.DESAPEGA_SECRET_KEY;
   if (envSecret && envSecret.length >= 16) {
     return crypto.createHash('sha256').update(envSecret).digest();
   }
@@ -42,11 +44,13 @@ function getFallbackKey(dataDir = null) {
       fs.writeFileSync(keyFile, generated.toString('hex'), { mode: 0o600 });
       return generated;
     } catch {
-      // Segue para derivação determinística por máquina.
+      // Segue para chave efêmera aleatória por processo.
     }
   }
-  const machineSeed = `${os.hostname()}|${os.userInfo().username}|desapega-fallback-v1`;
-  return crypto.createHash('sha256').update(machineSeed).digest();
+  if (!ephemeralFallbackKey) {
+    ephemeralFallbackKey = crypto.randomBytes(32);
+  }
+  return ephemeralFallbackKey;
 }
 
 /**

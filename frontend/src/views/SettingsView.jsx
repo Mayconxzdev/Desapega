@@ -20,7 +20,8 @@ export function SettingsView({ data, onRefresh }) {
   useEffect(() => {
     api.aiStatus().then((res) => {
       setAiInfo(res);
-      if (res?.mode) setAiMode(res.mode);
+      const modeVal = res?.preferredMode ?? res?.mode;
+      if (modeVal) setAiMode(modeVal);
       if (typeof res?.cloudOptIn === 'boolean') setCloudOptIn(res.cloudOptIn);
     }).catch(() => {});
     api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
@@ -125,7 +126,10 @@ export function SettingsView({ data, onRefresh }) {
         <form className="card stack" onSubmit={handleSaveAi}>
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <h3 className="card-title">Inteligência Artificial</h3>
-            <StatusBadge status={aiInfo?.activeMode ? 'pronto' : 'draft'} label={aiInfo?.activeMode || 'Determinístico'} />
+            <StatusBadge
+              status={(aiInfo?.activeProvider ?? aiInfo?.activeMode) ? 'pronto' : 'draft'}
+              label={aiInfo?.activeProvider ?? aiInfo?.activeMode ?? 'Determinístico'}
+            />
           </div>
           <div className="field">
             <label>Modo de operação</label>
@@ -185,17 +189,21 @@ export function SettingsView({ data, onRefresh }) {
           {backups.length === 0 ? (
             <div className="muted">Nenhum backup criado ainda.</div>
           ) : (
-            backups.map((b) => (
-              <div key={b.id || b.file_path} className="row" style={{ justifyContent: 'space-between', fontSize: 12, padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
-                <div>
-                  <strong>{String(b.file_path).split(/[\\/]/).pop()}</strong>
-                  <div className="muted">{formatDateTime(b.created_at)}</div>
+            backups.map((b) => {
+              const bPath = b.filePath ?? b.file_path;
+              const bCreated = b.createdAt ?? b.created_at;
+              return (
+                <div key={b.id || bPath} className="row" style={{ justifyContent: 'space-between', fontSize: 12, padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
+                  <div>
+                    <strong>{String(bPath || '').split(/[\\/]/).pop()}</strong>
+                    <div className="muted">{formatDateTime(bCreated)}</div>
+                  </div>
+                  <button className="btn btn-sm" onClick={() => handleRestoreBackup(bPath)}>
+                    <RotateCcw size={13} /> Restaurar
+                  </button>
                 </div>
-                <button className="btn btn-sm" onClick={() => handleRestoreBackup(b.file_path)}>
-                  <RotateCcw size={13} /> Restaurar
-                </button>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 

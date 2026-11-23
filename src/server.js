@@ -135,10 +135,18 @@ export function createApplication(config = appConfig(), deps = {}) {
     new TelegramChannel({ store, security });
   const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter });
 
-  const getAdapter = (platformId) =>
-    deps.getAdapter
-      ? deps.getAdapter(platformId)
-      : new MarketplaceAdapter(platformId, { config, security, dataDir: config.dataDir });
+  const adapterCache = new Map();
+  const activeConnectPromises = new Map();
+  const getAdapter = (platformId) => {
+    if (deps.getAdapter) return deps.getAdapter(platformId);
+    if (!adapterCache.has(platformId)) {
+      adapterCache.set(
+        platformId,
+        new MarketplaceAdapter(platformId, { config, security, dataDir: config.dataDir }),
+      );
+    }
+    return adapterCache.get(platformId);
+  };
 
   const workerHandlers = {
     async publishListing(job, { product }) {
@@ -158,9 +166,13 @@ export function createApplication(config = appConfig(), deps = {}) {
     async syncInbox(job) {
       const adapter = getAdapter(job.platform);
       const storageState = store.getAccountSession(job.platform);
-      const threads = await adapter.readInbox({ storageState });
+      const resInbox = await adapter.readInbox({ storageState, fallbackToAssisted: true });
+      if (resInbox?.status === 'assisted_required') {
+        return { synced: 0, status: 'assisted_required', reason: resInbox.reason };
+      }
+      const threads = Array.isArray(resInbox) ? resInbox : (resInbox?.threads || []);
       const processed = [];
-      for (const msg of threads || []) {
+      for (const msg of threads) {
         if (!msg?.productId) continue;
         const res = await negotiation.processIncomingBuyerMessage({
           platform: job.platform,
@@ -190,8 +202,9 @@ export function createApplication(config = appConfig(), deps = {}) {
       const storageState = store.getAccountSession(job.platform);
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
       return adapter.sendMessage({
-        conversationExternalId: conv?.externalId || job.payload?.conversationExternalId,
-        body: job.payload?.body,
+        threadId: conv?.externalId || job.payload?.conversationExternalId,
+        text: job.payload?.body ?? job.payload?.text ?? '',
+        fallbackToAssisted: true,
         storageState,
       });
     },
@@ -201,6 +214,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       return adapter.updateAvailability({
         listingId: job.payload?.listingId,
         availability: job.payload?.availability,
+        fallbackToAssisted: true,
         storageState,
       });
     },
@@ -410,14 +424,25 @@ export function createApplication(config = appConfig(), deps = {}) {
         // IA e Backups
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
         if (route === '/api/ai/models') {
+          const status = await aiRouter.getStatus({ skipProbes: true });
           if (typeof aiRouter.listModels === 'function') {
-            return json(res, 200, await aiRouter.listModels());
+            const raw = await aiRouter.listModels();
+            const models = Array.isArray(raw) ? raw : (raw?.models || []);
+            return json(res, 200, {
+              models,
+              hardwareProfile: status.hardwareProfile || null,
+              activeModelId: status.recommendedLocalModel?.id || null,
+            });
           }
           const reg = await import('./ai/model-registry.js').catch(() => null);
           if (reg?.DEFAULT_MODEL_CATALOG) {
-            return json(res, 200, { models: reg.DEFAULT_MODEL_CATALOG });
+            return json(res, 200, {
+              models: reg.DEFAULT_MODEL_CATALOG,
+              hardwareProfile: status.hardwareProfile || null,
+              activeModelId: status.recommendedLocalModel?.id || null,
+            });
           }
-          return json(res, 200, { models: [] });
+          return json(res, 200, { models: [], hardwareProfile: status.hardwareProfile || null, activeModelId: null });
         }
         if (route === '/api/capabilities') {
           const persisted = typeof store.listCapabilities === 'function' ? store.listCapabilities() : [];
@@ -516,6 +541,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           store.setSetting('setup_rules_confirmed', 'true');
           if (b && Object.keys(b).length > 0) {
             store.setSetting('commercial_rules_json', JSON.stringify(b));
+            store.setSetting('sales.rules', b);
           }
           store.audit('setup.rules_confirmed', {});
           return json(res, 200, { confirmed: true, policy: SALES_POLICY });
@@ -526,7 +552,16 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (accConnect) {
           const platformId = accConnect[1];
           const adapter = getAdapter(platformId);
-          const result = await adapter.connectAccount(b);
+          const connectPromise = adapter.connectAccount(b);
+          activeConnectPromises.set(platformId, connectPromise);
+          let result;
+          try {
+            result = await connectPromise;
+          } finally {
+            if (activeConnectPromises.get(platformId) === connectPromise) {
+              activeConnectPromises.delete(platformId);
+            }
+          }
           const isConnected = Boolean(result?.connected);
           const accountStatus = isConnected
             ? 'connected'
@@ -559,10 +594,18 @@ export function createApplication(config = appConfig(), deps = {}) {
           const platformId = accFinish[1];
           const adapter = getAdapter(platformId);
           const savedSession = store.getAccountSession(platformId);
-          const result =
-            typeof adapter.finishLogin === 'function'
-              ? await adapter.finishLogin({ ...b, storageStatePath: savedSession?.storageStatePath || null })
-              : await adapter.connectAccount({ ...b, finishLoginSignal: true });
+          if (typeof adapter.signalFinishLogin === 'function') {
+            adapter.signalFinishLogin();
+          }
+          const activePromise = activeConnectPromises.get(platformId);
+          let result;
+          if (activePromise) {
+            result = await activePromise;
+          } else if (typeof adapter.finishLogin === 'function') {
+            result = await adapter.finishLogin({ ...b, storageStatePath: savedSession?.storageStatePath || null });
+          } else {
+            result = await adapter.checkSession({ storageStatePath: savedSession?.storageStatePath || null });
+          }
           const isConnected = Boolean(result?.connected || result?.authenticated);
           const accountStatus = isConnected ? 'connected' : (result?.status || 'disconnected');
           const account = store.upsertAccount({
@@ -661,15 +704,24 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!conv) throw new HttpError('Conversa não encontrada', 404);
           const text = String(b.text ?? b.body ?? '').trim();
           if (!text) throw new Error('Mensagem de resposta não pode ser vazia.');
+          const externalId = `manual:${Date.now()}:${randomBytes(4).toString('hex')}`;
           const added = store.addMessage({
             conversationId,
-            externalId: `manual:${Date.now()}:${randomBytes(4).toString('hex')}`,
+            externalId,
             direction: 'outbound',
             sender: 'Vendedor',
             body: text,
             status: 'queued',
           });
-          return json(res, 201, added.message);
+          const enqueue = typeof store.enqueueJob === 'function' ? store.enqueueJob.bind(store) : store.addJob.bind(store);
+          const job = enqueue({
+            productId: conv.productId || null,
+            platform: conv.platform,
+            kind: 'reply-buyer',
+            idempotencyKey: `manual-reply:${conversationId}:${externalId}`,
+            payload: { conversationId, body: text, messageId: added.message?.id || null },
+          });
+          return json(res, 201, { ...added.message, job });
         }
 
         const appResolve = route.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
@@ -712,7 +764,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           };
           return json(res, 200, await aiRouter.configure(aiPayload));
         }
-        if (route === '/api/ai/benchmark') {
+        if (route === '/api/ai/benchmark' || route === '/api/ai/eval') {
           if (typeof aiRouter.runBenchmark === 'function') {
             return json(res, 200, await aiRouter.runBenchmark(b));
           }
@@ -760,14 +812,51 @@ export function createApplication(config = appConfig(), deps = {}) {
           const skill = store.getSkill(skillTest[1]);
           if (!skill) throw new HttpError('Habilidade não encontrada', 404);
           const params = { ...b.params, photos: resolvePhotoPaths(config.dataDir, b.params?.photos) };
-          if (skill.platform === 'lab' || b.dryRun) {
-            const resDry =
-              skill.platform === 'lab'
-                ? await teach.replayLab(skill, params)
-                : { ok: true, dryRun: true, skillId: skill.id, stepsCount: skill.steps.length };
-            return json(res, 200, resDry);
+          if (skill.platform === 'lab') {
+            return json(res, 200, await teach.replayLab(skill, params));
           }
-          return json(res, 200, { ok: true, dryRun: true, skillId: skill.id, stepsCount: skill.steps.length });
+
+          // Validação estrutural offline IR v2 para habilidades externas (sem simular sucesso de navegador real)
+          const steps = Array.isArray(skill.steps) ? skill.steps : [];
+          const errors = [];
+          if (steps.length === 0) {
+            errors.push('Habilidade não possui passos gravados.');
+          }
+          const validActions = new Set(['click', 'fill', 'select', 'navigate', 'goto', 'wait', 'upload', 'press', 'type']);
+          const sensitiveRe = /(password|passwd|senha|pin|cvv|token|cookie|cpf|secret)/i;
+          steps.forEach((step, idx) => {
+            const num = idx + 1;
+            const action = String(step?.action || step?.type || '').toLowerCase();
+            if (!validActions.has(action)) {
+              errors.push(`Passo ${num}: ação inválida ou ausente ("${action || 'vazia'}").`);
+            }
+            if (['click', 'fill', 'select', 'type'].includes(action)) {
+              const hasLocator = Boolean(
+                step?.selector ||
+                step?.testId ||
+                step?.label ||
+                step?.role ||
+                step?.placeholder ||
+                step?.target ||
+                (Array.isArray(step?.semanticLocators) && step.semanticLocators.length > 0),
+              );
+              if (!hasLocator) {
+                errors.push(`Passo ${num}: seletor semântico ou CSS ausente para "${action}".`);
+              }
+            }
+            const rawVal = String(step?.value ?? '');
+            if (rawVal && !/^\{\{.*\}\}$/.test(rawVal) && sensitiveRe.test(String(step?.name || step?.label || ''))) {
+              errors.push(`Passo ${num}: campo sensível não parametrizado.`);
+            }
+          });
+          return json(res, 200, {
+            ok: errors.length === 0,
+            mode: 'offline_ir_validation',
+            realBrowserTested: false,
+            errors,
+            stepCount: steps.length,
+            skillId: skill.id,
+          });
         }
       }
 

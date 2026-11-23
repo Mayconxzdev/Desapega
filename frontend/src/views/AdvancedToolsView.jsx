@@ -188,15 +188,18 @@ export function AdvancedToolsView({ data, onRefresh }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {aiModels.models.map((m) => (
-                      <tr key={m.id}>
-                        <td><strong>{m.id}</strong></td>
-                        <td>{m.runtime}</td>
-                        <td>{m.supportsVision ? 'Sim' : 'Não'}</td>
-                        <td>{m.minFreeMemoryMb ? `${m.minFreeMemoryMb} MB` : '—'}</td>
-                        <td><StatusBadge status={m.eligible ? 'pronto' : 'parcial'} label={m.eligible ? 'Elegível' : 'Restrito'} /></td>
-                      </tr>
-                    ))}
+                    {aiModels.models.map((m) => {
+                      const isCompat = Boolean(m.compatible ?? m.eligible);
+                      return (
+                        <tr key={m.id}>
+                          <td><strong>{m.id}</strong></td>
+                          <td>{m.runtime}</td>
+                          <td>{m.supportsVision ? 'Sim' : 'Não'}</td>
+                          <td>{m.minFreeMemoryMb ? `${m.minFreeMemoryMb} MB` : '—'}</td>
+                          <td><StatusBadge status={isCompat ? 'pronto' : 'parcial'} label={isCompat ? 'Compatível' : 'Restrito'} /></td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -214,37 +217,57 @@ export function AdvancedToolsView({ data, onRefresh }) {
         )}
       </div>
 
-      {Array.isArray(capabilities?.items || capabilities) && (
-        <div className="card stack">
-          <h3 className="card-title">Capacidades por Plataforma e Operação</h3>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Plataforma</th>
-                  <th>Operação</th>
-                  <th>Disponível</th>
-                  <th>Verificada</th>
-                  <th>Permitida</th>
-                  <th>Motivo / Bloqueio</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(capabilities?.items || capabilities).map((cap, idx) => (
-                  <tr key={`${cap.platform}-${cap.action}-${idx}`}>
-                    <td style={{ textTransform: 'uppercase', fontWeight: 600 }}>{cap.platform}</td>
-                    <td>{cap.action}</td>
-                    <td><StatusBadge status={cap.available ? 'pronto' : 'indisponivel'} /></td>
-                    <td><StatusBadge status={cap.technicallyVerified ? 'pronto' : 'parcial'} /></td>
-                    <td><StatusBadge status={cap.permitted ? 'pronto' : 'homologacao_real'} /></td>
-                    <td className="muted" style={{ fontSize: 12 }}>{cap.blockedReason || '—'}</td>
+      {(() => {
+        const capRows = Array.isArray(capabilities?.items || capabilities)
+          ? capabilities?.items || capabilities
+          : Array.isArray(capabilities?.persisted) && capabilities.persisted.length > 0
+          ? capabilities.persisted
+          : capabilities?.platforms && typeof capabilities.platforms === 'object'
+          ? Object.entries(capabilities.platforms).flatMap(([platformName, ops]) =>
+              Object.entries(ops || {}).map(([actionName, info]) => ({
+                platform: platformName,
+                action: actionName,
+                available: Boolean(info?.available ?? info?.enabled ?? info === true),
+                technicallyVerified: Boolean(info?.technicallyVerified ?? info?.verified),
+                permitted: Boolean(info?.permitted ?? info?.allowed),
+                blockedReason: info?.blockedReason || info?.reason || '',
+              }))
+            )
+          : [];
+
+        if (!capRows.length) return null;
+        return (
+          <div className="card stack">
+            <h3 className="card-title">Capacidades por Plataforma e Operação</h3>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Plataforma</th>
+                    <th>Operação</th>
+                    <th>Disponível</th>
+                    <th>Verificada</th>
+                    <th>Permitida</th>
+                    <th>Motivo / Bloqueio</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {capRows.map((cap, idx) => (
+                    <tr key={`${cap.platform}-${cap.action}-${idx}`}>
+                      <td style={{ textTransform: 'uppercase', fontWeight: 600 }}>{cap.platform}</td>
+                      <td>{cap.action}</td>
+                      <td><StatusBadge status={cap.available ? 'pronto' : 'indisponivel'} /></td>
+                      <td><StatusBadge status={cap.technicallyVerified ? 'pronto' : 'parcial'} /></td>
+                      <td><StatusBadge status={cap.permitted ? 'pronto' : 'homologacao_real'} /></td>
+                      <td className="muted" style={{ fontSize: 12 }}>{cap.blockedReason || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <div className="card stack">
         <div className="row" style={{ justifyContent: 'space-between' }}>

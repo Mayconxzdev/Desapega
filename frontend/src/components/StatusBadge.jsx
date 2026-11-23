@@ -41,6 +41,21 @@ const STATUS_MAP = {
   failed: { label: 'Falha', cls: 'badge-danger' },
   rejected: { label: 'Rejeitado', cls: 'badge-danger' },
   sold: { label: 'Vendido', cls: 'badge-neutral' },
+
+  open: { label: 'Aberta', cls: 'badge-info' },
+  closed: { label: 'Encerrada', cls: 'badge-neutral' },
+  session_expired: { label: 'Sessão expirada', cls: 'badge-warning' },
+  not_connected: { label: 'Não conectado', cls: 'badge-neutral' },
+  awaiting_verification: { label: 'Aguardando verificação', cls: 'badge-warning' },
+  pairing_ready: { label: 'Aguardando código', cls: 'badge-warning' },
+  assisted_required: { label: 'Modo assistido', cls: 'badge-warning' },
+  logged_out: { label: 'Desconectado', cls: 'badge-neutral' },
+  queued: { label: 'Na fila', cls: 'badge-info' },
+  running: { label: 'Em execução', cls: 'badge-info' },
+  needs_attention: { label: 'Requer atenção', cls: 'badge-warning' },
+  not_implemented: { label: 'Indisponível', cls: 'badge-neutral' },
+  verified: { label: 'Verificado', cls: 'badge-success' },
+  blocked: { label: 'Bloqueado', cls: 'badge-danger' },
 };
 
 export function StatusBadge({ status, label }) {

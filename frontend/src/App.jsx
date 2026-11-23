@@ -70,7 +70,31 @@ export function App() {
 
     refreshAll();
     const timer = setInterval(refreshAll, 12000);
-    return () => clearInterval(timer);
+
+    let unlistenTray = null;
+    const tauriListen = window.__TAURI__?.event?.listen;
+    if (tauriListen) {
+      tauriListen('tray-toggle-pause', async () => {
+        try {
+          const ov = await api.overview();
+          const paused = Boolean(ov?.worker?.paused ?? ov?.workerPaused);
+          if (paused) await api.resumeWorker();
+          else await api.pauseWorker();
+          await refreshAll();
+        } catch {
+          // ignora erro de toggle via bandeja
+        }
+      })
+        .then((fn) => {
+          unlistenTray = fn;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (typeof unlistenTray === 'function') unlistenTray();
+    };
   }, [refreshAll]);
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending').length;

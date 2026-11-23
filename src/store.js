@@ -230,20 +230,21 @@ CREATE TABLE IF NOT EXISTS outbox (
 `;
 
 function inflateProduct(row) {
-  return row
-    ? {
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        priceCents: row.price_cents,
-        price: row.price_cents / 100,
-        photos: safeJsonParse(row.photos, []),
-        condition: row.condition,
-        location: row.location,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      }
-    : null;
+  if (!row) return null;
+  const meta = safeJsonParse(row.metadata_json, {});
+  return {
+    ...(meta && typeof meta === 'object' ? meta : {}),
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    priceCents: row.price_cents,
+    price: row.price_cents / 100,
+    photos: safeJsonParse(row.photos, []),
+    condition: row.condition,
+    location: row.location,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function inflateJob(row) {
@@ -524,6 +525,11 @@ export class Store {
 
     const settingsCols = this.db.prepare('PRAGMA table_info(settings)').all();
     const hasValueType = settingsCols.some((c) => c.name === 'value_type');
+    const productCols = this.db.prepare('PRAGMA table_info(products)').all();
+    const hasMetadataJson = productCols.some((c) => c.name === 'metadata_json');
+    if (!hasMetadataJson) {
+      this.db.exec("ALTER TABLE products ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'");
+    }
     if (!applied.has(3)) {
       this.transaction(() => {
         if (!hasValueType) {
@@ -666,9 +672,15 @@ export class Store {
     const p = result.value;
     const id = uid();
     const date = now();
+    const meta = {};
+    for (const k of ['brand', 'model', 'storage', 'batteryHealth', 'minPriceCents', 'city', 'neighborhood']) {
+      if (p[k] !== undefined) meta[k] = p[k];
+    }
     this.db
-      .prepare('INSERT INTO products VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, p.title, p.description, p.priceCents, JSON.stringify(p.photos), p.condition, p.location, date, date);
+      .prepare(
+        'INSERT INTO products (id, title, description, price_cents, photos, condition, location, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(id, p.title, p.description, p.priceCents, JSON.stringify(p.photos), p.condition, p.location, JSON.stringify(meta), date, date);
     this.audit('product.created', { productId: id });
     return this.getProduct(id);
   }

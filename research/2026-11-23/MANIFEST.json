@@ -1,0 +1,92 @@
+{
+  "generatedAt": "2026-11-23",
+  "directory": "research/2026-11-23",
+  "count": 17,
+  "files": [
+    {
+      "file": "00_RESUMO_EXECUTIVO.md",
+      "bytes": 7833,
+      "sha256": "7be6fc6c51a9d19396e805e5cda4292fca35698297d5fb3801938cda18523283"
+    },
+    {
+      "file": "01_AUDITORIA_CODIGO_ATUAL.md",
+      "bytes": 15103,
+      "sha256": "d8da08450cfb3d56fa3f87aeb4dcab36f78902841f79ed5f7c0ca172bd492179"
+    },
+    {
+      "file": "02_WHATSAPP_SELF_CHAT.md",
+      "bytes": 13294,
+      "sha256": "2fb709aaf9144b9a50ac040238d3042541aa50c7cce7ee0f212d5ce787f4dac8"
+    },
+    {
+      "file": "03_NAVEGADORES_E_SESSOES.md",
+      "bytes": 9383,
+      "sha256": "5a3c45da3af69bd631c226d21932442fea53d30db78569ba3e59ad935bb8f2fa"
+    },
+    {
+      "file": "04_AUTOMACAO_HIBRIDA.md",
+      "bytes": 8511,
+      "sha256": "c79f8fc833a8667b2aa021ea883f075ab4f617c7c32103bff3fb8ba30050e911"
+    },
+    {
+      "file": "05_TEACH_STUDIO.md",
+      "bytes": 7839,
+      "sha256": "ed3f3eff3ef966a70d11fdcdcefeb2b8e2d831d8975c5a1b51818da43444c742"
+    },
+    {
+      "file": "06_OLX_BRASIL.md",
+      "bytes": 15359,
+      "sha256": "07f8d8c628f5b49a8900ca55da6ea00941d1fcb582f61a697a9e97b857d391ef"
+    },
+    {
+      "file": "07_FACEBOOK_MARKETPLACE.md",
+      "bytes": 18226,
+      "sha256": "b8e56fcba4cfe7cf9cbb1558c3af17a468e8a80b8391781141d6cd867cb4a157"
+    },
+    {
+      "file": "08_INSTALADOR_E_AUTORECUPERACAO.md",
+      "bytes": 11773,
+      "sha256": "165e67e7563b8ceb52dd175a5cb80b59696cfa9dd270d0c0ace15287721d8c41"
+    },
+    {
+      "file": "09_IA_E_DESEMPENHO.md",
+      "bytes": 10173,
+      "sha256": "6934501270694d0e4bb6b0851196e3d769d3fcb56f139037e53b55bcfb9da724"
+    },
+    {
+      "file": "10_SKILLS_E_FERRAMENTAS.md",
+      "bytes": 7297,
+      "sha256": "ea3b51711271aaf04b534418fe2e593820473817803a3ab9fceacdf468b4ac8f"
+    },
+    {
+      "file": "11_MATRIZ_REPOSITORIOS.csv",
+      "bytes": 31209,
+      "sha256": "fc624c17a5d1b77173d057d80b5c884d739986be48f898d897559cdd150d199e"
+    },
+    {
+      "file": "12_COMPARACAO_DE_ARQUITETURAS.md",
+      "bytes": 7059,
+      "sha256": "b117186f9a2c6f21639dd7168e15d4f7065dec3aad18ff041b069bd744c22046"
+    },
+    {
+      "file": "13_PLANO_DE_IMPLEMENTACAO.md",
+      "bytes": 10154,
+      "sha256": "59666d20af49cc0e7b6b68c02e3e8d0d5797c4beec5d61badca3c8dfe1632c78"
+    },
+    {
+      "file": "14_RISCOS_E_LICENCAS.md",
+      "bytes": 6014,
+      "sha256": "8fd94b47ce8770f0cc8b145c01efac7de159e6b5b0cf9289f77a8cb1f3d6188b"
+    },
+    {
+      "file": "15_EVIDENCIAS_DE_TESTES.md",
+      "bytes": 16650,
+      "sha256": "121f7e2cc82c8fef35ca988102971eb6cdb4a569e0d2e8e3e5a814cd9e43f891"
+    },
+    {
+      "file": "16_REVISAO_CRITICA_INDEPENDENTE.md",
+      "bytes": 6395,
+      "sha256": "f92521487283a622ea8b71184fd8db4be60f2c6c56b7a37f2d479115cd29e2aa"
+    }
+  ]
+}

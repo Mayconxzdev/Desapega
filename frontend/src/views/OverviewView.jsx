@@ -10,7 +10,7 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
   const accounts = data?.accounts || [];
   const approvals = data?.approvals || [];
   const conversations = data?.conversations || [];
-  const workerPaused = Boolean(data?.workerPaused);
+  const workerPaused = Boolean(data?.worker?.paused ?? data?.workerPaused);
   const waStatus = data?.whatsapp?.status || 'disconnected';
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');

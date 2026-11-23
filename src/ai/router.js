@@ -5,7 +5,7 @@ import { EvalEngine } from './eval-engine.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 
-const PROVIDERS = ['ollama', 'lmstudio', 'openai', 'gemini', 'anthropic', 'deterministic'];
+const PROVIDERS = ['ollama', 'lmstudio', 'openai', 'gemini', 'anthropic', 'cloud', 'deterministic'];
 
 /**
  * Seleciona o modo de IA mais adequado ao hardware disponível e às chaves configuradas.
@@ -19,6 +19,13 @@ export function selectAdaptiveMode({
   cloudKeys = {},
 } = {}) {
   const lowRam = totalRamBytes < LOW_RAM_BYTES;
+
+  if (preferredMode === 'cloud') {
+    if (cloudKeys.gemini) return 'gemini';
+    if (cloudKeys.openai) return 'openai';
+    if (cloudKeys.anthropic) return 'anthropic';
+    return 'deterministic';
+  }
 
   if (preferredMode && preferredMode !== 'auto' && PROVIDERS.includes(preferredMode)) {
     if ((preferredMode === 'ollama' || preferredMode === 'lmstudio') && lowRam) {
@@ -216,6 +223,7 @@ export class AiRouter {
     const dynamicLocal = this.registry.selectCandidate();
     return {
       preferredMode: saved.preferredMode || 'auto',
+      cloudOptIn: Boolean(saved.cloudOptIn),
       ollamaUrl: saved.ollamaUrl || 'http://127.0.0.1:11434/v1',
       ollamaModel: saved.ollamaModel || this.registry.getActiveModelId() || dynamicLocal?.id || 'qwen3.5-2b',
       lmstudioUrl: saved.lmstudioUrl || 'http://127.0.0.1:1234/v1',
@@ -227,12 +235,14 @@ export class AiRouter {
     };
   }
 
-  configure({ preferredMode, apiKeys = {}, models = {} } = {}) {
+  configure({ preferredMode, mode, cloudOptIn, apiKeys = {}, models = {} } = {}) {
     if (!this.store) throw new Error('Store necessário para salvar configuração de IA.');
     const current = this.store.getSetting('ai.config', {});
+    const resolvedMode = preferredMode || mode;
     const next = {
       ...current,
-      ...(preferredMode ? { preferredMode } : {}),
+      ...(resolvedMode ? { preferredMode: resolvedMode } : {}),
+      ...(cloudOptIn !== undefined ? { cloudOptIn: Boolean(cloudOptIn) } : {}),
       ...(models.ollamaModel ? { ollamaModel: models.ollamaModel } : {}),
       ...(models.lmstudioModel ? { lmstudioModel: models.lmstudioModel } : {}),
       ...(models.openaiModel ? { openaiModel: models.openaiModel } : {}),
@@ -252,6 +262,23 @@ export class AiRouter {
     return this.getStatus({ skipProbes: true });
   }
 
+  listModels({
+    freeMemoryMb = Math.floor(os.freemem() / (1024 * 1024)),
+    totalMemoryMb = Math.floor(os.totalmem() / (1024 * 1024)),
+  } = {}) {
+    const budgetMb = Math.min(freeMemoryMb, totalMemoryMb);
+    return this.registry.getCatalog().map((m) => {
+      const compatible = m.minFreeMemoryMb <= budgetMb;
+      return {
+        ...m,
+        compatible,
+        reason: compatible
+          ? 'Compatível com a memória disponível'
+          : `Requer ${Math.ceil(m.minFreeMemoryMb / 1024)} GB de RAM livre`,
+      };
+    });
+  }
+
   async getStatus({ skipProbes = false, totalRamBytes = os.totalmem() } = {}) {
     const cfg = this._loadConfig();
     const [ollama, lmstudio] = skipProbes
@@ -266,12 +293,15 @@ export class AiRouter {
       preferredMode: cfg.preferredMode,
       ollamaAvailable: ollama.available,
       lmstudioAvailable: lmstudio.available,
-      cloudKeys: cfg.keys,
+      cloudKeys: cfg.cloudOptIn || Object.keys(cfg.keys).length > 0 ? cfg.keys : {},
     });
 
     return {
       preferredMode: cfg.preferredMode,
+      mode: cfg.preferredMode,
       activeProvider,
+      activeMode: activeProvider,
+      cloudOptIn: cfg.cloudOptIn,
       recommendedLocalModel: this.registry.selectCandidate({ totalMemoryMb: Math.floor(totalRamBytes / (1024 * 1024)) }),
       activeModelId: this.registry.getActiveModelId(),
       lowRamDevice: totalRamBytes < LOW_RAM_BYTES,

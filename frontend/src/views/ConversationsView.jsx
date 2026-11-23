@@ -99,11 +99,11 @@ export function ConversationsView({ conversations, approvals, onRefresh }) {
                 onClick={() => setSelectedId(c.id)}
               >
                 <div className="row" style={{ justifyContent: 'space-between' }}>
-                  <strong>{c.buyer_name || c.buyer_handle || 'Comprador'}</strong>
+                  <strong>{c.buyerName ?? c.buyer_name ?? c.buyerHandle ?? c.buyer_handle ?? 'Comprador'}</strong>
                   <StatusBadge status={c.status} />
                 </div>
                 <div className="muted" style={{ fontSize: 11 }}>
-                  {String(c.platform || '').toUpperCase()} • {formatDateTime(c.last_message_at || c.updated_at)}
+                  {String(c.platform || '').toUpperCase()} • {formatDateTime(c.lastMessageAt ?? c.last_message_at ?? c.updatedAt ?? c.updated_at)}
                 </div>
               </button>
             ))
@@ -115,19 +115,27 @@ export function ConversationsView({ conversations, approvals, onRefresh }) {
             {messages.length === 0 ? (
               <div className="muted">Selecione uma conversa para ver as mensagens.</div>
             ) : (
-              messages.map((m) => (
-                <div key={m.id} className={`bubble ${m.direction === 'out' ? 'out' : 'in'}`}>
-                  <div>{m.body}</div>
-                  {m.is_offer ? (
-                    <div style={{ fontSize: 11, marginTop: 4, fontWeight: 700 }}>
-                      Proposta detectada: {formatBRL(m.offer_amount)}
+              messages.map((m) => {
+                const isOutbound = m.direction === 'outbound' || m.direction === 'out';
+                const hasOffer = Boolean(m.isOffer ?? m.is_offer);
+                const offerValue =
+                  m.offerAmountCents != null
+                    ? m.offerAmountCents / 100
+                    : m.offer_amount;
+                return (
+                  <div key={m.id} className={`bubble ${isOutbound ? 'out' : 'in'}`}>
+                    <div>{m.body}</div>
+                    {hasOffer ? (
+                      <div style={{ fontSize: 11, marginTop: 4, fontWeight: 700 }}>
+                        Proposta detectada: {formatBRL(offerValue)}
+                      </div>
+                    ) : null}
+                    <div style={{ fontSize: 10, opacity: 0.75, marginTop: 3 }}>
+                      {formatDateTime(m.createdAt ?? m.created_at)}
                     </div>
-                  ) : null}
-                  <div style={{ fontSize: 10, opacity: 0.75, marginTop: 3 }}>
-                    {formatDateTime(m.created_at)}
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
