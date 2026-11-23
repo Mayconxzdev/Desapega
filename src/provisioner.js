@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { checkWebView2Runtime, detectInstalledBrowsers } from './diagnostics.js';
-import { isDpapiAvailable } from './security.js';
+import { checkWebView2Runtime, detectInstalledBrowsers, testBrowserLaunch } from './diagnostics.js';
+import { isDpapiAvailable, encryptSecret, decryptSecret } from './security.js';
 import { now } from './utils.js';
 
 const require = createRequire(import.meta.url);
@@ -86,6 +86,7 @@ export class Provisioner {
     this.store = store;
     this.config = config;
     this.installerRunner = installerRunner;
+    this.inflightProvisioning = null;
   }
 
   _loadMap() {
@@ -196,13 +197,20 @@ export class Provisioner {
     }
 
     // 2. Security / DPAPI
-    const dpapiOk = isDpapiAvailable();
+    let cryptoOk=false;
+    const dpapiOk=isDpapiAvailable();
+    try {
+      const probe='desapega-provision-check';
+      const cipher=encryptSecret(probe,{dataDir:this.store.dataDir});
+      cryptoOk=decryptSecret(cipher,{dataDir:this.store.dataDir})===probe &&
+        (process.platform!=='win32' || (dpapiOk && cipher.startsWith('dpapi:v1:')));
+    } catch { /* a mere installed library is not proof */ }
     this._saveComponent('security', {
-      state: dpapiOk ? PROVISION_STATES.PRONTO : PROVISION_STATES.PARCIAL,
+      state: !cryptoOk ? PROVISION_STATES.FALHA : dpapiOk ? PROVISION_STATES.PRONTO : PROVISION_STATES.PARCIAL,
       version: dpapiOk ? 'dpapi-current-user' : 'aes-256-gcm-fallback',
-      integrityOk: true,
-      failureReason: dpapiOk ? null : 'DPAPI nativo indisponível fora do Windows.',
-      humanAction: null,
+      integrityOk: cryptoOk,
+      failureReason: !cryptoOk ? 'Teste de criptografia falhou.' : dpapiOk ? null : 'DPAPI nativo indisponível fora do Windows.',
+      humanAction: cryptoOk ? null : 'Reparar a instalação e verificar a proteção das sessões.',
     });
 
     // 3. Browser
@@ -210,7 +218,8 @@ export class Provisioner {
     emit({ id: 'browser', state: PROVISION_STATES.VERIFICANDO });
     const browsers = detectInstalledBrowsers();
     const pwInfo = getPlaywrightChromiumInfo();
-    if (browsers.chrome || browsers.edge || pwInfo.available) {
+    const launch = await testBrowserLaunch({dataDir:this.store.dataDir,browsers,force:true});
+    if (launch.ok) {
       const activeVersion =
         browsers.details.chrome.version ||
         browsers.details.edge.version ||
@@ -228,7 +237,7 @@ export class Provisioner {
         state: PROVISION_STATES.PENDENTE_USUARIO,
         version: pwInfo.version,
         integrityOk: false,
-        failureReason: 'Nenhum Chrome, Edge ou Chromium do Playwright encontrado.',
+        failureReason: launch.error || 'Nenhum navegador passou no teste de inicialização.',
         humanAction: 'Clique em "Preparar navegador" para instalar o Chromium do Playwright.',
       });
     }
@@ -252,8 +261,9 @@ export class Provisioner {
     }
 
     const cliPath = resolvePlaywrightCli();
-    const cmd = cliPath ? process.execPath : process.platform === 'win32' ? 'npx.cmd' : 'npx';
-    const args = cliPath ? [cliPath, 'install', 'chromium'] : ['playwright', 'install', 'chromium'];
+    if (!cliPath) throw new Error('CLI Playwright empacotada não encontrada; reparar instalação.');
+    const cmd = process.execPath;
+    const args = [cliPath, 'install', 'chromium'];
 
     return await new Promise((resolve, reject) => {
       const child = spawn(cmd, args, {
@@ -261,6 +271,10 @@ export class Provisioner {
         windowsHide: true,
       });
 
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error('Tempo limite de instalação do navegador atingido.'));
+      }, 5*60*1000);
       let stderr = '';
       child.stdout.on('data', (chunk) => {
         const line = chunk.toString('utf8').trim();
@@ -269,10 +283,11 @@ export class Provisioner {
         }
       });
       child.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
+        stderr = (stderr + chunk.toString('utf8')).slice(-4000);
       });
-      child.on('error', reject);
+      child.on('error', error => {clearTimeout(timeout);reject(error);});
       child.on('close', (code) => {
+        clearTimeout(timeout);
         if (code === 0) resolve({ ok: true });
         else reject(new Error(stderr.trim() || `Instalador Playwright encerrou com código ${code}`));
       });
@@ -287,8 +302,12 @@ export class Provisioner {
       if (typeof onProgress === 'function') onProgress(ev);
     };
 
-    const checkFn = verifyIntegrity || (() => getPlaywrightChromiumInfo());
-    const initial = checkFn();
+    const checkFn = verifyIntegrity || (async () => {
+      const info=getPlaywrightChromiumInfo();
+      const launch=await testBrowserLaunch({dataDir:this.store.dataDir,browsers:detectInstalledBrowsers(),force:true});
+      return {...info,available:launch.ok,version:launch.channel || info.version};
+    });
+    const initial = await checkFn();
     if (initial.available) {
       return this._saveComponent('browser', {
         state: PROVISION_STATES.PRONTO,
@@ -312,7 +331,7 @@ export class Provisioner {
 
       try {
         await this._runPlaywrightInstall({ onProgress });
-        const verified = checkFn();
+        const verified = await checkFn();
         if (!verified.available) {
           throw new Error('Download concluído, mas o executável do Chromium não passou na verificação de integridade.');
         }
@@ -346,7 +365,14 @@ export class Provisioner {
   /**
    * Executa o provisionamento completo: verifica todos os componentes e prepara o navegador se necessário.
    */
-  async runProvisioning({ installBrowserIfMissing = true, onProgress = null } = {}) {
+  async runProvisioning(options = {}) {
+    if (this.inflightProvisioning) return this.inflightProvisioning;
+    this.inflightProvisioning=this._runProvisioning(options);
+    try { return await this.inflightProvisioning; }
+    finally { this.inflightProvisioning=null; }
+  }
+
+  async _runProvisioning({ installBrowserIfMissing = true, onProgress = null } = {}) {
     await this.checkComponents({ onProgress });
     const status = this.getStatus();
     if (

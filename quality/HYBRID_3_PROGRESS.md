@@ -23,3 +23,9 @@ Testes de regressão adicionados; ainda precisam rodar na CI. Não houve execuç
 ### Lacunas que continuam abertas
 
 Instalador novo não gerado nesta sessão; CI e Windows limpo ainda precisam executar. Pareamento WhatsApp físico, provedor alternativo completo, catálogo/runtime autoprovisionado com hashes, integração Midscene/FlaUI ou equivalentes, extensão opcional, ensino assistido e rotas reais de inbox/edição/publicação não homologados. Não ativar gates sem evidência. Sem execução em contas reais ou alterações de DNS. Esta é uma candidata de correção, não uma release de produção.
+
+## Etapa 4 — preparo verificável
+
+O provisionador testa round-trip da proteção de segredos e inicialização real do navegador, em vez de depender somente da presença de arquivos. Instalação do Chromium usa a CLI empacotada (sem npx), tem timeout, nova validação após download e coalescência de chamadas simultâneas. Chamadas de IA rejeitam redirecionamentos no transporte local e consentimento de nuvem exige booleano verdadeiro.
+
+Ainda não é um instalador Hybrid 3.0 homologado: aguarda compilação/testes CI e execução em Windows limpo.

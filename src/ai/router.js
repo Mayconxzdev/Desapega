@@ -98,7 +98,7 @@ export function deterministicExtractJson(prompt, schemaHint = {}) {
 
 async function probeLocalEndpoint(url, timeoutMs = 800) {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect:'error' });
     if (!res.ok) return { available: false, models: [] };
     const json = await res.json().catch(() => ({}));
     const models = Array.isArray(json?.data) ? json.data.map((m) => m.id).filter(Boolean) : [];
@@ -117,6 +117,7 @@ async function callOpenAiCompatible(baseUrl, model, messages, apiKey = null, tim
     headers,
     body: JSON.stringify({ model, messages, temperature: 0.2 }),
     signal: AbortSignal.timeout(timeoutMs),
+    redirect:'error',
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -223,7 +224,7 @@ export class AiRouter {
     const dynamicLocal = this.registry.selectCandidate();
     return {
       preferredMode: saved.preferredMode || 'auto',
-      cloudOptIn: Boolean(saved.cloudOptIn),
+      cloudOptIn: saved.cloudOptIn === true,
       ollamaUrl: saved.ollamaUrl || 'http://127.0.0.1:11434/v1',
       ollamaModel: saved.ollamaModel || this.registry.getActiveModelId() || dynamicLocal?.id || 'qwen3.5-2b',
       lmstudioUrl: saved.lmstudioUrl || 'http://127.0.0.1:1234/v1',
@@ -242,7 +243,7 @@ export class AiRouter {
     const next = {
       ...current,
       ...(resolvedMode ? { preferredMode: resolvedMode } : {}),
-      ...(cloudOptIn !== undefined ? { cloudOptIn: Boolean(cloudOptIn) } : {}),
+      ...(cloudOptIn !== undefined ? { cloudOptIn: cloudOptIn === true } : {}),
       ...(models.ollamaModel ? { ollamaModel: models.ollamaModel } : {}),
       ...(models.lmstudioModel ? { lmstudioModel: models.lmstudioModel } : {}),
       ...(typeof models.visionModel === 'string' ? {visionModel: models.visionModel.trim()} : {}),
