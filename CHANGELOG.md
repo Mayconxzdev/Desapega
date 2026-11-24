@@ -14,7 +14,7 @@ Todas as mudanças relevantes deste repositório são registradas neste arquivo.
 - Teste de recuperação semântica usa o Chromium QA selecionado pelo gate; health e rodapé da UI agora exibem a versão 0.2.1.
 
 ### Verificação
-- Suíte integral: 269/269, sem falhas, cancelamentos ou ignorados; Python 3/3; Rust/Tauri 3/3; frontend compilado.
+- Suíte integral: 269/269, sem falhas, cancelamentos ou ignorados; Python 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; frontend compilado.
 - Instalador candidata passou no teste e extração do 7-Zip. A candidata não está assinada e não teve instalação ou inicialização física; não é uma release.
 - Sem homologação de IA local no PC de destino ou operações reais de marketplace.
 

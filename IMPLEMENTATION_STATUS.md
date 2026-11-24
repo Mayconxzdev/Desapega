@@ -18,7 +18,7 @@ Este documento resume honestamente o estado atual de cada módulo, separando o q
 ## Evidência da rodada de 24/11/2026
 
 - Suíte integral Node: **269/269 aprovados**, 0 falhas, 0 cancelados e 0 ignorados, em 79 arquivos; executores nativos observados: `win32-exact-controls` e `flaui-win32-exact-controls`.
-- Python: 3/3; Rust/Tauri: 3/3; build do frontend: aprovado; auditorias npm da raiz e frontend: 0 vulnerabilidades reportadas.
+- Python: 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; build do frontend: aprovado; auditorias npm da raiz e frontend: 0 vulnerabilidades reportadas.
 - O instalador candidato 0.2.1 passou no teste e extração do 7-Zip. A inicialização física registrada pertence a uma candidata anterior. Não houve ciclo completo de instalação, atualização, preservação de dados ou desinstalação nesta candidata.
 - Não houve publicação, conversa ou venda real. A homologação de runtime/IA local e a instalação no PC de destino seguem pendentes.
 - Logs, hashes e limitações estão em `quality/LOCAL_AGENT_HANDOFF.md`.

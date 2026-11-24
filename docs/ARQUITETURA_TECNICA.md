@@ -60,15 +60,17 @@ O binário nativo em Rust (`src-tauri/src/lib.rs`) atua como hospedeiro da aplic
 
 ## 4. Persistência SQLite (`src/store.js`)
 
-Utiliza `DatabaseSync` do módulo nativo `node:sqlite` com `PRAGMA journal_mode=WAL` e `PRAGMA foreign_keys=ON`. Schema versionado via `schema_migrations` (versão atual: `2`):
+Utiliza `DatabaseSync` do módulo nativo `node:sqlite` com `PRAGMA journal_mode=WAL` e `PRAGMA foreign_keys=ON`. Schema versionado via `schema_migrations` (versão atual: `3`):
 
 - **Schema v1:** `products`, `listings` (com `UNIQUE(product_id, platform)`), `jobs` (`idempotency_key` único), `skills` (versionadas, iniciam como `draft`), `teach_runs`, `audit`, `settings`.
 - **Schema v2:**
   - `accounts` — contas conectadas por plataforma (`platform` único, `encrypted_session`, `capabilities_json`).
   - `conversations` & `messages` — inbox unificada com deduplicação por `(platform, external_id)` e `(conversation_id, external_id)`.
   - `approvals` — fila de aprovações humanas (descontos, fechamento de venda, resolução de desafio).
-  - `evidences` — registro de screenshots/traces gerados durante automação.
+  - `evidence` — registro de screenshots/traces gerados durante automação.
   - `whatsapp_auth` — chaves e credenciais do Baileys armazenadas criptografadas (em vez de arquivos soltos no disco).
+  - `backups` — manifesto de backups locais com hash, tamanho e indicador de inclusão de sessões.
+- **Schema v3:** adiciona `settings.value_type`; `operations` registra operações duráveis e idempotentes; `capabilities` separa disponibilidade técnica de permissão por ação; `outbox` mantém envios pendentes com chave de idempotência e estado persistente.
 
 ---
 
