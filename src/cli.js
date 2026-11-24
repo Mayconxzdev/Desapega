@@ -1,6 +1,6 @@
 import readline from 'node:readline/promises';
 import { stdin,stdout } from 'node:process';
-import { appConfig } from './config.js';
+import { appConfig, acquireInstanceLock } from './config.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
 import { workAll } from './worker.js';
@@ -17,8 +17,11 @@ if(command==='doctor') {
   catch { console.log('Playwright: não instalado (ensino por navegador indisponível)'); }
   console.log('OLX/Facebook: aguardando homologação. Nenhuma publicação ao vivo habilitada.');
 } else {
-  const store=new Store(config.dataDir),teach=new TeachService(store,config);
+  const lease=acquireInstanceLock(config.dataDir);
+  if(!lease.acquired)throw new Error('Feche o Desapega antes de executar um comando que altera seus dados.');
+  let store;
   try {
+    store=new Store(config.dataDir);const teach=new TeachService(store,config);
     if(command==='demo') {
       const product=store.addProduct({title:'iPhone 13 128 GB',description:'Exemplo fictício para testar o fluxo local.',price:1900,photos:[],condition:'Usado'});
       const olx=store.addPrepareJob(product.id,'olx');
@@ -40,5 +43,5 @@ if(command==='doctor') {
       if(skill.platform!=='lab') throw new Error('Somente o laboratório permite replay nesta etapa.');
       console.log(await teach.replayLab(skill,{title:'Teste',price:1000,description:'Exemplo'}));
     } else throw new Error('Comando desconhecido. Use doctor, demo, teach ou replay.');
-  } finally {store.close();}
+  } finally {try{store?.close();}finally{lease.release();}}
 }

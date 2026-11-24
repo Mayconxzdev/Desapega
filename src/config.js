@@ -1,3 +1,4 @@
+import { acquireProcessLease } from './runtime/instance-lease.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -74,95 +75,10 @@ function isPidAlive(pid) {
  * Adquire um lock de instância única no diretório de dados (lockfile com PID).
  * Remove locks órfãos caso o processo anterior não esteja mais ativo.
  */
-export function acquireInstanceLock(dataDir, { lockFileName = 'desapega.lock' } = {}) {
-  const resolvedDir = path.resolve(dataDir);
-  fs.mkdirSync(resolvedDir, { recursive: true, mode: 0o700 });
-  const lockPath = path.join(resolvedDir, lockFileName);
-
-  const tryCreate = () => {
-    const payload = JSON.stringify({
-      pid: process.pid,
-      startedAt: new Date().toISOString(),
-      execPath: process.execPath,
-    });
-    const fd = fs.openSync(lockPath, 'wx', 0o600);
-    try {
-      fs.writeFileSync(fd, payload, 'utf8');
-    } finally {
-      fs.closeSync(fd);
-    }
-  };
-
-  try {
-    tryCreate();
-  } catch (err) {
-    if (err?.code !== 'EEXIST') throw err;
-
-    let existingPid = null;
-    try {
-      const raw = fs.readFileSync(lockPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      existingPid = Number(parsed?.pid);
-    } catch {
-      existingPid = null;
-    }
-
-    if (existingPid && isPidAlive(existingPid)) {
-      return {
-        acquired: false,
-        pid: existingPid,
-        lockPath,
-        release: () => {},
-      };
-    }
-
-    // Lock órfão ou corrompido: remove e tenta novamente.
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // Ignora erro caso outro processo tenha removido no intervalo.
-    }
-    try {
-      tryCreate();
-    } catch (retryErr) {
-      if (retryErr?.code === 'EEXIST') {
-        return {
-          acquired: false,
-          pid: existingPid,
-          lockPath,
-          release: () => {},
-        };
-      }
-      throw retryErr;
-    }
-  }
-
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    try {
-      const raw = fs.readFileSync(lockPath, 'utf8');
-      const parsed = JSON.parse(raw);
-      if (Number(parsed?.pid) === process.pid) {
-        fs.unlinkSync(lockPath);
-      }
-    } catch {
-      // Lock já removido ou inacessível.
-    }
-  };
-
-  return {
-    acquired: true,
-    pid: process.pid,
-    lockPath,
-    release,
-  };
+export function acquireInstanceLock(dataDir, options = {}) {
+  return acquireProcessLease(dataDir, options);
 }
 
-/**
- * Libera um lock de instância previamente adquirido.
- */
 export function releaseInstanceLock(lock) {
   if (lock && typeof lock.release === 'function') {
     lock.release();

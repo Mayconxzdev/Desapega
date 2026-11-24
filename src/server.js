@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appConfig } from './config.js';
+import { appConfig, acquireInstanceLock } from './config.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
 import { WorkerQueue, workAll } from './worker.js';
@@ -1044,12 +1044,24 @@ export function createApplication(config = appConfig(), deps = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const app = createApplication();
-  await app.listen();
-  console.log(`Desapega Hybrid iniciado: http://${app.config.host}:${app.config.port}`);
-  console.log('Modo seguro: rascunhos locais. Nenhuma publicação externa é executada.');
-  process.on('SIGINT', async () => {
-    await app.close();
-    process.exit(0);
-  });
+  const config=appConfig();
+  const lease=acquireInstanceLock(config.dataDir);
+  if(!lease.acquired){
+    console.error('Já existe uma instância usando o diretório de dados. PID:',lease.pid??'indeterminado');
+    process.exitCode=1;
+  }else{
+    try{
+      const app=createApplication(config);
+      let closing=false;
+      const shutdown=async()=>{
+        if(closing)return;closing=true;
+        try{await app.close();}finally{lease.release();}
+      };
+      process.once('SIGINT',()=>void shutdown().catch(error=>{console.error(error.message);process.exitCode=1;}));
+      process.once('SIGTERM',()=>void shutdown().catch(error=>{console.error(error.message);process.exitCode=1;}));
+      await app.listen();
+      console.log('Desapega Hybrid iniciado: http://'+app.config.host+':'+app.config.port);
+      console.log('Modo seguro: rascunhos locais. Nenhuma publicação externa é executada sem autorização.');
+    }catch(error){lease.release();throw error;}
+  }
 }
