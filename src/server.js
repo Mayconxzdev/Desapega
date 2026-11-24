@@ -367,7 +367,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/health') {
           return json(res, 200, {
             ok: true,
-            version: '0.1.0',
+            version: '0.2.1',
             mode: config.livePublishingEnabled ? 'live-enabled' : 'draft-only',
             date: new Date().toISOString(),
           });
@@ -466,7 +466,7 @@ export function createApplication(config = appConfig(), deps = {}) {
 
         // IA e Backups
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
-        if (route === '/api/ai/provision/status') return json(res,200,aiRouter.getModelProvisionStatus());
+        if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
           const status = await aiRouter.getStatus({ skipProbes: true });
           if (typeof aiRouter.listModels === 'function') {

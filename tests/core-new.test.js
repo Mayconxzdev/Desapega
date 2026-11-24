@@ -34,23 +34,32 @@ async function withTempDir(fn) {
 
 test('config: resolve dataDir portável, packaged %LOCALAPPDATA% e lock de instância única', () =>
   withTempDir((dir) => {
-    const devCfg = getConfig();
-    assert.equal(devCfg.livePublishingEnabled, false);
-    assert.equal(devCfg.dataDir, path.resolve('./data'));
-
+    const prevDataDir = process.env.DESAPEGA_DATA_DIR;
     const prevPackaged = process.env.DESAPEGA_PACKAGED;
     const prevLocalAppData = process.env.LOCALAPPDATA;
+    const prevLivePublishing = process.env.DESAPEGA_LIVE_PUBLISHING;
     try {
+      delete process.env.DESAPEGA_DATA_DIR;
+      delete process.env.DESAPEGA_PACKAGED;
+      delete process.env.DESAPEGA_LIVE_PUBLISHING;
+      const devCfg = getConfig();
+      assert.equal(devCfg.livePublishingEnabled, false);
+      assert.equal(devCfg.dataDir, path.resolve('./data'));
+
       process.env.DESAPEGA_PACKAGED = '1';
       process.env.LOCALAPPDATA = dir;
       const pkgCfg = createConfig();
       assert.equal(pkgCfg.dataDir, path.join(dir, 'Desapega'));
       assert.equal(pkgCfg.paths.dbPath, path.join(dir, 'Desapega', 'desapega.sqlite'));
     } finally {
+      if (prevDataDir === undefined) delete process.env.DESAPEGA_DATA_DIR;
+      else process.env.DESAPEGA_DATA_DIR = prevDataDir;
       if (prevPackaged === undefined) delete process.env.DESAPEGA_PACKAGED;
       else process.env.DESAPEGA_PACKAGED = prevPackaged;
       if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA;
       else process.env.LOCALAPPDATA = prevLocalAppData;
+      if (prevLivePublishing === undefined) delete process.env.DESAPEGA_LIVE_PUBLISHING;
+      else process.env.DESAPEGA_LIVE_PUBLISHING = prevLivePublishing;
     }
 
     const lockDir = path.join(dir, 'lock-test');

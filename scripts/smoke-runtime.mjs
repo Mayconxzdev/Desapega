@@ -14,7 +14,7 @@ const result=await withSmokeLease(dataDir,acquireInstanceLock,async()=>{
   store=new Store(dataDir);ai=new AiRouter({store,dataDir});
   if(ai.modelProvisioner.endpoint()!=='http://127.0.0.1:11434/v1')throw Error('O smoke físico exige Ollama loopback padrão.');
   await ai.restoreManagedRuntime();
-  return await smokeVerifiedRuntime({registry:ai.registry,inventory:()=>ai.modelProvisioner.inventory(),benchmark:opts=>ai.runBenchmark(opts),visualProbe:async model=>{
+  return await smokeVerifiedRuntime({registry:ai.registry,runtimeOwned:()=>ai.isManagedRuntimeOwned(),inventory:async()=>await ai.isManagedRuntimeOwned()?ai.modelProvisioner.inventory():null,benchmark:opts=>ai.runBenchmark(opts),visualProbe:async model=>{
    const {chromium}=require('playwright');
    browser=await chromium.launch({headless:true,chromiumSandbox:true});
    const page=await browser.newPage({viewport:{width:900,height:520}});

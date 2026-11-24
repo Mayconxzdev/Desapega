@@ -20,6 +20,7 @@ test('API local: produto, fila, rascunhos e bloqueio de origem externa',async()=
     const fetchAuth=(route,opts={})=>fetch(base+route,{...opts,headers:{...opts.headers,cookie}});
     const health=await(await fetchAuth('/api/health')).json();
     assert.equal(health.ok,true);
+    assert.equal(health.version,'0.2.1');
     assert.equal(health.mode,'draft-only');
     const create=await fetchAuth('/api/products',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:'Moto G84 256GB',price:1250})});
     assert.equal(create.status,201);

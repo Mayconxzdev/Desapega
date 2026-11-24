@@ -12,12 +12,12 @@ function localOrigin(endpoint) {
 }
 
 export class LocalModelProvisioner {
-  constructor({ registry, store = null, endpoint, dataDir, benchmark, resolveManifest = null, fetcher = fetch, memoryMb = () => Math.floor(os.freemem() / 1048576), diskMb = () => {
+  constructor({ registry, store = null, endpoint, dataDir, benchmark, resolveManifest = null, runtimeOwned = () => false, fetcher = fetch, memoryMb = () => Math.floor(os.freemem() / 1048576), diskMb = () => {
     const s = fs.statfsSync(dataDir || os.homedir());
     return Math.floor(s.bavail * s.bsize / 1048576);
   } } = {}) {
     this.registry = registry; this.store = store; this.endpoint = endpoint; this.benchmark = benchmark;
-    this.fetcher = fetcher; this.memoryMb = memoryMb; this.diskMb = diskMb; this.resolveManifest = resolveManifest;
+    this.fetcher = fetcher; this.memoryMb = memoryMb; this.diskMb = diskMb; this.resolveManifest = resolveManifest; this.runtimeOwned = runtimeOwned;
     this.active = null; this.last = null;
   }
   status() { return { active: this.active?.modelId ?? null, last: this.last || this.store?.getSetting('ai.provision.last', null) || null }; }
@@ -51,6 +51,8 @@ export class LocalModelProvisioner {
     let downloadStarted=false;
     const attempts=[];
     try {
+      let ownsRuntime=false;try{ownsRuntime=await this.runtimeOwned()===true;}catch{}
+      if(!ownsRuntime)return this.record({state:'blocked',reason:'external_runtime_unowned',modelId:this.active.modelId});
       let inventory=await this.inventory();
       if(!inventory.available)return this.record({state:'blocked',reason:'runtime_missing',modelId:this.active.modelId});
       // Prefer already installed models; a request authorizes at most one model download.
@@ -74,6 +76,8 @@ export class LocalModelProvisioner {
             if(this.diskMb()<Math.max(candidate.minimumMb*2,Math.ceil((official?.sizeBytes||0)/1048576*1.2))){fail('insufficient_disk');continue;}
             downloadStarted=true;
             stage='download';
+            try{ownsRuntime=await this.runtimeOwned()===true;}catch{ownsRuntime=false;}
+            if(!ownsRuntime){fail('external_runtime_unowned');break;}
             const result=await this.request('/api/pull',{method:'POST',body:{model:candidate.tag,stream:false},timeout:900000});
             if(result.status!=='success')throw new Error('Download não confirmado.');
             stage='inventory_after_download';
@@ -83,11 +87,17 @@ export class LocalModelProvisioner {
           }
           if(!installed||installed.digest!==candidate.expectedDigest){fail('digest_mismatch');continue;}
           if(typeof this.benchmark!=='function'){fail('benchmark_unavailable');break;}
+          try{ownsRuntime=await this.runtimeOwned()===true;}catch{ownsRuntime=false;}
+          if(!ownsRuntime){fail('external_runtime_unowned');break;}
           stage='benchmark';
           const report=await this.benchmark({provider:'ollama',modelId:candidate.tag,requireVision:candidate.requireVision});
           if(!report.passed||!report.realRuntime||report.modelId!==candidate.tag||report.policyViolations!==0||(candidate.requireVision&&report.visionPassed!==true)){fail('benchmark_failed');continue;}
+          try{ownsRuntime=await this.runtimeOwned()===true;}catch{ownsRuntime=false;}
+          if(!ownsRuntime){fail('external_runtime_unowned');break;}
           const verified=(await this.inventory()).models.find(m=>m.tag===candidate.tag);
           if(verified?.digest!==candidate.expectedDigest){fail('digest_changed');continue;}
+          try{ownsRuntime=await this.runtimeOwned()===true;}catch{ownsRuntime=false;}
+          if(!ownsRuntime){fail('external_runtime_unowned');break;}
           if(this.registry.hasActiveSwapLocks()){fail('active_negotiation');break;}
           if(typeof this.registry.acceptVerifiedModel === 'function') return this.record(this.registry.acceptVerifiedModel(candidate.modelId,{tag:candidate.tag,digest:verified.digest,report,attempts}));
           this.registry.setActiveModel(candidate.modelId);

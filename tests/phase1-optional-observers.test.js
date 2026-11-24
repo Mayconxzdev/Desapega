@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { observe, mirrorHtml } from '../src/automation/optional-observer-worker.mjs';
 import { OptionalObservers, buildMirror } from '../src/automation/optional-observers.js';
+import { HybridAutomationEngine } from '../src/automation/router.js';
 const input={provider:'stagehand',model:'small:local',target:'price',fields:[{ref:'F1',label:'Título'},{ref:'F2',label:'Preço'}],root:'.'};
 test('Stagehand adapter calls actual SDK contract with isolated synthetic document and always closes',async()=>{
  const calls=[];class Stagehand{constructor(opts){assert.equal(opts.env,'LOCAL');assert.equal(opts.model,'ollama/small:local');assert.equal(opts.disableAPI,true);this.context={pages:()=>[{goto:async url=>{assert.match(url,/^data:text\/html/);calls.push('goto');}}]};}async init(){calls.push('init');}async extract(prompt,schema){assert.match(prompt,/preço de venda/);calls.push('extract');return {reference:'F2'};}async close(){calls.push('close');}}
@@ -19,7 +20,7 @@ test('mirror rejects arbitrary instructions, sensitive labels and identifiers',(
 test('optional providers are lab-only and independently verify the live target',async()=>{
  const fields=[{css:'#title',human:['Título'],technical:[],tag:'input',type:'text'},{css:'#price',human:['Preço'],technical:[],tag:'input',type:'text'}];
  const model={modelId:'small',tag:'small:local',digest:'a'.repeat(64),visionPassed:true};let calls=0;
- const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},inventory:async()=>({available:true,models:[{tag:model.tag,digest:model.digest}]}),freeMemoryMb:()=>5000,runner:async req=>{calls++;assert.deepEqual(req.fields,[{ref:'F1',label:'Título'},{ref:'F2',label:'Preço'}]);return {provider:req.provider,reference:'F2'};}});runtime.installed=()=>true;
+ const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},runtimeOwned:()=>true,inventory:async()=>({available:true,models:[{tag:model.tag,digest:model.digest}]}),freeMemoryMb:()=>5000,runner:async req=>{calls++;assert.deepEqual(req.fields,[{ref:'F1',label:'Título'},{ref:'F2',label:'Preço'}]);return {provider:req.provider,reference:'F2'};}});runtime.installed=()=>true;
  const page={url:()=> 'http://127.0.0.1:4177/lab',locator:css=>css.startsWith('input,')?{evaluateAll:async()=>fields}:{count:async()=>1}};const step={kind:'fill',input:'price'};
  assert.equal(await runtime.locate('stagehand',page,step,'facebook'),null);assert.equal(await runtime.locate('stagehand',{...page,url:()=> 'http://127.0.0.1:4177/settings'},step,'lab'),null);assert.equal(calls,0);assert.equal((await runtime.locate('stagehand',page,step,'lab')).descriptor.css,'#price');assert.equal(calls,1);assert.equal(await runtime.locate('stagehand',page,{...step,input:'title'},'lab'),null);
 });
@@ -27,7 +28,24 @@ test('optional providers are lab-only and independently verify the live target',
 test('Python SDKs are advertised as optional lab-only and require independent field verification',async()=>{
  const fields=[{css:'#title',human:['Título'],technical:[],tag:'input',type:'text'},{css:'#price',human:['Preço'],technical:[],tag:'input',type:'text'}];
  const model={modelId:'small',tag:'small:local',digest:'a'.repeat(64)};
- const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},inventory:async()=>({available:true,models:[{tag:model.tag,digest:model.digest}]}),freeMemoryMb:()=>5000,runner:async req=>({provider:req.provider,reference:'F2'})});runtime.installed=()=>true;
+ const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},runtimeOwned:()=>true,inventory:async()=>({available:true,models:[{tag:model.tag,digest:model.digest}]}),freeMemoryMb:()=>5000,runner:async req=>({provider:req.provider,reference:'F2'})});runtime.installed=()=>true;
  const page={url:()=> 'http://127.0.0.1:4177/lab',locator:css=>css.startsWith('input,')?{evaluateAll:async()=>fields}:{count:async()=>1}};
  for(const provider of ['browseruse','skyvern']){assert.equal(runtime.status()[provider].scope,'lab-only');assert.equal(await runtime.locate(provider,page,{kind:'fill',input:'price'},'facebook'),null);assert.equal((await runtime.locate(provider,page,{kind:'fill',input:'price'},'lab')).descriptor.css,'#price');assert.equal(await runtime.locate(provider,page,{kind:'fill',input:'title'},'lab'),null);}
+});
+
+test('optional observer inventory does not query an unowned default Ollama runtime',async()=>{
+ let inventoryCalls=0;
+ const aiRouter={managedRuntime:{status:()=>({state:'external_ready',owned:false})},modelProvisioner:{endpoint:()=> 'http://127.0.0.1:11434/v1',inventory:async()=>{inventoryCalls++;return {available:true,models:[]};}}};
+ const engine=new HybridAutomationEngine({config:{dataDir:'.',externalObserversEnabled:true},aiRouter,browserManager:{}});
+ assert.equal(await engine.optionalObservers.inventory(),null);
+ assert.equal(inventoryCalls,0);
+});
+
+test('optional observer refuses an unowned runtime before inventory or inference',async()=>{
+ const model={modelId:'small',tag:'small:local',digest:'a'.repeat(64)};let inventoryCalls=0,runnerCalls=0;
+ const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},runtimeOwned:()=>false,inventory:async()=>{inventoryCalls++;return {available:true,models:[{tag:model.tag,digest:model.digest}]};},freeMemoryMb:()=>5000,runner:async()=>{runnerCalls++;return {provider:'stagehand',reference:'F2'};}});runtime.installed=()=>true;
+ const fields=[{css:'#price',human:['Preço'],technical:[],tag:'input',type:'text'}];
+ const page={url:()=> 'http://127.0.0.1:4177/lab',locator:css=>css.startsWith('input,')?{evaluateAll:async()=>fields}:{count:async()=>1}};
+ assert.equal(await runtime.locate('stagehand',page,{kind:'fill',input:'price'},'lab'),null);
+ assert.equal(inventoryCalls,0);assert.equal(runnerCalls,0);
 });

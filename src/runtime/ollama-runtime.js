@@ -13,6 +13,17 @@ export const RELEASE = Object.freeze({version:'0.40.8',asset:'ollama-windows-amd
 const URL_ROOT='https://github.com/ollama/ollama/releases/download/v';
 const ORIGIN='http://127.0.0.1:11434';
 const execute=promisify(execFile);
+export async function tcpListenerOwnedBy(pid,port=11434){
+ if(process.platform!=='win32'||!Number.isSafeInteger(Number(pid))||Number(pid)<=0||!Number.isInteger(port)||port<1||port>65535)return false;
+ const netstat=path.join(process.env.SystemRoot||'C:\\Windows','System32','netstat.exe');
+ try{
+  const {stdout}=await execute(netstat,['-ano','-p','tcp'],{windowsHide:true,timeout:2000,maxBuffer:4*1024*1024});
+  return stdout.split(/\r?\n/).some(line=>{
+   const match=line.trim().match(/^TCP\s+(\S+)\s+\S+\s+LISTENING\s+(\d+)$/i);
+   return Boolean(match&&Number(match[2])===Number(pid)&&[`127.0.0.1:${port}`,`[::1]:${port}`].includes(match[1]));
+  });
+ }catch{return false;}
+}
 const fileHash=async file=>{const h=createHash('sha256');for await(const chunk of fs.createReadStream(file))h.update(chunk);return h.digest('hex');};
 // Record the entire extracted runtime, not only the primary executable.
 async function runtimeManifest(folder){
@@ -77,11 +88,16 @@ async function portBusy(){return new Promise(resolve=>{const socket=net.connect(
 async function probe(){try{const r=await fetch(ORIGIN+'/api/version',{redirect:'error',signal:AbortSignal.timeout(1200)});const v=await r.json();return r.ok&&typeof v.version==='string'?v.version:null;}catch{return null;}}
 
 export class ManagedOllama {
-  constructor({dataDir,release=RELEASE,platform=process.platform,arch=process.arch,fetcher=fetch,extract=extractWindows,spawnProcess=spawn,probeRuntime=probe,isPortBusy=portBusy,freeDisk=dir=>{const s=fs.statfsSync(dir);return s.bavail*s.bsize;},clock=Date.now,sleep=delay}={}){
-    this.root=path.join(dataDir,'runtimes','ollama');this.folder=path.join(this.root,release.version);this.release=release;this.platform=platform;this.arch=arch;this.fetcher=fetcher;this.extract=extract;this.spawnProcess=spawnProcess;this.probeRuntime=probeRuntime;this.isPortBusy=isPortBusy;this.freeDisk=freeDisk;this.clock=clock;this.sleep=sleep;
-    this.child=null;this.installing=null;this.starting=null;this.stopping=false;this.timer=null;this.attempts=[];this.misses=0;this.state='idle';this.abort=new AbortController();
+  constructor({dataDir,release=RELEASE,platform=process.platform,arch=process.arch,fetcher=fetch,extract=extractWindows,spawnProcess=spawn,probeRuntime=probe,isPortBusy=portBusy,isListenerOwnedBy=tcpListenerOwnedBy,freeDisk=dir=>{const s=fs.statfsSync(dir);return s.bavail*s.bsize;},clock=Date.now,sleep=delay}={}){
+    this.root=path.join(dataDir,'runtimes','ollama');this.folder=path.join(this.root,release.version);this.release=release;this.platform=platform;this.arch=arch;this.fetcher=fetcher;this.extract=extract;this.spawnProcess=spawnProcess;this.probeRuntime=probeRuntime;this.isPortBusy=isPortBusy;this.isListenerOwnedBy=isListenerOwnedBy;this.freeDisk=freeDisk;this.clock=clock;this.sleep=sleep;
+    this.child=null;this.listenerPid=null;this.installing=null;this.starting=null;this.stopping=false;this.timer=null;this.attempts=[];this.misses=0;this.state='idle';this.abort=new AbortController();
   }
-  status(){return {state:this.state,owned:Boolean(this.child),version:this.release.version,installing:Boolean(this.installing),supported:this.platform==='win32'&&this.arch==='x64'};}
+  status(){return {state:this.state,owned:Boolean(this.child&&this.listenerPid===this.child.pid),version:this.release.version,installing:Boolean(this.installing),supported:this.platform==='win32'&&this.arch==='x64'};}
+  async ownsEndpoint(){
+    const child=this.child;if(this.stopping||!child||!Number.isSafeInteger(Number(child.pid))||Number(child.pid)<=0){this.listenerPid=null;return false;}
+    try{const owned=await this.isListenerOwnedBy(Number(child.pid),11434);if(this.child!==child)return false;this.listenerPid=owned?Number(child.pid):null;if(!owned&&this.state==='ready')this.state='runtime_listener_unowned';return owned;}
+    catch{this.listenerPid=null;if(this.state==='ready')this.state='runtime_listener_unverified';return false;}
+  }
   async verifiedExecutable(){try{const file=path.join(this.folder,'verified.json');const stat=await fs.promises.lstat(file);if(!stat.isFile()||stat.size>2*1024**2)return null;const marker=JSON.parse(await fs.promises.readFile(file,'utf8'));if(marker.schema!==2||marker.release!==this.release.sha256||!Array.isArray(marker.files)||marker.files.length>8192)return null;const actual=await runtimeManifest(this.folder);if(JSON.stringify(actual)!==JSON.stringify(marker.files))return null;return path.join(this.folder,'ollama.exe');}catch{return null;}}
   async prepare({allowInstall=false}={}){
     if(this.stopping)return {state:'closed'};
@@ -89,7 +105,11 @@ export class ManagedOllama {
     this.installing=this._prepare(allowInstall).finally(()=>{this.installing=null;});return this.installing;
   }
   async _prepare(allowInstall){
-    if(await this.probeRuntime()){this.state=this.child?'ready':'external_ready';return this.status();}
+    if(await this.probeRuntime()){
+      if(this.child&&await this.ownsEndpoint())this.state='ready';
+      else this.state=this.child?'runtime_listener_unowned':'external_ready';
+      return this.status();
+    }
     if(this.platform!=='win32'||this.arch!=='x64'){this.state='unsupported_platform';return this.status();}
     if(await this.isPortBusy()){this.state='port_occupied';return this.status();}
     if(!await this.verifiedExecutable()){
@@ -113,7 +133,10 @@ export class ManagedOllama {
   async start(){if(this.stopping)return false;if(this.starting)return this.starting;this.starting=this._start().finally(()=>{this.starting=null;});return this.starting;}
   async _start(){
     if(this.platform!=='win32'||this.arch!=='x64')return false;
-    if(await this.probeRuntime()){this.state=this.child?'ready':'external_ready';return true;}
+    if(await this.probeRuntime()){
+      if(this.child&&await this.ownsEndpoint()){this.state='ready';return true;}
+      this.state=this.child?'runtime_listener_unowned':'external_ready';return false;
+    }
     if(this.child||await this.isPortBusy()){this.state='port_occupied';return false;}
     const exe=await this.verifiedExecutable();if(!exe||this.stopping)return false;
     this.attempts=this.attempts.filter(t=>this.clock()-t<300000);if(this.attempts.length>=3){this.state='restart_limit';return false;}
@@ -121,12 +144,19 @@ export class ManagedOllama {
     const models=path.join(this.root,'models');await fs.promises.mkdir(models,{recursive:true});
     if(this.stopping)return false;
     const child=this.spawnProcess(exe,['serve'],{cwd:this.folder,windowsHide:true,stdio:'ignore',env:runtimeEnvironment(models)});
-    this.child=child;const gone=()=>{if(this.child===child){this.child=null;this.state=this.stopping?'closed':'runtime_exited';}};child.once('exit',gone);child.once('error',gone);
-    for(let i=0;i<30&&!this.stopping&&this.child===child;i++){if(await this.probeRuntime()){this.state='ready';this.misses=0;this.monitor();return true;}await this.sleep(1000);}
+    this.child=child;this.listenerPid=null;const gone=()=>{if(this.child===child){this.child=null;this.listenerPid=null;if(!['runtime_listener_unowned','runtime_listener_unverified','runtime_start_failed'].includes(this.state))this.state=this.stopping?'closed':'runtime_exited';}};child.once('exit',gone);child.once('error',gone);
+    let ownerMisses=0;
+    for(let i=0;i<30&&!this.stopping&&this.child===child;i++){
+      if(await this.probeRuntime()){
+        if(await this.ownsEndpoint()){this.state='ready';this.misses=0;this.monitor();return true;}
+        if(++ownerMisses>=3){this.state='runtime_listener_unowned';child.kill();return false;}
+      }else ownerMisses=0;
+      await this.sleep(1000);
+    }
     if(this.child===child){child.kill();this.state='runtime_start_failed';}return false;
   }
   monitor(){if(this.timer||this.stopping)return;this.timer=setInterval(()=>{void this.tick().catch(()=>{});},15000);this.timer.unref?.();}
-  async tick(){if(this.stopping||this.starting||this.installing||this.ticking)return;this.ticking=true;try{if(this.child){if(await this.probeRuntime())this.misses=0;else if(++this.misses>=3){this.state='runtime_unresponsive';this.child.kill();}}else if(this.state!=='restart_limit')await this.start();}finally{this.ticking=false;}}
+  async tick(){if(this.stopping||this.starting||this.installing||this.ticking)return;this.ticking=true;try{if(this.child){if(await this.probeRuntime()){if(await this.ownsEndpoint())this.misses=0;else{this.state='runtime_listener_unowned';this.child.kill();}}else if(++this.misses>=3){this.state='runtime_unresponsive';this.child.kill();}}else if(this.state!=='restart_limit')await this.start();}finally{this.ticking=false;}}
   async restore(){if(this.platform==='win32'&&this.arch==='x64'&&await this.verifiedExecutable()&&!this.stopping){await this.start();this.monitor();}}
-  async close(){this.stopping=true;this.abort.abort();if(this.timer)clearInterval(this.timer);this.timer=null;const child=this.child;if(child)child.kill();await Promise.allSettled([this.installing,this.starting].filter(Boolean));this.state='closed';}
+  async close(){this.stopping=true;this.abort.abort();if(this.timer)clearInterval(this.timer);this.timer=null;const child=this.child;if(child)child.kill();await Promise.allSettled([this.installing,this.starting].filter(Boolean));this.listenerPid=null;this.state='closed';}
 }

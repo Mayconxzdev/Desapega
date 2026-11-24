@@ -14,7 +14,7 @@ const result=await withSmokeLease(dataDir,acquireInstanceLock,async()=>{
   store=new Store(dataDir);
   ai=new AiRouter({store,dataDir});
   await ai.restoreManagedRuntime();
-  return await smokeExternalIntegrations({dataDir,registry:ai.registry,inventory:()=>ai.modelProvisioner.endpoint()==='http://127.0.0.1:11434/v1'?ai.modelProvisioner.inventory():null});
+  return await smokeExternalIntegrations({dataDir,registry:ai.registry,runtimeOwned:()=>ai.isManagedRuntimeOwned(),inventory:async()=>await ai.isManagedRuntimeOwned()&&ai.modelProvisioner.endpoint()==='http://127.0.0.1:11434/v1'?ai.modelProvisioner.inventory():null});
  }finally{try{await ai?.closeManagedRuntime();}finally{store?.close();}}
 });
 console.log(JSON.stringify(result,null,2));

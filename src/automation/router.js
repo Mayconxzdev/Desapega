@@ -208,7 +208,8 @@ export class HybridAutomationEngine {
     this.lock = lock ?? new SessionLock();
     this.activePageLeases = new Map();
     this.nativeFileDialog=new NativeFileDialog({dataDir:this.dataDir});
-    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,inventory:()=>aiRouter?.modelProvisioner?.endpoint?.()==='http://127.0.0.1:11434/v1'?aiRouter.modelProvisioner.inventory():null});
+    const runtimeOwned=()=>typeof aiRouter?.isManagedRuntimeOwned==='function'?aiRouter.isManagedRuntimeOwned():aiRouter?.managedRuntime?.status?.()?.owned===true;
+    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,runtimeOwned,inventory:async()=>aiRouter?.modelProvisioner?.endpoint?.()==='http://127.0.0.1:11434/v1'&&await runtimeOwned()===true?aiRouter.modelProvisioner.inventory():null});
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
