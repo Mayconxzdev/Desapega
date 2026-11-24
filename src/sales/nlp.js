@@ -1,6 +1,7 @@
 import { now } from '../utils.js';
 import {createHash} from 'node:crypto';
 import {decideOffer,matchOffer} from './approval-runtime.js';
+import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice} from './seller-intake.js';
 
 /**
  * Converte valores monetários em pt-BR para centavos.
@@ -168,7 +169,7 @@ export class SalesNlpProcessor {
   _readPhotos(senderKey) {
     const persisted=this.store?.getSetting?.(this._photoKey(senderKey),[]) || [];
     const cached=this.pendingPhotos.get(senderKey);
-    return (cached || (Array.isArray(persisted)?persisted:[])).filter(p=>p.addedAt>=Date.now()-this.photoTtlMs);
+    return (this.store?.getSetting?(Array.isArray(persisted)?persisted:[]):cached||[]).filter(p=>p.addedAt>=Date.now()-this.photoTtlMs);
   }
   _rememberPhotos(senderKey, media = []) {
     if (!senderKey || !Array.isArray(media) || media.length === 0) return;
@@ -235,16 +236,27 @@ export class SalesNlpProcessor {
    * No modo Self-Chat ("Você", `isFromMe: true`), exige invocação explícita ("Desapega, ...")
    * ou fotos + comando explícito para não tratar anotações pessoais como comandos.
    */
-  async handleSellerMessage({ senderKey = 'seller', text = '', media = [], isFromMe = false } = {}) {
+  async handleSellerMessage(input={}) {
+    const sender=input.senderKey??'seller';
+    const ids=Array.isArray(input.messageIds)&&input.messageIds.length?input.messageIds:input.messageId?[String(input.messageId)]:[];
+    return withSellerReceipt(this.store,sender,ids,()=>this._handleSellerMessage(input));
+  }
+
+  _handleSellerMessage({ senderKey = 'seller', text = '', media = [], isFromMe = false } = {}) {
     let cleanText = String(text ?? '').trim();
+    const pending=readIntake(this.store,senderKey,this.photoTtlMs);
+    const buffered=this._readPhotos(senderKey);
+    const hasPhotos=media.length>0||buffered.length>0||Boolean(pending?.photos?.length);
+    const incomingFields=extractProductFields(cleanText);
+    const followup=Boolean(pending&&(!cleanText||incomingFields.model||sellerPrice(cleanText,{allowBare:true})!==null));
 
     if (isFromMe) {
       const hasPrefix = /^desapega[\s,:;-]+/i.test(cleanText);
       if (hasPrefix) {
         cleanText = cleanText.replace(/^desapega[\s,:;-]+/i, '').trim();
       } else {
-        const intentProbe = detectSellerIntent(cleanText,{hasMedia:media.length>0});
-        const hasExplicitMediaCommand = media.length > 0 && intentProbe.intent !== 'unknown';
+        const intentProbe = detectSellerIntent(cleanText,{hasMedia:hasPhotos});
+        const hasExplicitMediaCommand = (hasPhotos&&intentProbe.intent==='publish_product')||followup;
         const isMediaOnly = !cleanText && media.length > 0;
         if (!hasExplicitMediaCommand && !isMediaOnly) {
           return {
@@ -256,10 +268,13 @@ export class SalesNlpProcessor {
       }
     }
 
-    // Se chegou só foto sem texto, armazena para o próximo comando "Publica esse."
-    if (!cleanText && media.length > 0) {
+    if(/^(?:cancela|cancelar|descarta|descartar)\s+(?:o\s+)?(?:rascunho|cadastro|envio)\b/i.test(cleanText)){
+      clearIntake(this.store,senderKey);this._consumePhotos(senderKey);return {ok:true,action:'draft_cancelled',reply:'Rascunho de cadastro descartado. Nenhum anúncio foi alterado.'};
+    }
+    // Se chegou só foto sem texto, armazena para o próximo comando.
+    if (!pending && !cleanText && media.length > 0) {
       this._rememberPhotos(senderKey, media);
-      const count = (this.pendingPhotos.get(senderKey) || []).length;
+      const count = this._readPhotos(senderKey).length;
       return {
         ok: true,
         action: 'photos_buffered',
@@ -267,69 +282,31 @@ export class SalesNlpProcessor {
       };
     }
 
-    const { intent, amountCents } = detectSellerIntent(cleanText,{hasMedia:media.length>0});
+    const detected=detectSellerIntent(cleanText,{hasMedia:hasPhotos});
+    const intent=followup&&(detected.intent==='unknown'||detected.intent==='empty')?'publish_product':detected.intent;
+    const amountCents=detected.amountCents;
 
     if (intent === 'publish_product') {
-      const photos = this._consumePhotos(senderKey, media);
-      let fields = extractProductFields(cleanText);
-
-      // Se o texto for curto como "Publica esse." e houver aiRouter, tenta extrair apenas se necessário
-      if ((!fields.title || !fields.priceCents) && this.aiRouter && cleanText.length > 20) {
-        try {
-          const aiData = await this.aiRouter.extractJson(
-            `Extraia apenas os dados explicitamente informados no texto sem inventar nada: "${cleanText}"`,
-            { title: 'string', price: 'number', condition: 'string' },
-          );
-          if (aiData?.title && !fields.title) fields.title = String(aiData.title).slice(0, 90);
-          if (aiData?.price && !fields.priceCents) fields.priceCents = Math.round(Number(aiData.price) * 100);
-          if (aiData?.condition && !fields.condition) fields.condition = String(aiData.condition).slice(0, 100);
-        } catch {
-          // fallback determinístico já está preenchido
-        }
+      const fields=extractProductFields(cleanText);
+      if(!fields.title){
+        const title=cleanText.match(/^(?:publica|anuncia|cadastra|vende)\s+(?:esse\s+|essa\s+)?(.{5,90}?)\s+(?:por\s+|R\$)/i)?.[1]?.trim();
+        if(title)fields.title=title;
       }
-
-      const missing = [];
-      if (!fields.title || fields.title.length < 5) missing.push('modelo/título do aparelho');
-      if (!fields.priceCents) missing.push('preço');
-
-      if (missing.length > 0) {
-        // Devolve fotos ao buffer para não perdê-las na próxima mensagem
-        if (photos.length > 0) {
-          this._rememberPhotos(senderKey, photos.map((url) => ({ id: url.split('/').pop(), url })));
-        }
-        return {
-          ok: false,
-          action: 'clarification_needed',
-          missing,
-          reply: `Preciso de mais detalhes para criar o anúncio: informe ${missing.join(' e ')}.${photos.length ? ` (${photos.length} foto(s) já guardada(s))` : ''}`,
-        };
+      const draft=mergeIntake(pending,{text:cleanText,fields,photos:[...buffered,...media].map(m=>m.url).filter(Boolean),allowBare:Boolean(pending)});
+      if(draft.conflict)return {ok:false,action:'clarification_needed',reply:'Já tenho um aparelho diferente neste rascunho. Envie os dados do mesmo aparelho ou diga "Cancela o rascunho" antes de iniciar outro.'};
+      const data=draft.fields,missing=[];
+      if(!data.title||data.title.length<5)missing.push('modelo/título do aparelho');
+      if(!data.priceCents)missing.push('preço (ex.: R$ 1.900)');
+      if(!draft.photos.length)missing.push('fotos');
+      if(missing.length){
+        writeIntake(this.store,senderKey,draft);
+        return {ok:false,action:'clarification_needed',missing,reply:'Para completar o anúncio, envie '+missing.join(' e ')+'.'+(draft.photos.length?' '+draft.photos.length+' foto(s) guardada(s).':'')};
       }
-
-      const description = fields.descriptionParts.join(' | ') || fields.title;
-      const product = this.store.addProduct({
-        title: fields.title,
-        description,
-        price: fields.priceCents / 100,
-        photos,
-        condition: fields.condition || '',
-        brand: fields.brand, model: fields.model, storage: fields.storage, batteryHealth: fields.batteryHealth,
-        location: '',
-      });
-
-      const jobs = [
-        this.store.addPrepareJob(product.id, 'olx',{publishRequested:true}),
-        this.store.addPrepareJob(product.id, 'facebook',{publishRequested:true}),
-      ];
-
-      this.store.audit('nlp.product.queued', { productId: product.id, jobs: jobs.map((j) => j.id), photoCount: photos.length });
-
-      return {
-        ok: true,
-        action: 'product_queued',
-        product,
-        jobs,
-        reply: `Produto cadastrado: ${product.title} por ${formatBRL(product.priceCents)} (${photos.length} foto(s)). Pedido de publicação recebido para OLX e Facebook Marketplace. Ainda não publicado; a disponibilidade de cada plataforma será verificada.`,
-      };
+      const product=this.store.addProduct({title:data.title,description:draft.descriptions.join('\n')||data.title,price:data.priceCents/100,photos:draft.photos,condition:data.condition||'',brand:data.brand,model:data.model,storage:data.storage,batteryHealth:data.batteryHealth,location:''});
+      const jobs=['olx','facebook'].map(platform=>this.store.addPrepareJob(product.id,platform,{publishRequested:true}));
+      clearIntake(this.store,senderKey);this._consumePhotos(senderKey);
+      this.store.audit('nlp.product.queued',{productId:product.id,jobs:jobs.map(j=>j.id),photoCount:draft.photos.length});
+      return {ok:true,action:'product_queued',product,jobs,reply:'Produto cadastrado: '+product.title+' por '+formatBRL(product.priceCents)+' ('+draft.photos.length+' foto(s)). Pedido recebido para OLX e Facebook Marketplace. Ainda não publicado.'};
     }
 
     if (intent === 'check_offers') {

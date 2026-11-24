@@ -258,6 +258,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       media: msg.media,
       isFromMe: Boolean(msg.isFromMe),
       messageId:msg.id,
+      messageIds:msg.messageIds,
     });
     if (result?.reply && whatsapp.status === 'connected') {
       await whatsapp.sendMessage(msg.from, result.reply).catch(() => {});
@@ -270,6 +271,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       text: msg.text,
       media: msg.media??[],
       messageId:msg.id,
+      messageIds:msg.messageIds,
     });
     if (result?.reply) {
       await telegram.sendMessage(msg.chatId, result.reply).catch(() => {});
@@ -1028,6 +1030,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           }
 
           if (!config.disableAutoRestore) aiRouter.restoreManagedRuntime?.().catch(()=>{});
+          if(!config.disableAutoRestore&&telegram.getStatus().enabled)telegram.start().catch(()=>{});
           if (!config.disableAutoRestore && whatsapp.hasSavedSession()) {
             whatsapp.autoRestoreIfSaved().catch(() => {});
           }

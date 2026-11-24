@@ -894,11 +894,13 @@ export class WhatsAppChannel extends WhatsAppProvider {
         if (text) existing.texts.push(text);
         if (media.length) existing.media.push(...media);
         existing.lastPayload = basePayload;
+        existing.ids.push(basePayload.id);
       } else {
         this.debounceBuckets.set(bucketKey, {
           texts: text ? [text] : [],
           media: [...media],
           lastPayload: basePayload,
+          ids:[basePayload.id],
           timer: null,
         });
       }
@@ -910,6 +912,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
           ...bucket.lastPayload,
           text: bucket.texts.join('\n').trim(),
           media: bucket.media,
+          messageIds:[...new Set(bucket.ids)],
         };
         this.dispatchChain=this.dispatchChain.catch(()=>{}).then(()=>this._dispatchPayload(merged));
         this.dispatchChain.catch(()=>{});
