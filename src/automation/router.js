@@ -432,6 +432,7 @@ export class HybridAutomationEngine {
       {id:'bounded-form-observer',tier:1,resolve:()=>locateWithFormObserver(page,step)},
     ],{platform,kind:step.kind,beforeAttempt:guard});
     if (semanticMatch) {
+      await guard();
       step.healedSelector = semanticMatch.descriptor;
       if (typeof onSkillHealed === 'function') {
         await onSkillHealed(step, semanticMatch.descriptor);
