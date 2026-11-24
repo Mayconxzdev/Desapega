@@ -10,6 +10,7 @@ import { appConfig, acquireInstanceLock } from './config.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
 import { LocalMcpIntegrations } from './integrations/local-mcp.js';
+import { exportUiVisionLabMacro } from './integrations/uivision.js';
 import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
@@ -528,6 +529,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
           return json(res,200,result.value);
         }
+        if (route === '/api/integrations/uivision/export') return json(res, 200, exportUiVisionLabMacro(store.getSkill(b.skillId),config.port));
         if (route === '/api/integrations/mcp/probe') return json(res, 200, await localMcp.probe(b.provider));
         if (route === '/api/teach/start') return json(res, 201, await teach.start(b.platform, b.operation));
         if (route === '/api/teach/stop') return json(res, 200, await teach.stop(b.runId));
