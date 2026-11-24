@@ -24,3 +24,9 @@ test('amount ambiguity requires reference or unique product and ignores non-offe
  assert.equal(matchOffer([a,b,c],{reference:'abcd1234'}),a);
  assert.equal(matchOffer([a,b,c],{amountCents:180000,products:[{id:'p2',model:'Galaxy S23'}],query:'Aceitar Galaxy S23'}),b);
 });
+test('explicit model never matches a shorter model name inside another phone model',()=>{
+ const a={id:'abcd1234-first',type:'closing',status:'pending',productId:'p1',payload:{offeredCents:180000}},b={...a,id:'efgh1234-second',productId:'p2'};
+ const products=[{id:'p1',model:'iPhone 13'},{id:'p2',model:'iPhone 13 Pro'}];
+ assert.equal(matchOffer([a,b],{amountCents:180000,products,query:'Aceitar iPhone 13 Pro',explicitModel:'iPhone 13 Pro'}),b);
+ assert.equal(matchOffer([a,b],{reference:'abcd1234',products,query:'Aceitar iPhone 13 Pro',explicitModel:'iPhone 13 Pro'}),null);
+});

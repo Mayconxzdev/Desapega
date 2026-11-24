@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice,safeSellerDescription} from '../src/sales/seller-intake.js';
-import {confirmProductSale,requestAvailability,availabilityJobCurrent,reconcileLatePublication} from '../src/sales/inventory-runtime.js';
+import {confirmProductSale,requestAvailability,availabilityJobCurrent,reconcileLatePublication,isPublicationHeld,setPublicationHold} from '../src/sales/inventory-runtime.js';
 import {NotificationRuntime} from '../src/sales/notification-runtime.js';
 function settings(path){
  const db=new DatabaseSync(path);db.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL)');
@@ -66,4 +66,12 @@ test('uncertain send and interrupted sending are never automatically retried',as
  const store=outbox(),whatsapp={status:'connected',authorizedSellerPhone:'111',sendMessage:async()=>{throw Error('connection lost');}};const n=new NotificationRuntime({store,whatsapp});
  n.enqueue('offer','k');assert.equal(await n.flush(),0);assert.equal(store.items[0].status,'failed');assert.equal(await n.flush(),0);
  const item=n.enqueue('restart','r');item.status='sending';n.recover();assert.equal(item.status,'failed');
+});
+test('global and product publication holds survive independent resume and late publication',()=>{
+ const f=inventory(),s=f.store;
+ setPublicationHold(s,true);assert.equal(isPublicationHeld(s,'p'),true);
+ setPublicationHold(s,true,'p');setPublicationHold(s,false);assert.equal(isPublicationHeld(s,'p'),true);
+ const late=reconcileLatePublication(s,s.getListing('a'));assert.equal(s.getJob(late.jobId).payload.availability,'paused');
+ setPublicationHold(s,false,'p');assert.equal(isPublicationHeld(s,'p'),false);
+ assert.throws(()=>setPublicationHold(s,true,'missing'),/não encontrado/);
 });
