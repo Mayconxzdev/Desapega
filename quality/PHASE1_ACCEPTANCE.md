@@ -104,3 +104,66 @@ Actions [45398100999](https://github.com/Mayconxzdev/Desapega/actions/runs/45398
 Continuam abertos: CI completa, auditoria, build/instalador Windows e reinício Tauri real; testes com pesos reais e desempenho físico; integração/homologação dos executores complementares e extensão/RPA desktop. As alternativas nativas CDP, observação DOM, filechooser e visão condicional são capacidades específicas, não a integração dos projetos Stagehand, Browser Use, Skyvern, Midscene, FlaUI ou UI.Vision. Não confundir contratos testados com operação comercial integral.
 
 **Parte 1 não homologada. Manter PR #4 em draft, publicação real desativada e não fazer merge/release.**
+
+
+## Rodada de integração dos complementos — 24/11/2026, revisão c40818d
+
+### Engenharia publicada após 40b727a
+
+| Commit | Entrega |
+|---|---|
+| 43a63e4 | Extensão MV3 própria, geração determinística, escopo restrito e confirmação DOM independente |
+| 1178735 | Executor UI Automation nativo Windows, propriedade do diálogo, arquivos validados, sem repetição incerta |
+| fe4bc76 | Promoção de canário condicionada a identidade/benchmark, rollback atômico |
+| cd0d952 | Chamadas de SDK Stagehand e Midscene, workers isolados, instalação opcional |
+| 6201f02 | Identidade real do campo antes de replay ou recuperação; impede seletor antigo apontar a outro campo |
+| 7ba2985 | Prova HMAC do sidecar, limite HTTP loopback, bloqueio da porta ocupada |
+| 7948a0c | Gate TAP completo sem skips/falhas, CI exige navegador e teste da biblioteca nativa |
+| 75bcb99 | Workers locais Browser Use e Skyvern, venvs separados, instalação/auditoria |
+| 2c4acb9 | Transporte stdio JSON-RPC MCP, sondagens sintéticas Marketplace Lister e BrowserLearn |
+| b839e15 | Exportação de macro UI.Vision com dados sintéticos, apenas campos do laboratório |
+| bbadb43 | Helper FlaUI.UIA3 5.0.0 e verificação de hash, somente laboratório |
+| fd8a90d | Smoke obrigatório dos seis SDKs/MCPs originais com modelo local verificado |
+| df6b770 | Compilador BrowserLearn e importação de workflow como rascunho; revisão Git fixada do Marketplace Lister |
+| 79b5215 | Painel de integrações, autorização separada, rascunho sintético, importação/exportação, opção de benchmark visual |
+| c40818d | Lock de instância obrigatório antes de abrir o banco no smoke externo |
+
+São 15 commits de engenharia, 56 arquivos alterados, 1696 inserções e 124 remoções em relação a 40b727a, antes deste registro.
+
+### Evidências da revisão c40818d
+
+- Node v22.16.0, Linux isolado, Chromium 144.0.7559.96, driver Playwright fornecido pelo ambiente (não equivale à instalação do lockfile).
+- **110/110 testes Node aprovados**, 35 arquivos de teste, 0 falhas, cancelamentos, skips ou todo, duração 9,321 s. **3/3 testes Python aprovados**, duração 0,520 s. Total combinado 113; não somar resultados históricos, pois são regressões cumulativas.
+- 74 blobs de código e testes conferidos com a árvore Git de 79b5215; os dois blobs alterados na reprodução local por c40818d também coincidem. Não foi feito clone/compilação integral.
+- Execução real de Chromium em documentos sintéticos em memória, HTTP local, processos, SQLite/locks, criptografia, stdio JSON-RPC com servidor fixture. O teste do roteador rejeitou campos com ID antigo que agora representavam valor mínimo/descrição, e encontrou o preço correto.
+- Testes dos complementos originais: contratos com dependências injetadas/fixtures. Não houve instalação nem execução real de Stagehand, Midscene, Browser Use, Skyvern, Marketplace Lister, BrowserLearn ou FlaUI. O exportador UI.Vision foi testado, não a extensão UI.Vision original. OpenAdapt não foi integrado; BrowserLearn é o caminho escolhido de ensino complementar.
+- Nova tentativa de execução da extensão própria em Chromium headed/Xvfb terminou com fechamento do navegador antes da página de teste. A extensão tem código e integração, mas ainda não tem evidência de carga real.
+- Prova HMAC do lado Node executada; lado Rust, UI Windows, UIA/FlaUI, build do frontend e instalador não executados.
+- Nenhum modelo real baixado/avaliado, nenhuma conta real conectada, nenhum anúncio publicado, nenhuma autorização comercial alterada.
+
+### Matriz de aceite atual
+
+| Capacidade | Estado verificável |
+|---|---|
+| Núcleo híbrido, CDP, filechooser, identidade do campo, processos/locks | Testes focados reais e contratos aprovados no Linux |
+| Extensão própria | Implementada, contratos aprovados; carregamento real pendente |
+| UI Automation Windows / FlaUI | Implementados com contratos; execução física/compilação FlaUI pendentes |
+| Stagehand, Midscene, Browser Use, Skyvern | Chamadas SDK implementadas e integradas como observadores opcionais de laboratório; instalação, smoke original e uso comercial não homologados |
+| Marketplace Lister MCP | Sondagem read-only de fotos sintéticas por stdio; pacote original e integração operacional comercial pendentes |
+| BrowserLearn | Sondagem MCP e compilação/importação de rascunho sintético; execução do SDK original pendente |
+| UI.Vision | Exportação de macro testada; execução na extensão original e integração operacional pendentes |
+| Runtime/modelo adaptativo | Provisionamento, digest e gates implementados; download/benchmark de pesos reais e desempenho físico pendentes |
+| Painel frontend | Código ligado à API; build e teste visual/funcional integral pendentes |
+| Segurança, regressão integral, auditoria, Rust/Tauri, instalador Windows | Pendentes de ambiente/CI |
+
+### Reproduzir sem contas reais
+
+Em clone completo e ambiente autorizado, manter DESAPEGA_LIVE_PUBLISHING=false. Instalar dependências conforme lockfile, executar npm audit --audit-level=high (raiz e frontend), instalar Chromium Playwright, depois npm run test:phase1, npm run test:homologation, python tests/optional_python_observers_test.py. Compilar frontend, sidecar e executar cargo test --manifest-path src-tauri/Cargo.toml --locked --lib e build Tauri Windows conforme .github/workflows/ci.yml. Nenhuma execução parcial conta como gate completo.
+
+Complementos são opcionais e pesados; instalações exigem consentimento. Com Python 3.11/3.12 e .NET 8/Git adequados, os comandos disponibilizados são npm run observers:install -- --consent, npm run observers:install-python -- --consent --provider=browseruse --python=<caminho absoluto do Python> (repetir para skyvern), npm run mcp:install -- marketplace --consent (repetir para browserlearn), npm run flaui:install -- --consent (Windows). Definir a mesma pasta DESAPEGA_DATA_DIR usada pelo aplicativo. Em Configurações, preparar modelo local com opção de visão e benchmark; encerrar o aplicativo e executar npm run test:external -- --consent. O comando recusa instância concorrente, dependência ausente, modelo não verificado ou resposta incorreta. Ainda testar extensão própria em Chromium real, diálogo UIA/FlaUI real, importação/execução UI.Vision original, compilação BrowserLearn original, e perfis de hardware; não habilitar contas comerciais com estes testes sintéticos.
+
+### Impedimentos confirmados
+
+Actions [45405501892](https://github.com/Mayconxzdev/Desapega/actions/runs/45405501892) e [45405490134](https://github.com/Mayconxzdev/Desapega/actions/runs/45405490134) para c40818d: failure, runner_name vazio e zero etapas em Linux e Windows; build Tauri skipped. Causa administrativa específica não confirmada. Registro de pacotes e clone privado integral indisponíveis no ambiente local por resolução de rede. Desktop Commander: nenhuma máquina conectada na conta principal; outro dispositivo offline. Não é possível transformar contrato em homologação por alteração do relatório.
+
+**Parte 1 permanece ABERTA. Não realizar merge, release ou habilitar publicação real. A Parte 2 não foi iniciada nesta rodada.**
