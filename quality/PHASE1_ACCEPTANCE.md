@@ -57,3 +57,50 @@ Actions [45388738486](https://github.com/Mayconxzdev/Desapega/actions/runs/45388
 - Supervisor: teste de progresso/heartbeat isolado aprovado; restart Tauri e reconciliação no Windows empacotado pendentes.
 - CI, regressão completa, auditoria, build, desempenho real, executores complementares e automação desktop/extensão: abertos.
 - **Parte 1 NÃO homologada. PR em draft. Não fazer merge/release nem habilitar publicação real.**
+
+
+## Rodada ampliada — 24/11/2026, revisão cc2f05b
+
+### Engenharia efetivamente incorporada
+
+| Commit | Entrega |
+|---|---|
+| 0165e76 | Runtime Ollama portátil Windows x64, v0.40.8, SHA-256 fixado, autorização, extração verificada, supervisão e integração com provisionador |
+| f3e9926 | Observador independente de formulários e Shadow DOM, verificação de tipo/sensibilidade e pós-condição do alvo |
+| 4560f94 | Exclusividade entre processos por SQLite, registro atômico, proteção no servidor e CLI |
+| 54e6fb0 | Ciclo de vida exclusivo de sessão, fencing e liberação de perfil, evidência privada |
+| 3cde262 | Histórico persistente de recuperação por operação, timeout e cooldown, diagnóstico na interface |
+| 0793b6f | Inicialização concorrente segura de chave local, rejeição de chave inválida, sem regeneração silenciosa durante descriptografia |
+| 6886ad2 | Testes de criptografia de produção e expansão da CI com navegador instalado |
+| 51225e5 | Benchmark exige respostas específicas em casos críticos e extração estruturada; média não pode mascarar falha crítica |
+| f4111e7 | Servidor llama.cpp local existente por contrato OpenAI compatível, configuração e fila de inferência serializada e limitada |
+| 2d6a0ed | Descoberta de navegadores independente de diagnóstico de armazenamento, testes do gerenciador |
+| cc2f05b | Nova verificação de segurança após recuperação semântica e testes reais do roteador híbrido |
+
+### Evidência consolidada
+
+- Node 22.16.0 / Linux isolado; Chromium 144.0.7559.96; Playwright disponibilizado pelo ambiente (não o lockfile do projeto).
+- **75 testes executados, 75 aprovados, zero falhas e zero ignorados**, duração observada 7,88 s. Conjunto: tests/phase1-*.test.js e tests/hybrid3-ai.test.js; inclui regressões dos ciclos anteriores, portanto não somar 75 aos totais anteriores.
+- **49 arquivos de código e testes** da reprodução local foram conferidos com a árvore Git de cc2f05b por SHA de blob; nenhuma divergência.
+- Testes em navegador real em documentos sintéticos em memória: CDP, filechooser com arquivos de teste, observação de formulário/Shadow DOM e roteador híbrido (recuperação, cache, desafio de segurança e alvo crítico ausente). A tentativa de navegar para o laboratório HTTP local foi bloqueada pela política do navegador do ambiente; esses testes não são E2E HTTP do aplicativo nem validação de OLX/Facebook.
+- Testes de processos/SQLite: exclusividade entre processos, recuperação após morte de processo, concorrência da chave local e prevenção de descriptografia com chave regenerada. Criptografia autenticada foi executada com a implementação do projeto.
+- Ollama/llama.cpp, downloads, extração, processos Windows e respostas de modelos: contratos e fixtures; nenhuma instalação física do runtime Windows, nenhum benchmark de pesos reais ou provisionamento físico foi executado. A integração llama.cpp usa servidor existente, sem instalador automático próprio.
+- Não foi possível inicializar o service worker da extensão Manifest V3 no Chromium disponível. Extensão não homologada e não integrada como executor de produção.
+- Nenhuma ação em contas externas, credenciais reais, anúncio ou comprador.
+
+### Reproduzir em clone completo
+
+```sh
+npm ci
+npx playwright install chromium
+export DESAPEGA_CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
+node --test --test-concurrency=1 tests/phase1-*.test.js tests/hybrid3-ai.test.js
+```
+
+### Bloqueio externo e critérios restantes
+
+Actions [45398100999](https://github.com/Mayconxzdev/Desapega/actions/runs/45398100999) e [45398092006](https://github.com/Mayconxzdev/Desapega/actions/runs/45398092006) para cc2f05b: ambos failure; Core Linux e Testes, Segurança e Sidecar têm runner_name vazio e zero etapas; Build Tauri Windows skipped. Não há evidência de execução pelo Actions e não se confirmou a causa administrativa específica. Desktop remoto sem máquina disponível; clone privado integral, instalação de dependências exatas, auditoria npm, compilação Rust/Tauri, benchmark de modelos reais e regressão completa indisponíveis neste ambiente.
+
+Continuam abertos: CI completa, auditoria, build/instalador Windows e reinício Tauri real; testes com pesos reais e desempenho físico; integração/homologação dos executores complementares e extensão/RPA desktop. As alternativas nativas CDP, observação DOM, filechooser e visão condicional são capacidades específicas, não a integração dos projetos Stagehand, Browser Use, Skyvern, Midscene, FlaUI ou UI.Vision. Não confundir contratos testados com operação comercial integral.
+
+**Parte 1 não homologada. Manter PR #4 em draft, publicação real desativada e não fazer merge/release.**
