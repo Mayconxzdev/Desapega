@@ -1,3 +1,4 @@
+mod boot_proof;
 mod sidecar_health;
 use sidecar_health::HeartbeatMonitor;
 use std::fs::OpenOptions;
@@ -92,7 +93,12 @@ fn resolve_sidecar_paths(app: &tauri::AppHandle, data_dir: &PathBuf) -> (PathBuf
 }
 
 /// Inicia o processo sidecar Node.js em segundo plano (sem janela de console).
-fn spawn_sidecar(app: &tauri::AppHandle) -> Result<Child, String> {
+fn spawn_sidecar(app: &tauri::AppHandle) -> Result<(Child, [u8; 32]), String> {
+    let secret = boot_proof::random_secret()?;
+    let addr: SocketAddr = ([127,0,0,1], SIDECAR_PORT).into();
+    if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+        return Err("Porta local ocupada; inicialização recusada.".into());
+    }
     let data_dir = strip_unc_prefix(get_data_dir());
     let _ = std::fs::create_dir_all(&data_dir);
     let (node_exe, server_script, work_dir) = resolve_sidecar_paths(app, &data_dir);
@@ -121,6 +127,8 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<Child, String> {
         .env("DESAPEGA_PACKAGED", "1")
         .env("DESAPEGA_DATA_DIR", &data_dir)
         .env("DESAPEGA_PORT", SIDECAR_PORT.to_string())
+        .env("DESAPEGA_HOST", "127.0.0.1")
+        .env("DESAPEGA_BOOT_SECRET", boot_proof::hex(&secret))
         .stdin(Stdio::null())
         .stdout(log_file_out.map(Stdio::from).unwrap_or_else(Stdio::null))
         .stderr(log_file_err.map(Stdio::from).unwrap_or_else(Stdio::null));
@@ -131,7 +139,7 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<Child, String> {
     match cmd.spawn() {
         Ok(child) => {
             log_boot(&data_dir, &format!("sidecar spawned pid={}", child.id()));
-            Ok(child)
+            Ok((child, secret))
         }
         Err(e) => {
             let msg = format!("Falha ao iniciar sidecar ({}): {}", node_exe.display(), e);
@@ -215,12 +223,13 @@ fn supervise_sidecar(app: tauri::AppHandle) {
             }
             failures += 1;
             match spawn_sidecar(&app) {
-                Ok(child) => {
+                Ok((child, secret)) => {
+                    let pid = child.id();
                     *guard = Some(child);
                     healthy_since = std::time::Instant::now();
                     heartbeat = HeartbeatMonitor::new(healthy_since, Duration::from_secs(120));
                     log_boot(&get_data_dir(), &format!("supervisor restarted sidecar attempt {}",failures));
-                    wait_and_navigate(app.clone());
+                    wait_and_navigate(app.clone(), pid, secret);
                 },
                 Err(e) => log_boot(&get_data_dir(), &format!("supervisor restart failed: {}",e)),
             }
@@ -229,11 +238,19 @@ fn supervise_sidecar(app: tauri::AppHandle) {
 }
 
 /// Aguarda o servidor HTTP local ficar pronto antes de navegar a WebView.
-fn wait_and_navigate(app: tauri::AppHandle) {
+fn wait_and_navigate(app: tauri::AppHandle, pid: u32, secret: [u8; 32]) {
     std::thread::spawn(move || {
         let addr: SocketAddr = ([127, 0, 0, 1], SIDECAR_PORT).into();
         for _ in 0..60 {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+            let state = app.state::<SidecarState>();
+            if state.1.load(Ordering::SeqCst) { return; }
+            if boot_proof::verify_server(addr, &secret, pid) {
+                let mut guard = match state.0.lock() { Ok(g) => g, Err(_) => return };
+                let owned = match guard.as_mut() {
+                    Some(child) if child.id() == pid => matches!(child.try_wait(), Ok(None)),
+                    _ => false,
+                };
+                if !owned { return; }
                 if let Some(win) = app.get_webview_window("main") {
                     if let Ok(url) = format!("http://127.0.0.1:{}", SIDECAR_PORT).parse() {
                         let _ = win.navigate(url);
@@ -243,6 +260,8 @@ fn wait_and_navigate(app: tauri::AppHandle) {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+        log_boot(&get_data_dir(), "sidecar: prova de identidade não confirmada; navegação recusada");
+        let _ = app.emit("sidecar-recovery-failed", ());
     });
 }
 
@@ -319,12 +338,13 @@ pub fn run() {
         .setup(|app| {
             // Inicia sidecar Node.js
             match spawn_sidecar(app.handle()) {
-                Ok(child) => {
+                Ok((child, secret)) => {
+                    let pid = child.id();
                     let state = app.state::<SidecarState>();
                     if let Ok(mut guard) = state.0.lock() {
                         *guard = Some(child);
                     }
-                    wait_and_navigate(app.handle().clone());
+                    wait_and_navigate(app.handle().clone(), pid, secret);
                 }
                 Err(err) => {
                     eprintln!("[desapega-tauri] {}", err);

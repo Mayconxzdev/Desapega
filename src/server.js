@@ -1,3 +1,4 @@
+import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from './runtime/local-http.js';
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
 import http from 'node:http';
@@ -87,30 +88,7 @@ async function bodyOf(req) {
 }
 
 function ensureLocal(req, config) {
-  const origin = req.headers.origin;
-  if (
-    origin &&
-    ![
-      `http://${config.host}:${config.port}`,
-      `http://localhost:${config.port}`,
-      `http://127.0.0.1:${config.port}`,
-      'tauri://localhost',
-      'http://tauri.localhost',
-    ].includes(origin)
-  ) {
-    throw new HttpError('Origem não autorizada', 403);
-  }
-  const host = req.headers.host;
-  if (
-    host &&
-    ![
-      `${config.host}:${config.port}`,
-      `localhost:${config.port}`,
-      `127.0.0.1:${config.port}`,
-    ].includes(host)
-  ) {
-    throw new HttpError('Host não autorizado', 403);
-  }
+  if (!isLocalRequest(req, config.port)) throw new HttpError('Acesso não autorizado.', 403);
 }
 
 function safeDistFile(distRoot, routePath) {
@@ -126,6 +104,8 @@ function safeDistFile(distRoot, routePath) {
  * Teach Studio, IA, Diagnósticos, Backups, WhatsApp, Telegram e Motor de Negociação.
  */
 export function createApplication(config = appConfig(), deps = {}) {
+  config.host = localBinding(config.host);
+  const bootSecret = takeBootSecret();
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
@@ -298,6 +278,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       ensureLocal(req, config);
       const u = new URL(req.url, `http://${config.host}:${config.port}`);
       const route = u.pathname;
+      if (handleBootRequest(req, res, u, bootSecret, config.port)) return;
 
       if (route.startsWith('/api/')) {
         const cookies = String(req.headers.cookie || '')
@@ -954,8 +935,10 @@ export function createApplication(config = appConfig(), deps = {}) {
     negotiation,
     config,
     listen() {
-      return new Promise((resolve) =>
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
         server.listen(config.port, config.host, () => {
+          server.removeListener('error', reject);
           config.port = server.address().port;
           heartbeat?.start();
 
@@ -1019,8 +1002,8 @@ export function createApplication(config = appConfig(), deps = {}) {
           }
 
           resolve();
-        }),
-      );
+        });
+      });
     },
     async close() {
       if (workerTimer) {
