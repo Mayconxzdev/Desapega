@@ -1,3 +1,4 @@
+import { locateWithFormObserver } from './form-observer.js';
 import { locateWithCdp } from './cdp-recovery.js';
 import os from 'node:os';
 import { RecoveryCoordinator } from './recovery-coordinator.js';
@@ -22,6 +23,7 @@ export const CAPABILITIES = Object.freeze({
   semantic: 'ready-playwright',
   semanticObservation: 'ready-accessibility-tree',
   cdpAccessibility: 'integrated-chromium-protocol',
+  formObservation: 'integrated-shadow-dom-observer',
   visual: 'conditional-local-vision-model',
   reasoning: 'ready-ai-recovery-optional',
   tracing: 'ready-playwright-trace',
@@ -585,6 +587,7 @@ export class HybridAutomationEngine {
       {id:'playwright-accessibility',tier:1,resolve:()=>this.#semanticObserveLocator(page,step)},
       {id:'testing-library-dom',tier:1,resolve:()=>locateWithTestingLibrary(page,step,platform)},
       {id:'chromium-cdp',tier:1,resolve:()=>locateWithCdp(page,step)},
+      {id:'bounded-form-observer',tier:1,resolve:()=>locateWithFormObserver(page,step)},
     ],{platform});
     if (semanticMatch) {
       step.healedSelector = semanticMatch.descriptor;

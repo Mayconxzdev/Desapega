@@ -1,3 +1,4 @@
+import { verifyReplayTarget, verifyReplayResult } from './target-verifier.js';
 import { combineChooserSteps, safeChooserDescriptor, uploadWithChooser } from './upload-executor.js';
 import { isAllowedUrl } from '../platforms/registry.js';
 import { buildLocatorCandidates, detectSecurityChallenge } from '../automation/router.js';
@@ -11,7 +12,7 @@ const PII_PATTERN = /(senha|password|token|c[oó]digo|otp|verification|cpf|rg|cn
  * @param {object} step
  */
 export async function resolveLocator(page, step) {
-  if (step.healedSelector) {
+  if (step.healedSelector && !step.critical) {
     for (const { locator } of buildLocatorCandidates(page, step.healedSelector)) {
       if ((await locator.count()) === 1) return locator;
     }
@@ -219,6 +220,12 @@ export async function replaySteps(
       continue;
     }
 
+    // Recheck domain and security after resolution (the page may have changed).
+    if(platform!=='lab'){
+      if(!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected)return {status:'assisted_required',reason:'Página mudou ou requer verificação de segurança.'};
+      if(!await verifyReplayTarget(locator,step))return {status:'assisted_required',reason:'Tipo ou segurança do elemento não confirmado.'};
+    }
+
     if (dryRun) {
       if (step.kind === 'fill' || step.kind === 'select') {
         resolveTemplateValue(step, params);
@@ -234,6 +241,7 @@ export async function replaySteps(
       if(platform!=='lab' && authorizedPublish && step.critical){
         if(index!==steps.length-1 || typeof beforeCommit!=='function' || !await verifyCommitTarget(locator)) return {status:'assisted_required',reason:'Botão final não confirmado.'};
         await beforeCommit();
+        if(!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected||!await verifyCommitTarget(locator))return {status:'assisted_required',reason:'Destino do commit mudou; confirmação necessária.'};
       }
       await locator.click({ timeout: 10000 });
     }
@@ -255,6 +263,10 @@ export async function replaySteps(
         };
       }
       await locator.setInputFiles(params.photos, { timeout: 10000 });
+    }
+    if(platform!=='lab' && ['fill','select','upload'].includes(step.kind)){
+      const value=step.kind==='upload'?params.photos:resolveTemplateValue(step,params);
+      if(!await verifyReplayResult(locator,step,value))return {status:'assisted_required',reason:'Resultado do campo não confirmado; não repetir automaticamente.'};
     }
     // Persist healed selectors only after the action completed, never on failed actions or dry-run.
     if(resolved?.healed && workingStep.healedSelector && !step.critical){

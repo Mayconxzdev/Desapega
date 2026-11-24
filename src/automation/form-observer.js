@@ -1,0 +1,78 @@
+// Independent, read-only form inventory, including open shadow roots through Playwright.
+const normalize=value=>String(value||'').replace(/([a-z])([A-Z])/g,'$1 $2').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const sensitive=/\b(senha|password|token|otp|cpf|rg|cnh|cvv|cartao|card|pix|payment|pagamento|email|telefone|phone|endereco residencial)\b/i;
+const aliases=Object.freeze({
+ title:['titulo','title','nome do produto','nome do aparelho','nome do anuncio','titulo do anuncio'],
+ price:['preco','price','valor','valor do anuncio','preco do produto','preco de venda','valor de venda'],
+ description:['descricao','description','detalhes','detalhes do produto','descricao do anuncio','sobre o produto'],
+ location:['localizacao','location','cidade','bairro','cidade do anuncio'],
+ condition:['condicao','condition','estado do aparelho','estado do produto','estado de conservacao'],
+ photos:['fotos','photos','imagens','adicionar fotos','imagens do produto'],
+ category:['categoria','category','categoria do produto'],
+ brand:['marca','brand','marca do aparelho'],
+});
+const negative={price:/\b(minimo|maximo|minimum|maximum|frete|shipping|desconto|discount|parcela|installment|custo|cost|original|parcelado)\b/,location:/\b(residencial|residential|rua|street|numero|number|cep|postal)\b/};
+
+// Executed in the browser; no field values, options, buyer messages or cookies are collected.
+export function inspectFields(elements,kind){
+ const fields=[];
+ const safeId=v=>typeof v==='string'&&/^[a-zA-Z_][\w-]{0,80}$/.test(v);
+ for(const el of elements.slice(0,300)){
+  const tag=el.tagName.toLowerCase(),type=String(el.type||'').toLowerCase();
+  if(el.disabled||el.readOnly||el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-readonly')==='true'||el.closest('[inert],[aria-hidden="true"]'))continue;
+  if(kind==='fill'&&!(tag==='textarea'||tag==='input'&&['text','number','search',''].includes(type)||el.isContentEditable))continue;
+  if(kind==='select'&&tag!=='select')continue;
+  if(kind==='upload'&&!(tag==='input'&&type==='file'))continue;
+  if(kind!=='upload'&&(!el.getClientRects().length||el.closest('[hidden]')))continue;
+  const root=el.getRootNode();
+  const labels=Array.from(el.labels||[],l=>l.textContent||'');
+  for(const id of (el.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean)){
+   const label=root.getElementById?.(id);if(label)labels.push(label.textContent||'');
+  }
+  const human=[...labels,el.getAttribute('aria-label'),el.getAttribute('placeholder')].filter(Boolean).map(s=>s.trim().slice(0,100));
+  const technical=[el.id,el.getAttribute('name'),el.getAttribute('data-testid')].filter(safeId);
+  const meta=[...human,...technical,el.getAttribute('autocomplete')||''].join(' ');
+  if(/senha|password|one-time-code|token|\bcpf\b|\bcn[h]\b|\bcvv\b|cart[aã]o|credit.card|\bcc-|\bpix\b|payment|pagamento|e.?mail|telefone|phone|street-address|postal-code|endere[cç]o residencial/i.test(meta))continue;
+  let css=null;
+  if(safeId(el.id))css='#'+el.id;
+  else if(safeId(el.getAttribute('data-testid')))css='[data-testid='+JSON.stringify(el.getAttribute('data-testid'))+']';
+  else if(safeId(el.getAttribute('name')))css=tag+'[name='+JSON.stringify(el.getAttribute('name'))+']';
+  if(css)fields.push({css,human,technical,tag,type});
+ }
+ return fields;
+}
+export function chooseObservedField(fields,step){
+ if(step?.critical||!['fill','select','upload'].includes(step?.kind)||!Array.isArray(fields))return null;
+ const hints=[step.selector?.label,step.selector?.name,step.selector?.placeholder,...(aliases[step.input]||[])].map(normalize).filter(s=>s.length>=3&&!sensitive.test(s));
+ if(!hints.length)return null;
+ const scored=[];
+ for(const field of fields){
+  const human=(field.human||[]).map(normalize),technical=(field.technical||[]).map(normalize),all=[...human,...technical];
+  if(!field.css||all.some(s=>sensitive.test(s)||negative[step.input]?.test(s)))continue;
+  let score=0;
+  for(const hint of hints){
+   if(human.includes(hint))score=Math.max(score,120);
+   if(technical.includes(hint))score=Math.max(score,100);
+   // A complete multiword alias within a longer label, never a lone generic substring.
+   if(hint.includes(' ')&&human.some(s=>(' '+s+' ').includes(' '+hint+' ')))score=Math.max(score,80);
+  }
+  if(score>=80)scored.push({field,score});
+ }
+ scored.sort((a,b)=>b.score-a.score);
+ if(!scored.length||scored.length>1&&scored[0].score-scored[1].score<30)return null;
+ return scored[0].field;
+}
+export async function locateWithFormObserver(page,step){
+ if(step?.critical||!['fill','select','upload'].includes(step?.kind)||typeof page?.locator!=='function')return null;
+ try{
+  const collection=page.locator('input,textarea,select,[contenteditable="true"]');
+  if(typeof collection.evaluateAll!=='function')return null;
+  const field=chooseObservedField(await collection.evaluateAll(inspectFields,step.kind),step);
+  if(!field)return null;
+  const locator=page.locator(field.css);
+  if(await locator.count()!==1)return null;
+  const current=await locator.evaluateAll(inspectFields,step.kind);
+  if(current.length!==1||JSON.stringify(current[0])!==JSON.stringify(field))return null;
+  return {locator,descriptor:{css:field.css},source:'bounded_form_observer'};
+ }catch{return null;}
+}
