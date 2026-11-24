@@ -13,6 +13,7 @@
     "test:phase1": "node scripts/test-phase1.mjs",
     "test:homologation": "node scripts/test-phase1.mjs --full",
     "test:extension": "node --test tests/extension-live.test.js",
+    "test:native-dialog": "node --test tests/native-dialog-live.test.js",
     "doctor": "node src/cli.js doctor",
     "demo": "node src/cli.js demo",
     "teach": "node src/cli.js teach",

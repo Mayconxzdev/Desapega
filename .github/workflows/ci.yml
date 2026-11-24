@@ -90,6 +90,20 @@ jobs:
           npm --prefix frontend run build 2>&1 | Tee-Object -FilePath qa-ci/frontend-build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Setup .NET para FlaUI
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compilar helper FlaUI isolado para teste nativo
+        shell: pwsh
+        run: |
+          $testRoot = Join-Path $env:RUNNER_TEMP "desapega-flaui-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $env:DESAPEGA_DATA_DIR = $testRoot
+          node scripts/install-flaui.mjs --consent 2>&1 | Tee-Object -FilePath qa-ci/flaui-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "DESAPEGA_FLAUI_TEST_ROOT=$testRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - name: Executar suíte de testes completa
         shell: pwsh
         run: |

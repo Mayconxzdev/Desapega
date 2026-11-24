@@ -19,5 +19,6 @@ test('homologation gate requires live browser tests and core suites, not an arbi
   assert.throws(() => selectTests(names.slice(1)), /incompleta/);
   assert.throws(() => selectTests(names, true), /ausente/);
   assert.throws(() => selectTests([...names, 'server.test.js', 'e2e-sales-flow.test.js', 'store.test.js'], true), /ausente/);
-  assert.equal(selectTests([...names, 'server.test.js', 'e2e-sales-flow.test.js', 'store.test.js', 'extension-live.test.js'], true).length, 8);
+  assert.throws(() => selectTests([...names, 'server.test.js', 'e2e-sales-flow.test.js', 'store.test.js', 'extension-live.test.js'], true), /ausente/);
+  assert.equal(selectTests([...names, 'server.test.js', 'e2e-sales-flow.test.js', 'store.test.js', 'extension-live.test.js', 'native-dialog-live.test.js'], true).length, 9);
 });

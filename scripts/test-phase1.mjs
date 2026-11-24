@@ -19,7 +19,7 @@ export function validateTapSummary(output, status) {
 export function selectTests(names, full = false) {
   const files = names.filter(name => full ? name.endsWith('.test.js') : /^phase1-.*\.test\.js$/.test(name) || name === 'hybrid3-ai.test.js').sort();
   if (!files.includes('phase1-router-live.test.js') || !files.includes('phase1-cdp-live.test.js') || !files.includes('phase1-local-http.test.js') || !files.includes('hybrid3-ai.test.js')) throw new Error('Suíte de Parte 1 incompleta.');
-  if (full && (!files.includes('server.test.js') || !files.includes('e2e-sales-flow.test.js') || !files.includes('store.test.js') || !files.includes('extension-live.test.js'))) throw new Error('Suíte de regressão completa ausente.');
+  if (full && (!files.includes('server.test.js') || !files.includes('e2e-sales-flow.test.js') || !files.includes('store.test.js') || !files.includes('extension-live.test.js') || !files.includes('native-dialog-live.test.js'))) throw new Error('Suíte de regressão completa ausente.');
   return files;
 }
 
