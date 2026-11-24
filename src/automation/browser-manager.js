@@ -3,7 +3,7 @@ import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
-import {detectInstalledBrowsers} from '../diagnostics.js';
+import {detectInstalledBrowsers} from '../runtime/browser-discovery.js';
 
 export const FAILURE_REASONS = Object.freeze({
   BROWSER_LAUNCH_FAILED: 'browser_launch_failed',
