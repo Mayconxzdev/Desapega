@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {hasInstallProof} from '../integrations/install-proof.js';
 import { isAllowedUrl } from '../platforms/registry.js';
 import { inspectFields, chooseObservedField } from './form-observer.js';
 
@@ -47,7 +48,7 @@ export function launchObserver(input,{timeoutMs=20000,spawnProcess=spawn,script=
 }
 export class OptionalObservers {
  constructor({dataDir,enabled=false,registry=null,inventory=null,runner=launchObserver,freeMemoryMb=()=>Math.floor(os.freemem()/1048576)}={}){this.root=path.resolve(dataDir||'.','external-observers');this.enabled=enabled;this.registry=registry;this.inventory=inventory;this.runner=runner;this.freeMemoryMb=freeMemoryMb;this.active=false;}
- installed(provider){try{if(pythonProviders.has(provider))return fs.statSync(pythonObserverExecutable(this.root,provider)).isFile()&&JSON.parse(fs.readFileSync(path.join(this.root,provider+'-installed.json'),'utf8')).version===versions[provider];return Object.hasOwn(packages,provider)&&JSON.parse(fs.readFileSync(path.join(this.root,'node_modules',packages[provider],'package.json'),'utf8')).version===versions[provider];}catch{return false;}}
+ installed(provider){try{if(pythonProviders.has(provider))return fs.statSync(pythonObserverExecutable(this.root,provider)).isFile()&&JSON.parse(fs.readFileSync(path.join(this.root,provider+'-installed.json'),'utf8')).version===versions[provider];return hasInstallProof(this.root,'node-observers')&&Object.hasOwn(packages,provider)&&JSON.parse(fs.readFileSync(path.join(this.root,'node_modules',packages[provider],'package.json'),'utf8')).version===versions[provider];}catch{return false;}}
  status(){return Object.fromEntries(Object.keys(versions).map(id=>[id,{installed:this.installed(id),enabled:this.enabled,scope:'lab-only',version:versions[id]}]));}
  eligible(provider,platform,step){return this.enabled&&platform==='lab'&&!this.active&&!step?.critical&&['fill','select','upload'].includes(step?.kind)&&supportedTargets.has(step.input)&&this.freeMemoryMb()>=4000&&this.installed(provider);}
  async locate(provider,page,step,platform,{signal=null}={}){

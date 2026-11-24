@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {hasInstallProof} from './install-proof.js';
 import { spawn } from 'node:child_process';
 
 export const MCP_PACKAGES=Object.freeze({marketplace:{name:'marketplace-lister-mcp',version:'0.1.0',spec:'https://github.com/noobsplzwin/marketplace-lister-mcp.git',revision:'e24dd2630653d16dd5cd7f1ac5f0942fede98f87',tools:['scan_items']},browserlearn:{name:'browserlearn',version:'0.1.0',spec:'browserlearn@0.1.0',tools:['list_workflows']}});
 const MAX=1024*1024;
 export function packageEntry(root,provider){
  const def=MCP_PACKAGES[provider];if(!def||!Object.hasOwn(MCP_PACKAGES,provider))throw Error('MCP desconhecido.');
- const dir=path.join(path.resolve(root),provider,'node_modules',def.name);const pkg=JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'));
+ const dir=path.join(path.resolve(root),provider,'node_modules',def.name);const proofRoot=provider==='marketplace'?dir:path.join(path.resolve(root),provider);
+ if(!hasInstallProof(proofRoot,'mcp:'+provider))throw Error('Auditoria MCP ausente ou desatualizada.');
+ const pkg=JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'));
  if(pkg.version!==def.version||pkg.name!==def.name)throw Error('Versão do MCP não verificada.');
  const bin=typeof pkg.bin==='string'?pkg.bin:pkg.bin?.[def.name];if(typeof bin!=='string')throw Error('Executável MCP ausente.');
  const base=fs.realpathSync(dir),entry=fs.realpathSync(path.resolve(dir,bin));if(!entry.startsWith(base+path.sep)||!fs.statSync(entry).isFile())throw Error('Executável MCP inválido.');
@@ -16,6 +19,7 @@ export function packageEntry(root,provider){
 export async function callLocalMcp({entry,args=[],cwd,env,tool,allowed,params={},timeoutMs=10000}){
  if(!allowed.includes(tool))throw Error('Operação MCP não autorizada.');
  const child=spawn(process.execPath,[entry,...args],{cwd,env,stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,detached:process.platform!=='win32'});
+ const childClosed=new Promise(resolve=>child.once('close',resolve));
  const pending=new Map();let seq=0,buffer='',closed=false,timer;
  const abort=err=>{if(closed)return;closed=true;for(const p of pending.values())p.reject(err);pending.clear();};
  const send=msg=>{if(closed)throw Error('MCP desconectado.');child.stdin.write(JSON.stringify({jsonrpc:'2.0',...msg})+'\n');};
@@ -31,7 +35,15 @@ export async function callLocalMcp({entry,args=[],cwd,env,tool,allowed,params={}
   const result=await request('tools/call',{name:tool,arguments:params});if(result?.isError===true)throw Error('Ferramenta MCP falhou.');
   const content=result?.content;if(!Array.isArray(content)||content.length!==1||content[0].type!=='text'||typeof content[0].text!=='string')throw Error('Resposta MCP inválida.');
   return JSON.parse(content[0].text);
- }finally{clearTimeout(timer);abort(Error('MCP finalizado.'));child.stdin.destroy();try{if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,'SIGKILL');else child.kill();}catch{} }
+ }finally{
+  clearTimeout(timer);abort(Error('MCP finalizado.'));child.stdin.destroy();
+  try{if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,'SIGKILL');else if(child.exitCode===null)child.kill();}catch{}
+  // On Windows child.kill() is asynchronous. Wait for the process and stdio
+  // to close before removing its working directory or reporting success.
+  let stopTimer;
+  try{await Promise.race([childClosed,new Promise((_,reject)=>{stopTimer=setTimeout(()=>reject(Error('Encerramento MCP não confirmado.')),4000);})]);}
+  finally{clearTimeout(stopTimer);}
+ }
 }
 export class LocalMcpIntegrations{
  constructor({dataDir,enabled=false,transport=callLocalMcp}={}){this.root=path.resolve(dataDir||'.','external-mcp');this.enabled=enabled;this.transport=transport;this.busy=false;}

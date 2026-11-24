@@ -13,3 +13,6 @@ Use a Find Skills de vercel-labs/skills (skills.sh e npx skills find). Verifique
 5. Respeitar regras comerciais do legado. Não comprar destaque, compartilhar piso/endereço ou confirmar pagamento/fechamento sem aprovação.
 6. Verificar build do frontend, suíte completa, sidecar portátil, instalador atualizado e jornada de usuário. Relatórios devem distinguir testes simulados, navegador real de laboratório, conta real e homologação de produção. Não liberar main/release se gates falharem.
 7. Teste comercial real exige produto verdadeiro e autorização para a operação e conta/plataforma; não criar anúncio fictício nem enviar mensagens de teste a compradores reais.
+
+## Retomada pelo agente local
+Leia primeiro `quality/LOCAL_AGENT_HANDOFF.md`, especialmente a última rodada, antes de mudar arquitetura ou repetir trabalho já comprovado. A branch `hybrid-3-resilience` é candidata e não deve ser confundida com `main`. Preserve o diretório de dados existente e não execute testes nele. Nunca usar pacotes opcionais que não passaram na auditoria, nem transferir sessões/credenciais de outra máquina. Concluir os gates externos e a instalação no hardware de destino antes de liberar operações comerciais reais.

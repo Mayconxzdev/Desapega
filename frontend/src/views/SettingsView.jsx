@@ -99,6 +99,9 @@ export function SettingsView({ data, onRefresh }) {
     insufficient_disk:'Espaço insuficiente para o download.',
     benchmark_failed:'O modelo não passou na avaliação. O modo anterior foi preservado.',
     active_negotiation:'Há atendimento em andamento. Tente novamente após sua conclusão.',
+    download_failed:'O download do modelo falhou. O modelo anterior foi preservado.',
+    runtime_inventory_failed:'Não foi possível verificar o inventário após o download.',
+    benchmark_execution_failed:'A avaliação do modelo não pôde ser executada.',
     runtime_or_benchmark_error:'Falha na preparação. O modo anterior foi preservado.',
     download_consent_required:'Autorize o download para continuar.'
   };

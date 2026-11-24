@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {invalidateInstallProof,writeInstallProof} from '../src/integrations/install-proof.js';
 import {resolveDataDir} from '../src/config.js';
 import {MCP_PACKAGES,LocalMcpIntegrations} from '../src/integrations/local-mcp.js';
 const provider=process.argv[2];
@@ -24,10 +25,13 @@ if(provider==='marketplace'){
   run('git',['apply','--check',patch],staging);run('git',['apply',patch],staging);
   runNpm(['ci','--ignore-scripts','--no-fund'],staging);runNpm(['audit','--audit-level=high'],staging);
   runNpm(['run','build'],staging);
+  writeInstallProof(staging,'mcp:'+provider);
   fs.renameSync(staging,installDir);
  }catch(error){fs.rmSync(staging,{recursive:true,force:true,maxRetries:3});throw error;}
 }else{
+ invalidateInstallProof(cwd);
  fs.writeFileSync(path.join(cwd,'package.json'),JSON.stringify({name:'desapega-mcp-'+provider,private:true,dependencies:{[def.name]:def.version}},null,2));
  for(const args of [['install','--package-lock-only','--ignore-scripts'],['audit','--audit-level=high'],['ci','--ignore-scripts']])runNpm(args,cwd);
+ writeInstallProof(cwd,'mcp:'+provider);
 }
-console.log(JSON.stringify(await new LocalMcpIntegrations({dataDir,enabled:true}).probe(provider)));
+try{console.log(JSON.stringify(await new LocalMcpIntegrations({dataDir,enabled:true}).probe(provider)));}catch(error){invalidateInstallProof(provider==='marketplace'?path.join(cwd,'node_modules',def.name):cwd);throw error;}

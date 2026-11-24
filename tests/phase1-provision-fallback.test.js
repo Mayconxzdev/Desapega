@@ -21,5 +21,5 @@ test('installed model is preferred and failing benchmark falls back to another i
 test('missing official manifest falls back before download, and at most one download is attempted',async()=>{
  const f=fixture({failManifest:['small:missing'],failBench:['small:ok']});
  const r=await f.p.provision({allowDownload:true});assert.equal(r.state,'blocked');assert.equal(r.reason,'benchmark_failed');assert.deepEqual(f.pulls,['small:ok']);assert.equal(f.activated(),null);
- const g=fixture({failManifest:['small:missing'],failPull:true});assert.equal((await g.p.provision({allowDownload:true})).state,'failed');assert.deepEqual(g.pulls,['small:ok']);
+ const g=fixture({failManifest:['small:missing'],failPull:true});const failed=await g.p.provision({allowDownload:true});assert.equal(failed.state,'failed');assert.equal(failed.reason,'download_failed');assert.deepEqual(g.pulls,['small:ok']);
 });
