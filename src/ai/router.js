@@ -7,10 +7,12 @@ import { randomUUID } from 'node:crypto';
 import { encryptSecret, decryptSecret } from '../security.js';
 import { ModelRegistry } from './model-registry.js';
 import { EvalEngine } from './eval-engine.js';
+import { InferenceGate } from './inference-gate.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 
-const PROVIDERS = ['ollama', 'lmstudio', 'openai', 'gemini', 'anthropic', 'cloud', 'deterministic'];
+const LOCAL_PROVIDERS = ['ollama', 'lmstudio', 'llamacpp'];
+const PROVIDERS = ['ollama', 'lmstudio', 'llamacpp', 'openai', 'gemini', 'anthropic', 'cloud', 'deterministic'];
 
 /**
  * Seleciona o modo de IA mais adequado ao hardware disponível e às chaves configuradas.
@@ -21,6 +23,7 @@ export function selectAdaptiveMode({
   preferredMode = 'auto',
   ollamaAvailable = false,
   lmstudioAvailable = false,
+  llamaCppAvailable = false,
   cloudKeys = {},
 } = {}) {
   const lowRam = totalRamBytes < LOW_RAM_BYTES;
@@ -33,7 +36,7 @@ export function selectAdaptiveMode({
   }
 
   if (preferredMode && preferredMode !== 'auto' && PROVIDERS.includes(preferredMode)) {
-    if ((preferredMode === 'ollama' || preferredMode === 'lmstudio') && lowRam) {
+    if (LOCAL_PROVIDERS.includes(preferredMode) && lowRam) {
       // Protege PCs com pouca RAM contra travamentos com modelos locais pesados.
       if (cloudKeys.gemini) return 'gemini';
       if (cloudKeys.openai) return 'openai';
@@ -45,6 +48,7 @@ export function selectAdaptiveMode({
 
   if (!lowRam && ollamaAvailable) return 'ollama';
   if (!lowRam && lmstudioAvailable) return 'lmstudio';
+  if (!lowRam && llamaCppAvailable) return 'llamacpp';
   if (cloudKeys.gemini) return 'gemini';
   if (cloudKeys.openai) return 'openai';
   if (cloudKeys.anthropic) return 'anthropic';
@@ -220,6 +224,7 @@ export class AiRouter {
     this.dataDir = dataDir || store?.dataDir || null;
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
+    this.inferenceGate = new InferenceGate();
     this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir}) : null;
     this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._loadConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest});
   }
@@ -274,6 +279,9 @@ export class AiRouter {
       ollamaModel: saved.ollamaModel || this.registry.getActiveModelId() || dynamicLocal?.id || 'qwen3.5-2b',
       lmstudioUrl: saved.lmstudioUrl || 'http://127.0.0.1:1234/v1',
       lmstudioModel: saved.lmstudioModel || 'local-model',
+      llamaCppEnabled: saved.llamaCppEnabled === true || saved.preferredMode === 'llamacpp',
+      llamaCppUrl: saved.llamaCppUrl || 'http://127.0.0.1:8080/v1',
+      llamaCppModel: saved.llamaCppModel || '',
       openaiModel: saved.openaiModel || 'gpt-4.1-mini',
       geminiModel: saved.geminiModel || 'gemini-2.5-flash',
       anthropicModel: saved.anthropicModel || 'claude-3-5-haiku-latest',
@@ -281,16 +289,22 @@ export class AiRouter {
     };
   }
 
-  configure({ preferredMode, mode, cloudOptIn, apiKeys = {}, models = {} } = {}) {
+  configure({ preferredMode, mode, cloudOptIn, llamaCppEnabled, apiKeys = {}, models = {} } = {}) {
     if (!this.store) throw new Error('Store necessário para salvar configuração de IA.');
     const current = this.store.getSetting('ai.config', {});
     const resolvedMode = preferredMode || mode;
+    if (resolvedMode && resolvedMode !== 'auto' && !PROVIDERS.includes(resolvedMode)) throw new Error('Modo de IA inválido.');
+    if (models.llamaCppUrl !== undefined && !isLoopbackEndpoint(models.llamaCppUrl)) throw new Error('llama.cpp deve usar endpoint local.');
+    if (models.llamaCppModel !== undefined && (typeof models.llamaCppModel !== 'string' || models.llamaCppModel.length > 200)) throw new Error('Identificador de modelo inválido.');
     const next = {
       ...current,
       ...(resolvedMode ? { preferredMode: resolvedMode } : {}),
       ...(cloudOptIn !== undefined ? { cloudOptIn: cloudOptIn === true } : {}),
       ...(models.ollamaModel ? { ollamaModel: models.ollamaModel } : {}),
       ...(models.lmstudioModel ? { lmstudioModel: models.lmstudioModel } : {}),
+      ...(llamaCppEnabled !== undefined ? { llamaCppEnabled: llamaCppEnabled === true } : {}),
+      ...(models.llamaCppUrl !== undefined ? { llamaCppUrl: models.llamaCppUrl.replace(/\/$/, '') } : {}),
+      ...(models.llamaCppModel !== undefined ? { llamaCppModel: models.llamaCppModel.trim() } : {}),
       ...(typeof models.visionModel === 'string' ? {visionModel: models.visionModel.trim()} : {}),
       ...(models.openaiModel ? { openaiModel: models.openaiModel } : {}),
       ...(models.geminiModel ? { geminiModel: models.geminiModel } : {}),
@@ -328,11 +342,12 @@ export class AiRouter {
 
   async getStatus({ skipProbes = false, totalRamBytes = os.totalmem() } = {}) {
     const cfg = this._loadConfig();
-    const [ollama, lmstudio] = skipProbes
-      ? [{ available: false, models: [] }, { available: false, models: [] }]
+    const [ollama, lmstudio, llamacpp] = skipProbes
+      ? Array.from({length:3},()=>({available:false,models:[]}))
       : await Promise.all([
           probeLocalEndpoint(`${cfg.ollamaUrl}/models`, 800),
           probeLocalEndpoint(`${cfg.lmstudioUrl}/models`, 800),
+          cfg.llamaCppEnabled ? probeLocalEndpoint(`${cfg.llamaCppUrl}/models`,800) : {available:false,models:[]},
         ]);
 
     const activeProvider = selectAdaptiveMode({
@@ -340,6 +355,7 @@ export class AiRouter {
       preferredMode: cfg.preferredMode,
       ollamaAvailable: ollama.available,
       lmstudioAvailable: lmstudio.available,
+      llamaCppAvailable: llamacpp.available,
       cloudKeys: cfg.cloudOptIn ? cfg.keys : {},
     });
 
@@ -353,7 +369,13 @@ export class AiRouter {
       activeModelId: this.registry.getActiveModelId(),
       lowRamDevice: totalRamBytes < LOW_RAM_BYTES,
       totalRamGb: Number((totalRamBytes / (1024 ** 3)).toFixed(2)),
-      local: { ollama, lmstudio },
+      hardwareProfile: totalRamBytes < LOW_RAM_BYTES ? 'econômico' : totalRamBytes < 16*1024**3 ? 'compacto' : 'balanceado',
+      freeMemoryMb: Math.floor(os.freemem()/1048576),
+      inference: this.inferenceGate.status(),
+      llamaCppEnabled: cfg.llamaCppEnabled === true,
+      llamaCppUrl: cfg.llamaCppUrl || null,
+      llamaCppModel: cfg.llamaCppModel || null,
+      local: { ollama, lmstudio, llamacpp },
       configuredCloudProviders: Object.keys(cfg.keys),
     };
   }
@@ -384,10 +406,12 @@ export class AiRouter {
   }
 
   async chat(messages, opts = {}) {
+    const permit=await this.inferenceGate.acquire(opts.queueWaitMs ?? 2500);
+    if(!permit)return {...deterministicChat(messages),attempted:[],attemptedModels:[],reason:'inference_busy'};
     const token=randomUUID();
     this.registry.acquireSwapLock(token);
     try { return await this._chat(messages,opts); }
-    finally { this.registry.releaseSwapLock(token); }
+    finally { this.registry.releaseSwapLock(token); permit(); }
   }
 
   async _chat(messages, opts = {}) {
@@ -397,21 +421,24 @@ export class AiRouter {
 
     let ollama = { available: false, models: [] };
     let lmstudio = { available: false, models: [] };
-    const explicitLocalBenchmark=opts.strictProvider===true && opts.strictModel===true && ['ollama','lmstudio'].includes(opts.provider);
-    if (!skipProbes && (explicitLocalBenchmark || cfg.preferredMode === 'auto' || cfg.preferredMode === 'ollama' || cfg.preferredMode === 'lmstudio')) {
-      [ollama, lmstudio] = await Promise.all([
+    let llamacpp = {available:false,models:[]};
+    const explicitLocalBenchmark=opts.strictProvider===true && opts.strictModel===true && LOCAL_PROVIDERS.includes(opts.provider);
+    if (!skipProbes && (explicitLocalBenchmark || cfg.preferredMode === 'auto' || LOCAL_PROVIDERS.includes(cfg.preferredMode))) {
+      [ollama, lmstudio, llamacpp] = await Promise.all([
         probeLocalEndpoint(`${cfg.ollamaUrl}/models`, 800),
         probeLocalEndpoint(`${cfg.lmstudioUrl}/models`, 800),
+        cfg.llamaCppEnabled ? probeLocalEndpoint(`${cfg.llamaCppUrl}/models`,800) : {available:false,models:[]},
       ]);
     }
 
     const keys = cfg.cloudOptIn ? cfg.keys : {};
     const requested = opts.provider || selectAdaptiveMode({
       totalRamBytes, preferredMode: cfg.preferredMode,
-      ollamaAvailable:ollama.available, lmstudioAvailable:lmstudio.available, cloudKeys:keys,
+      ollamaAvailable:ollama.available, lmstudioAvailable:lmstudio.available, llamaCppAvailable:llamacpp.available, cloudKeys:keys,
     });
     const allowedCloud = ['gemini','openai','anthropic'].filter(p=>keys[p]);
-    const local = totalRamBytes >= LOW_RAM_BYTES ? ['ollama','lmstudio'].filter(p=>p==='ollama'?ollama.available:lmstudio.available) : [];
+    const endpoints={ollama,lmstudio,llamacpp};
+    const local = totalRamBytes >= LOW_RAM_BYTES ? LOCAL_PROVIDERS.filter(p=>endpoints[p].available) : [];
     const eligible = [...local,...allowedCloud];
     const chain = requested === 'deterministic' || (cfg.preferredMode === 'deterministic' && !explicitLocalBenchmark) ? [] :
       [...new Set([requested,...eligible])].filter(p=>eligible.includes(p));
@@ -424,11 +451,11 @@ export class AiRouter {
       attempted.push(provider);
       try {
         let model, text;
-        if (provider==='ollama' || provider==='lmstudio') {
-          const endpoint = provider==='ollama' ? ollama : lmstudio;
-          const configured = provider==='ollama' ? cfg.ollamaModel : cfg.lmstudioModel;
+        if (LOCAL_PROVIDERS.includes(provider)) {
+          const endpoint = endpoints[provider];
+          const configured = {ollama:cfg.ollamaModel,lmstudio:cfg.lmstudioModel,llamacpp:cfg.llamaCppModel}[provider];
           const active = this.registry.getActiveModelId();
-          const endpointUrl = provider==='ollama'?cfg.ollamaUrl:cfg.lmstudioUrl;
+          const endpointUrl = {ollama:cfg.ollamaUrl,lmstudio:cfg.lmstudioUrl,llamacpp:cfg.llamaCppUrl}[provider];
           if (!isLoopbackEndpoint(endpointUrl)) continue;
           const verified=provider==='ollama'?this.store?.getSetting('ai.provision.verified',null):null;
           let ranked=this.rankInstalledModels(endpoint.models,[opts.model,verified?.modelId===active?verified.tag:null,active,configured]);
@@ -466,10 +493,12 @@ export class AiRouter {
    * Screenshots are never sent to cloud by this path. Output is a locator proposal, not an action.
    */
   async suggestSelector(options) {
+    const permit=await this.inferenceGate.acquire(1000);
+    if(!permit)return null;
     const token=randomUUID();
     this.registry.acquireSwapLock(token);
     try { return await this._suggestSelector(options); }
-    finally { this.registry.releaseSwapLock(token); }
+    finally { this.registry.releaseSwapLock(token); permit(); }
   }
 
   async _suggestSelector({step,snapshot,screenshotBase64,platform}) {
@@ -477,7 +506,7 @@ export class AiRouter {
     const cfg=this._loadConfig();
     const saved=this.store?.getSetting('ai.config',{}) || {};
     if (cfg.preferredMode==='deterministic') return null;
-    const candidates=[cfg.ollamaUrl,cfg.lmstudioUrl];
+    const candidates=[cfg.ollamaUrl,cfg.lmstudioUrl,...(cfg.llamaCppEnabled?[cfg.llamaCppUrl]:[])];
     for (const endpoint of candidates) {
       try {
         const url=new URL(endpoint);
@@ -505,10 +534,10 @@ export class AiRouter {
   async runBenchmark({ provider, modelId, requireVision = false } = {}) {
     const status = await this.getStatus();
     const chosen = provider || status.activeProvider;
-    if (!['ollama','lmstudio','deterministic'].includes(chosen)) throw new Error('Benchmark automático restrito a runtime local ou determinístico.');
+    if (![...LOCAL_PROVIDERS,'deterministic'].includes(chosen)) throw new Error('Benchmark automático restrito a runtime local ou determinístico.');
     const cfg=this._loadConfig();
-    const endpoint=chosen==='ollama'?status.local.ollama:status.local.lmstudio;
-    const model=chosen==='deterministic'?'rule-based-v1':modelId || this.selectInstalledModel(endpoint.models,[this.registry.getActiveModelId(),chosen==='ollama'?cfg.ollamaModel:cfg.lmstudioModel]);
+    const endpoint=status.local[chosen];
+    const model=chosen==='deterministic'?'rule-based-v1':modelId || this.selectInstalledModel(endpoint?.models,[this.registry.getActiveModelId(),{ollama:cfg.ollamaModel,lmstudio:cfg.lmstudioModel,llamacpp:cfg.llamaCppModel}[chosen]]);
     if (!model) throw new Error('Nenhum modelo local instalado e compatível.');
     const opts={provider:chosen,model,strictProvider:true,strictModel:true};
     const report=await this.evalEngine.runBenchmark(async item=>{

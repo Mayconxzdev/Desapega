@@ -8,6 +8,9 @@ export function SettingsView({ data, onRefresh }) {
   const [cloudProvider, setCloudProvider] = useState('openai');
   const [cloudKey, setCloudKey] = useState('');
   const [cloudOptIn, setCloudOptIn] = useState(false);
+  const [llamaCppEnabled,setLlamaCppEnabled]=useState(false);
+  const [llamaCppUrl,setLlamaCppUrl]=useState('http://127.0.0.1:8080/v1');
+  const [llamaCppModel,setLlamaCppModel]=useState('');
   const [aiInfo, setAiInfo] = useState(null);
   const [aiModels, setAiModels] = useState(null);
   const [provisionConsent,setProvisionConsent]=useState(false);
@@ -26,6 +29,9 @@ export function SettingsView({ data, onRefresh }) {
       const modeVal = res?.preferredMode ?? res?.mode;
       setAiMode(modeVal || 'auto');
       if (typeof res?.cloudOptIn === 'boolean') setCloudOptIn(res.cloudOptIn);
+      setLlamaCppEnabled(res?.llamaCppEnabled===true);
+      if(res?.llamaCppUrl)setLlamaCppUrl(res.llamaCppUrl);
+      setLlamaCppModel(res?.llamaCppModel||'');
     }).catch((error) => setErr(error.message || 'Não foi possível carregar as configurações de IA.'));
     api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
     api.aiProvisionStatus().then(res=>setProvisionResult(res.last)).catch(()=>{});
@@ -49,6 +55,8 @@ export function SettingsView({ data, onRefresh }) {
         provider: cloudProvider,
         apiKey: cloudKey || undefined,
         cloudOptIn,
+        llamaCppEnabled:llamaCppEnabled||aiMode==='llamacpp',
+        models:{llamaCppUrl,llamaCppModel},
       });
       setCloudKey('');
       const st = await api.aiStatus();
@@ -171,9 +179,10 @@ export function SettingsView({ data, onRefresh }) {
           <div className="field">
             <label>Modo de operação</label>
             {aiMode === null ? <span role="status">Carregando configuração...</span> : <select className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
-              <option value="auto">Automático (detecta Ollama / LM Studio / fallback)</option>
+              <option value="auto">Automático (detecta runtimes locais e fallback)</option>
               <option value="ollama">Ollama local (localhost:11434)</option>
               <option value="lmstudio">LM Studio local (localhost:1234)</option>
+              <option value="llamacpp">llama.cpp local (servidor existente)</option>
               <option value="cloud">Nuvem (OpenAI / Gemini / Anthropic)</option>
               <option value="deterministic">Sem IA (Modo determinístico offline)</option>
             </select>}
@@ -186,6 +195,17 @@ export function SettingsView({ data, onRefresh }) {
             />
             Permitir uso opcional de IA na nuvem (opt-in explícito)
           </label>
+          <label className="row" style={{fontSize:13}}>
+            <input type="checkbox" checked={llamaCppEnabled||aiMode==='llamacpp'} disabled={aiMode==='llamacpp'} onChange={e=>setLlamaCppEnabled(e.target.checked)}/>
+            Permitir llama.cpp local como alternativa
+          </label>
+          {(llamaCppEnabled||aiMode==='llamacpp')&&<>
+            <label>Endpoint local do llama.cpp</label>
+            <input className="input" value={llamaCppUrl} onChange={e=>setLlamaCppUrl(e.target.value)}/>
+            <label>Identificador do modelo no servidor</label>
+            <input className="input" value={llamaCppModel} onChange={e=>setLlamaCppModel(e.target.value)} placeholder="ID retornado por /v1/models"/>
+            <small className="muted">O servidor deve estar instalado e iniciado. Este modo não baixa executáveis nem pesos automaticamente.</small>
+          </>}
           {aiModels?.hardwareProfile && (
             <div className="muted" style={{ fontSize: 12 }}>
               Perfil de hardware detectado: <strong>{aiModels.hardwareProfile}</strong>

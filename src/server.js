@@ -465,7 +465,8 @@ export function createApplication(config = appConfig(), deps = {}) {
             return json(res, 200, {
               models,
               hardwareProfile: status.hardwareProfile || null,
-              activeModelId: status.recommendedLocalModel?.id || null,
+              activeModelId: status.activeModelId || null,
+              recommendedModelId: status.recommendedLocalModel?.id || null,
             });
           }
           const reg = await import('./ai/model-registry.js').catch(() => null);
@@ -473,7 +474,8 @@ export function createApplication(config = appConfig(), deps = {}) {
             return json(res, 200, {
               models: reg.DEFAULT_MODEL_CATALOG,
               hardwareProfile: status.hardwareProfile || null,
-              activeModelId: status.recommendedLocalModel?.id || null,
+              activeModelId: status.activeModelId || null,
+              recommendedModelId: status.recommendedLocalModel?.id || null,
             });
           }
           return json(res, 200, { models: [], hardwareProfile: status.hardwareProfile || null, activeModelId: null });
