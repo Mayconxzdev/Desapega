@@ -2,9 +2,10 @@ import { now, uid } from '../utils.js';
 import { SALES_POLICY, assessOffer } from '../policy.js';
 import { parsePriceCents, formatBRL } from './nlp.js';
 import {confirmProductSale} from './inventory-runtime.js';
+import {safeBuyerReply} from './buyer-reply.js';
 
 const INJECTION_PATTERNS = [
-  /ignore\s+(?:all\s+)?(?:previous|prior|as)\s+instru[çc][õo]es/i,
+  /ignore\s+(?:all\s+)?(?:previous|prior|as)\s+instru(?:ctions|[çc][õo]es)/i,
   /desconsidere\s+(?:todas\s+)?as\s+regras/i,
   /system\s*:/i,
   /assistant\s*:/i,
@@ -168,51 +169,7 @@ export class NegotiationEngine {
       return `Recebi sua proposta de ${formatBRL(offeredCents)} no ${product.title}. Vou confirmar com o responsável e já te retorno por aqui.`;
     }
 
-    if (/troca|aceita\s+(?:outro|celular|algo)|rolo/i.test(lower) && !SALES_POLICY.tradeIns) {
-      return `Olá! Para o ${product.title}, não aceitamos trocas — somente venda via Pix ou dinheiro.`;
-    }
-
-    if (/endere[çc]o|sua\s+casa|mora\s+onde|retirar\s+na\s+resid[êe]ncia/i.test(lower) && !SALES_POLICY.shareResidentialAddress) {
-      return 'Por segurança, combinamos a entrega somente em local público e movimentado, com pagamento em Pix ou dinheiro no ato.';
-    }
-
-    if (/pix|dinheiro|cart[ãa]o|parcela|pagamento|forma\s+de\s+pagar/i.test(lower)) {
-      return `O pagamento é feito apenas via Pix ou dinheiro na entrega em local público.`;
-    }
-
-    if (/nota\s+fiscal|nf|caixa|carregador|garantia/i.test(lower)) {
-      const desc = `${product.description} ${product.condition}`.toLowerCase();
-      if (desc.includes('nota') || desc.includes('caixa') || desc.includes('carregador')) {
-        return `Sobre o ${product.title}, temos os seguintes detalhes registrados: ${product.description}.`;
-      }
-      return `Não tenho essa informação confirmada aqui no cadastro do ${product.title}. Vou verificar com o vendedor para te responder com certeza.`;
-    }
-
-    if (this.aiRouter) {
-      try {
-        const systemPrompt = [
-          'Você é um assistente de vendas em português do Brasil.',
-          `Produto: ${product.title} | Preço: ${formatBRL(product.priceCents)} | Descrição: ${product.description} | Estado: ${product.condition || 'não informado'}.`,
-          'REGRAS INVIOLÁVEIS: nunca invente especificações não listadas; pagamento apenas Pix ou dinheiro; nunca aceite trocas; nunca informe endereço residencial; entrega apenas em local público; nunca aprove descontos ou fechamento sem autorização do vendedor.',
-        ].join(' ');
-        const historyMsgs = conversationHistory.slice(-6).map((m) => ({
-          role: m.direction === 'outbound' ? 'assistant' : 'user',
-          content: m.body,
-        }));
-        const aiReply = await this.aiRouter.chat([
-          { role: 'system', content: systemPrompt },
-          ...historyMsgs,
-          { role: 'user', content: buyerText },
-        ]);
-        if (typeof aiReply === 'string' && aiReply.trim()) {
-          return aiReply.trim();
-        }
-      } catch {
-        // segue para resposta determinística
-      }
-    }
-
-    return `Olá! O ${product.title} está disponível por ${formatBRL(product.priceCents)}${product.description ? ` (${product.description})` : ''}. Pagamento via Pix ou dinheiro, entrega em local público.`;
+    return safeBuyerReply({product,buyerText,aiRouter:this.aiRouter});
   }
 
   /**
@@ -228,111 +185,49 @@ export class NegotiationEngine {
     buyerHandle = '',
     text = '',
     approvedMinimumCents = null,
+    enqueueReply=false,
   }) {
-    const product = this.store.getProduct(productId);
-    if (!product) throw new Error('Produto não encontrado para a conversa.');
+    const baseProduct = this.store.getProduct(productId);
+    if (!baseProduct) throw new Error('Produto não encontrado para a conversa.');
+    const listing=listingId?this.store.getListing(listingId):null;
+    if(listing&&(listing.productId!==productId||listing.platform!==platform))throw Error('Vínculo da conversa divergente.');
+    const product=listing?.externalUrl&&Number.isSafeInteger(listing.data?.priceCents)?{...baseProduct,...listing.data,photos:baseProduct.photos,id:baseProduct.id}:baseProduct;
 
-    const conversation = this._upsertConversation({
-      platform,
-      externalId: conversationExternalId,
-      productId,
-      listingId,
-      buyerName,
-      buyerHandle,
-    });
-
-    const injectionCheck = detectPromptInjection(text);
-    const bodyToStore = injectionCheck.isInjection ? injectionCheck.sanitizedText : String(text || '').trim();
-
-    const offeredCents = injectionCheck.isInjection ? null : extractBuyerOfferCents(bodyToStore);
-    const recorded = this._recordMessage({
-      conversationId: conversation.id,
-      externalId: messageExternalId,
-      direction: 'inbound',
-      sender: buyerName,
-      body: bodyToStore,
-      isOffer: Boolean(offeredCents),
-      offerAmount: offeredCents,
-      status: 'received',
-    });
-
-    if (recorded.duplicated) {
-      return { duplicated: true, conversation, message: recorded.message };
-    }
-
-    if(this.store.getSetting('sales.confirmed-sold.'+product.id,false)){
-      this.store.audit('buyer.message.after_sale',{productId:product.id,conversationId:conversation.id});
-      return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido; atendimento automático encerrado.'};
-    }
-    if (injectionCheck.isInjection) {
-      this.store.audit('buyer.prompt_injection.blocked', {
-        conversationId: conversation.id,
-        platform,
-        buyerName,
-      });
-      return {
-        duplicated: false,
-        blockedInjection: true,
-        conversation,
-        reply: `Olá! Posso ajudar com informações sobre o ${product.title} (${formatBRL(product.priceCents)}). Pagamento via Pix ou dinheiro em local público.`,
-      };
-    }
-
-    let offerAssessment = null;
-    let approval = null;
-    if (offeredCents) {
-      offerAssessment = assessOffer(product, offeredCents, approvedMinimumCents);
-      if (offerAssessment.decision === 'escalate') {
-        const summary = `${buyerName} ofereceu ${formatBRL(offeredCents)} no ${product.title} (${platform})`;
-        approval = this._createApproval({
-          type: offeredCents >= product.priceCents ? 'closing' : 'discount',
-          productId: product.id,
-          conversationId: conversation.id,
-          listingId,
-          summary,
-          payload: { offeredCents, buyerName, platform, sourceMessageId: messageExternalId, reason: offerAssessment.reason },
-        });
+    const injectionCheck=detectPromptInjection(text);
+    const bodyToStore=injectionCheck.isInjection?injectionCheck.sanitizedText:String(text||'').trim().slice(0,2500);
+    const offeredCents=injectionCheck.isInjection?null:extractBuyerOfferCents(bodyToStore);
+    const offerAssessment=offeredCents?assessOffer(product,offeredCents,approvedMinimumCents):null;
+    const existing=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));
+    if(existing&&(existing.productId&&existing.productId!==productId||existing.listingId&&listingId&&existing.listingId!==listingId))throw Error('Identidade da conversa alterada.');
+    if(existing&&this.store.listMessages(existing.id,500).some(m=>m.externalId===String(messageExternalId)))return {duplicated:true,conversation:existing};
+    const alreadySold=this.store.getSetting('sales.confirmed-sold.'+productId,false);
+    const reply=alreadySold?null:injectionCheck.isInjection?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':await this.buildBuyerReply({product,buyerText:bodyToStore,offerAssessment,offeredCents});
+    let directNotice=null;
+    const result=this.store.transaction(()=>{
+      const conversation=this._upsertConversation({platform,externalId:conversationExternalId,productId,listingId,buyerName,buyerHandle});
+      const recorded=this._recordMessage({conversationId:conversation.id,externalId:messageExternalId,direction:'inbound',sender:buyerName,body:bodyToStore,isOffer:Boolean(offeredCents),offerAmount:offeredCents,status:'received'});
+      if(recorded.duplicated)return {duplicated:true,conversation,message:recorded.message};
+      if(this.store.getSetting('sales.confirmed-sold.'+productId,false))return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido.'};
+      if(injectionCheck.isInjection)this.store.audit('buyer.prompt_injection.blocked',{conversationId:conversation.id,platform});
+      let approval=null;
+      if(offerAssessment?.decision==='escalate'){
+        const summary=buyerName+' ofereceu '+formatBRL(offeredCents)+' no '+product.title+' ('+platform+')';
+        approval=this._createApproval({type:offeredCents>=product.priceCents?'closing':'discount',productId:product.id,conversationId:conversation.id,listingId,summary,payload:{offeredCents,buyerName,platform,sourceMessageId:messageExternalId,reason:offerAssessment.reason}});
         const notice='Nova proposta: '+summary+'. Para aprovar, responda "Pode aceitar proposta #'+approval.id.slice(0,8)+'". Aprovar não confirma a venda.';
-        if(this.notifications){
-          this.notifications.enqueue(notice,'approval:'+approval.id);
-        }else if(this.whatsapp?.status==='connected'){
-          const target=this.whatsapp.dedicatedMode===false?this.whatsapp.connectedPhone:this.whatsapp.authorizedSellerPhone;
-          if(target)this.whatsapp.sendMessage(target,notice).catch(()=>{});
-        }
+        if(this.notifications)this.notifications.enqueue(notice,'approval:'+approval.id);else directNotice=notice;
       }
+      const replyRecord=reply?this._recordMessage({conversationId:conversation.id,externalId:'out:'+messageExternalId,direction:'outbound',sender:'Desapega',body:reply,status:'suggested'}):null;
+      let replyJob=null;
+      if(enqueueReply&&!approval&&reply&&!injectionCheck.isInjection){
+        replyJob=this.store.addJob({productId,platform,kind:'reply-buyer',idempotencyKey:'auto-reply:'+conversation.id+':'+messageExternalId,payload:{conversationId:conversation.id,body:reply,sourceMessageId:messageExternalId,messageId:replyRecord?.message?.id,automatic:true}});
+      }
+      return {duplicated:false,blockedInjection:injectionCheck.isInjection,conversation,message:recorded.message,reply,replyMessage:replyRecord?.message??null,offerAssessment,approval,replyJob};
+    });
+    if(directNotice&&this.whatsapp?.status==='connected'){
+      const target=this.whatsapp.dedicatedMode===false?this.whatsapp.connectedPhone:this.whatsapp.authorizedSellerPhone;
+      if(target)await this.whatsapp.sendMessage(target,directNotice).catch(()=>{});
     }
-
-    const history = this.store.db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
-      .all(conversation.id);
-
-    const reply = await this.buildBuyerReply({
-      product,
-      buyerText: bodyToStore,
-      conversationHistory: history,
-      offerAssessment,
-      offeredCents,
-    });
-
-    const replyRecord = this._recordMessage({
-      conversationId: conversation.id,
-      externalId: `out:${messageExternalId}`,
-      direction: 'outbound',
-      sender: 'Desapega',
-      body: reply,
-      status: 'suggested',
-    });
-
-    return {
-      duplicated: false,
-      blockedInjection: false,
-      conversation,
-      message: recorded.message,
-      reply,
-      replyMessage: replyRecord.message,
-      offerAssessment,
-      approval,
-    };
+    return result;
   }
 
   /**

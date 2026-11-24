@@ -17,7 +17,7 @@ import { compileBrowserLearnSkill, importBrowserLearnWorkflow } from './integrat
 import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
-import { SALES_POLICY } from './policy.js';
+import { SALES_POLICY, getEffectivePolicy } from './policy.js';
 import { CAPABILITIES, HybridAutomationEngine } from './automation/router.js';
 import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
 import {NotificationRuntime} from './sales/notification-runtime.js';
@@ -149,7 +149,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     const saved = store.getAccountSession(job.platform);
     const ops = store.getSetting('homologation.platforms', {})?.[job.platform]?.homologatedOperations;
     const homologatedOperations = Array.isArray(ops) ? ops : [];
-    const authorized = Boolean(config.livePublishingEnabled && homologatedOperations.includes(operation));
+    const authorized = Boolean(config.livePublishingEnabled && homologatedOperations.includes(operation)&&store.getAccount(job.platform)?.status==='connected');
     if (job.platform !== 'lab' && !authorized) {
       return {status:'assisted_required',reason:'Operação não homologada ou desabilitada.'};
     }
@@ -210,13 +210,9 @@ export function createApplication(config = appConfig(), deps = {}) {
           platform:job.platform,conversationExternalId:msg.conversationExternalId,
           messageExternalId:msg.messageExternalId,productId:msg.productId,listingId:msg.listingId || null,
           buyerName:msg.buyerName || 'Comprador',buyerHandle:msg.buyerHandle || '',text:msg.text,
+          enqueueReply:job.platform==='lab'||getEffectivePolicy(store).autoReplyEnabled,
         });
-        synced++;
-        if (outcome && !outcome.duplicated && !outcome.approval && outcome.reply) {
-          store.addJob({productId:msg.productId,platform:job.platform,kind:'reply-buyer',
-            idempotencyKey:`auto-reply:${outcome.conversation.id}:${msg.messageExternalId}`,
-            payload:{conversationId:outcome.conversation.id,body:outcome.reply,sourceMessageId:msg.messageExternalId}});
-        }
+        if(!outcome.duplicated)synced++;
       }
       return job.platform==='lab'?{synced}:{synced,verified:true,verifiedThreads:result.verifiedThreads,unverifiedThreads:result.unverifiedThreads};
     },
@@ -225,6 +221,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
       const listing=conv?.listingId?store.getListing(conv.listingId):null;
       if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
+      if(job.payload?.automatic&&job.platform!=='lab'&&!getEffectivePolicy(store).autoReplyEnabled)return {status:'assisted_required',reason:'Atendimento automático desativado pelo vendedor.'};
       const sourceMessageId=job.payload?.sourceMessageId;
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,

@@ -1186,9 +1186,9 @@ export class Store {
 
   listMessages(conversationId, limit = 100) {
     return this.db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC LIMIT ?')
+      .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
       .all(conversationId, Math.min(500, Math.max(1, limit)))
-      .map(inflateMessage);
+      .reverse().map(inflateMessage);
   }
 
   // ==================== APROVAÇÕES HUMANAS (APPROVALS) ====================

@@ -73,6 +73,8 @@ export async function sendVerifiedReply({page,platform,threadId,listingUrl,sourc
  if(!checked||checked.listingUrl!==listing.url||checked.messages.at(-1)?.id!==sourceMessageId||(await detectSecurityChallenge(page)).detected)return block('Conversa alterada durante preparação.');
  const previous=new Set(state.messages.map(m=>m.id));
  await beforeCommit();
+ const final=await readThread(page,platform,thread);
+ if(!final||final.listingUrl!==listing.url||final.messages.at(-1)?.id!==sourceMessageId||(await detectSecurityChallenge(page)).detected)return block('Conversa mudou antes do envio.');
  await composer.press('Enter',{timeout:10000});
  for(let i=0;i<8;i++){
   const after=await readThread(page,platform,thread);
