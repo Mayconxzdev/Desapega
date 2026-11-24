@@ -167,3 +167,34 @@ Complementos são opcionais e pesados; instalações exigem consentimento. Com P
 Actions [45405501892](https://github.com/Mayconxzdev/Desapega/actions/runs/45405501892) e [45405490134](https://github.com/Mayconxzdev/Desapega/actions/runs/45405490134) para c40818d: failure, runner_name vazio e zero etapas em Linux e Windows; build Tauri skipped. Causa administrativa específica não confirmada. Registro de pacotes e clone privado integral indisponíveis no ambiente local por resolução de rede. Desktop Commander: nenhuma máquina conectada na conta principal; outro dispositivo offline. Não é possível transformar contrato em homologação por alteração do relatório.
 
 **Parte 1 permanece ABERTA. Não realizar merge, release ou habilitar publicação real. A Parte 2 não foi iniciada nesta rodada.**
+
+
+## Continuação de confiabilidade e homologação física — 24/11/2026
+
+Revisão de engenharia 8e143ef, base 496620ed. Seis commits de engenharia.
+
+| Commit | Entrega |
+|---|---|
+| 4ed8b7d | Cancelamento cooperativo por AbortSignal, encerramento de SDK travado, rejeição de inventário truncado e identidade de resposta do modelo |
+| 506b10f | Cinco testes adicionais, incluindo processo filho e Chromium reais e contratos HTTP locais |
+| 247967f | Manifesto de integridade de toda a árvore do Ollama gerenciado, ambiente de processo restrito e origem de laboratório estrita |
+| cb85bc6 | Teste de extensão real obrigatório na homologação Windows |
+| 6e07290 | Dois testes físicos de diálogo Windows/UIA e FlaUI, compilação do helper em CI antes da suíte |
+| 8e143ef | Smoke físico do runtime e recuperação visual de três campos sintéticos, identidade antes/depois; restauração e fechamento do runtime gerenciado no smoke dos SDKs |
+
+### Evidências desta rodada
+
+- 119/119 testes Node.js focados, zero falhas, cancelamentos, skips ou todo; duração 11,62 s. 3/3 testes de contratos Python, duração 0,525 s. Total combinado 122. Resultados cumulativos, não somar aos anteriores.
+- Fontes e testes modificados que foram executados foram reproduzidos localmente e conferidos por SHA de blob do GitHub; Node 22.16.0, Chromium 144.0.7559.96 e driver Playwright disponível no ambiente, não a instalação exata do lockfile.
+- Novas execuções reais: cancelamento de processo filho, HTTP loopback, inventário Chromium acima de 300 campos. Testes de Ollama/SDK usam fixtures; não são execução de pesos nem SDKs originais.
+- Extensão: teste real executado separadamente com falha antes da página por indisponibilidade do sandbox Chromium no ambiente Linux root. Outra tentativa padrão headless alcançou a navegação, bloqueada por ERR_BLOCKED_BY_ADMINISTRATOR. Não desativar segurança para aprovar. Esse teste não integra os 119 focados aprovados.
+- Testes físicos de Windows/UIA/FlaUI e smoke de modelos/SDKs originais foram incorporados, mas não executados fisicamente. Nenhuma publicação, login ou mensagem em conta real.
+- O novo manifesto schema 2 rejeita instalação gerenciada antiga ou alterada; não sobrescreve silenciosamente os arquivos. Uma instalação antiga precisa ser substituída por pacote oficial verificado em operação de manutenção. Desempenho do hash integral no Windows não medido.
+
+### Portões de homologação
+
+Em clone autorizado Windows com dependências e Chromium instalados, o comando npm run test:homologation exige a suíte integral, teste de extensão real e diálogos UIA/FlaUI. Para FlaUI, compilar helper com npm run flaui:install -- --consent em pasta isolada e apontar DESAPEGA_FLAUI_TEST_ROOT para ela. O novo npm run test:runtime -- --consent exige aplicativo encerrado, modelo de visão local previamente verificado, benchmark real e identificação visual dos três campos. npm run test:external -- --consent restaura runtime gerenciado quando possível e exige os SDKs originais instalados. Ambos se limitam a dados sintéticos. Relatórios de contratos não substituem esses comandos físicos.
+
+Actions 45408167647 e 45408153872: failure; Core Linux e Windows sem runner e zero etapas, build Tauri skipped. Check runs registram uma anotação por job falho, mas seu conteúdo não está acessível; causa administrativa específica não confirmada. Não há build, auditoria integral ou regressão completa desta revisão comprovados.
+
+**Parte 1 permanece aberta. PR #4 em draft; não liberar produção, merge ou publicação real.** Os complementos externos continuam restritos ao laboratório, sem confirmação operacional em plataformas comerciais. A Parte 2 permanece fora do escopo.
