@@ -1,6 +1,7 @@
 import { now, uid } from '../utils.js';
 import { SALES_POLICY, assessOffer } from '../policy.js';
-import { parsePriceCents, formatBRL } from './nlp.js';
+import { formatBRL } from './nlp.js';
+import {buyerOfferCents} from './seller-intake.js';
 import {confirmProductSale} from './inventory-runtime.js';
 import {safeBuyerReply} from './buyer-reply.js';
 
@@ -31,13 +32,7 @@ export function detectPromptInjection(text) {
  * Extrai oferta monetária de uma mensagem de comprador, evitando falsos positivos
  * em especificações (ex: "128 GB", "bateria 85%").
  */
-export function extractBuyerOfferCents(text) {
-  const src = String(text || '').trim();
-  if (!/(?:r\$|ofere[çc]o|fa[çc]o|pago|aceita|fecho\s+por|proposta|dou|leva\s+por|\d{1,2}\.\d{3})/i.test(src)) {
-    return null;
-  }
-  return parsePriceCents(src);
-}
+export function extractBuyerOfferCents(text) { return buyerOfferCents(text); }
 
 /**
  * Motor de atendimento e negociação com compradores:

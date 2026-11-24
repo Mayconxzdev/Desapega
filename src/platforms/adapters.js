@@ -830,12 +830,13 @@ export class MarketplaceAdapter {
     const expected=new URL(this.platform.sellingUrl);
     const actual=new URL(page.url());
     if (actual.hostname!==expected.hostname || actual.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'')) return [];
-    return page.locator(this.selectors.listingItem).evaluateAll(els=>[...new Set(els.map(el=>el.closest('[data-ad-id],[data-listing-id],[data-testid="listing-item"],[data-testid="marketplace-listing-item"],.olx-ad-card') || el))].map(card=>{
+    const rows=await page.locator(this.selectors.listingItem).evaluateAll(els=>[...new Set(els.map(el=>el.closest('[data-ad-id],[data-listing-id],[data-testid="listing-item"],[data-testid="marketplace-listing-item"],.olx-ad-card') || el))].map(card=>{
       const links=[...(card.matches('a[href]')?[card]:[]),...card.querySelectorAll('a[href]')];
       const title=card.querySelector('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3')?.innerText || '';
       const status=card.getAttribute('data-status') || card.querySelector('[data-testid="listing-status"],[data-testid="ad-status"]')?.innerText || '';
-      return {url:links.length===1?links[0].href:null,title,text:card.innerText||'',active:/^(ativo|active|disponível|disponivel)$/i.test(status.trim())};
+      return {links:links.map(a=>a.href),title,text:card.innerText||'',status:status.trim(),active:/^(ativo|active|disponível|disponivel)$/i.test(status.trim())};
     }));
+    return rows.map(({links,...row})=>{const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];return {...row,url:identities.length===1?identities[0]:null};});
   }
 
   async listListings({ page = null } = {}) {
@@ -844,6 +845,10 @@ export class MarketplaceAdapter {
     }
     if (!isAllowedUrl(this.platform.id, page.url())) {
       throw new Error('Janela fora do domínio permitido');
+    }
+    if(this.platform.id!=='lab'){
+      const cards=await this.collectListingEvidence(page);
+      return cards.filter(c=>c.url&&c.title).map(c=>({id:listingIdentity(this.platform.id,c.url).id,title:c.title,url:c.url,status:c.active?'active':/^(vendido|sold)$/i.test(c.status)?'sold':/^(pausado|paused|inativo)$/i.test(c.status)?'paused':'unknown',platform:this.platform.id}));
     }
     const items = page.locator(this.selectors.listingItem);
     const total = await items.count();

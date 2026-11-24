@@ -50,3 +50,24 @@ export function mergeIntake(previous,{text,fields,photos=[],allowBare=false}){
  const descriptions=[...new Set([...(prior.descriptions||[]),safeSellerDescription(text)].filter(Boolean))];
  return {fields:merged,descriptions,photos:[...new Set([...(prior.photos||[]),...photos])].slice(0,20)};
 }
+
+export function buyerOfferCents(text){
+ const s=String(text||'').trim();
+ if(!s||/\b(?:quanto custa|qual (?:é )?o preço|qual valor|preço anunciado|quanto está|bateria|armazenamento|quantos gb|troca)\b/i.test(s))return null;
+ const verb=/\b(?:aceit(?:a|aria|ar)|ofere[çc]o|oferta|fa[çc]o|faz|pago|pagaria|fecho|dou|consigo|leva|levo|proposta)\s*(?:por|de|até)?\s*(?:R\$\s*)?(\d{2,7}(?:[.,]\d{1,3}){0,2})/gi;
+ const offers=[...s.matchAll(verb)].filter(m=>!/^\s*(?:%|gb\b|tb\b|mb\b|mah\b|hz\b|mp\b|vezes\b|x\b)/i.test(s.slice(m.index+m[0].length))).map(m=>sellerPrice('R$ '+m[1]));
+ const explicit=[...s.matchAll(/R\$\s*(\d{2,7}(?:[.,]\d{1,3}){0,2})/gi)].map(m=>sellerPrice('R$ '+m[1]));
+ const bare=s.match(/^\s*(\d{3,7}(?:,\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)\s*(?:no pix|em dinheiro|à vista|reais)?[?!.]?\s*$/i);
+ const values=[...new Set([...offers,...explicit,...(bare?[sellerPrice('R$ '+bare[1])]:[])].filter(n=>Number.isSafeInteger(n)&&n>0))];
+ if(values.length!==1||/\b(?:ou|entre)\b/i.test(s))return null;
+ if(!offers.length&&!bare&&!/^\s*R\$\s*[\d.,]+\s*[?!.]?\s*$/.test(s)&&!/\b(?:aceita|ofere[çc]o|fa[çc]o|faz|pago|fecho|dou|proposta|leva|levo)\b/i.test(s))return null;
+ return values[0];
+}
+export function sellerDecisionAmount(text){
+ const s=String(text||'').replace(/#[a-f0-9-]{8,36}\b/gi,'');
+ const candidate=s.match(/^(?:não\s+aceit[ao]r?|não\s+aprova|não\s+fecha|pode\s+(?:aceitar|fechar|recusar)|aceito|aceitar|aprova|aprovado|rejeita|rejeitado|recusa|recusar)\s+(?:por\s+)?(?:R\$\s*)?(\d{2,7}(?:[.,]\d{1,3}){0,2})/i);
+ const explicit=[...s.matchAll(/R\$\s*(\d{2,7}(?:[.,]\d{1,3}){0,2})/gi)].map(m=>sellerPrice('R$ '+m[1]));
+ if(candidate&&!/^\s*(?:gb|tb|%)/i.test(s.slice(candidate[0].length)))explicit.push(sellerPrice('R$ '+candidate[1]));
+ const values=[...new Set(explicit.filter(n=>Number.isSafeInteger(n)&&n>0))];
+ return {amountCents:values.length===1?values[0]:null,amountAmbiguous:values.length>1||Boolean(values.length&&/\b(?:ou|entre)\b/i.test(s))};
+}

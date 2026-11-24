@@ -1,8 +1,8 @@
 import { now } from '../utils.js';
 import {createHash} from 'node:crypto';
 import {decideOffer,matchOffer} from './approval-runtime.js';
-import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice} from './seller-intake.js';
-import {confirmProductSale,requestAvailability} from './inventory-runtime.js';
+import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice,sellerDecisionAmount} from './seller-intake.js';
+import {confirmProductSale,requestAvailability,availabilityIntent} from './inventory-runtime.js';
 import {requestProductPrice} from './edit-requests.js';
 
 /**
@@ -131,10 +131,10 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
     return { intent: 'resume_listings' };
   }
   if (/^(?:rejeita|rejeitado|recusa|recusar|n[ãa]o\s+(?:aceit[ao]r?|aprova|fecha)|pode\s+recusar)\b/i.test(lower)) {
-    return { intent: 'reject_offer', amountCents: parsePriceCents(src.replace(/\bproposta\s+#[a-f0-9-]+/gi,'')) };
+    return { intent: 'reject_offer', ...sellerDecisionAmount(src) };
   }
   if (/^(?:aprova|aprovado|pode\s+fechar|fecha\s+esse|pode\s+aceitar|aceito|aceitar)\b/i.test(lower) && !/\b(?:n[ãa]o|talvez|ser[áa]|se|acho)\b|\?/.test(lower)) {
-    return { intent: 'accept_offer', amountCents: parsePriceCents(src.replace(/\bproposta\s+#[a-f0-9-]+/gi,'')) };
+    return { intent: 'accept_offer', ...sellerDecisionAmount(src) };
   }
   if (/quanto\s+est[ãa]o\s+oferecendo|qual\s+(?:a\s+)?oferta|ofertas?\s+(?:no|do|da|para)/i.test(lower)) {
     return { intent: 'check_offers' };
@@ -150,7 +150,7 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   }
   if(hasMedia && sellerPrice(src)!==null) {
     const f=extractProductFields(src);
-    if(f.brand && f.model && f.priceCents) return {intent:'publish_product'};
+    if(f.brand && f.model) return {intent:'publish_product'};
   }
   return { intent: 'unknown' };
 }
@@ -346,6 +346,7 @@ export class SalesNlpProcessor {
     }
 
     if (intent === 'check_good_proposals') {
+      if(sellerDecisionAmount(cleanText).amountAmbiguous)return {ok:false,action:'clarification_needed',reply:'Informe uma única proposta ou valor exato.'};
       const pending = this._listApprovals('pending');
       if (pending.length === 0) {
         return { ok: true, action: 'proposals_checked', proposals: [], reply: 'No momento não há propostas pendentes aguardando sua decisão.' };
@@ -407,7 +408,7 @@ export class SalesNlpProcessor {
       const listings=this.store.listListings().filter(l=>l.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+l.productId,false));
       const model=extractProductFields(cleanText).model;
       const selected=model?listings.filter(l=>String(this.store.getProduct(l.productId)?.title||'').toLowerCase().includes(model.toLowerCase())):listings;
-      const eligible=selected.filter(l=>availability==='paused'?l.status!=='paused':l.status==='paused');
+      const eligible=selected.filter(l=>{const desired=availabilityIntent(this.store,l.id)?.availability;return availability==='paused'?l.status!=='paused'||desired==='active':l.status==='paused'||desired==='paused';});
       const changes=eligible.map(l=>requestAvailability(this.store,l.id,availability));
       const external=changes.filter(l=>l.jobId).length;
       const pausedCount=changes.length-external;

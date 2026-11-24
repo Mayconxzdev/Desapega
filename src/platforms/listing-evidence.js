@@ -8,7 +8,7 @@ export function listingIdentity(platform, raw) {
     if (!isAllowedUrl(platform,url.href) || url.username || url.password || url.port) return null;
     const match = platform === 'facebook'
       ? url.pathname.match(/^\/marketplace\/item\/(\d{5,})\/?$/)
-      : url.pathname.match(/\/(?:[^/]+-)?(\d{6,})\/?$/);
+      : (/(^|\/)(?:editar|edit|anunciar|perfil|meus-anuncios|login|chat)(\/|$)/i.test(url.pathname)||/^(?:chat|anunciar)\./i.test(url.hostname)?null:url.pathname.match(/\/(?:[^/]+-)?(\d{6,})\/?$/));
     if (!match) return null;
     return { id:match[1], url:url.origin+url.pathname.replace(/\/$/,'') };
   } catch { return null; }

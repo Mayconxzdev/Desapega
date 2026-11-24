@@ -52,7 +52,10 @@ export function confirmProductSale(store,productId,{soldPlatform=null}={}){
 }
 // A publish may finish after the seller has confirmed the sale; never leave that listing active.
 export function reconcileLatePublication(store,listing){
- if(!store.getSetting(saleKey(listing.productId),false))return null;
+ if(!store.getSetting(saleKey(listing.productId),false)){
+  if(availabilityIntent(store,listing.id)?.availability==='paused')return requestAvailability(store,listing.id,'paused',{reason:'late-publication-after-pause',force:true});
+  return null;
+ }
  const record=store.getSetting(saleRecordKey(listing.productId),null);
  return requestAvailability(store,listing.id,record?.soldPlatform===listing.platform?'sold':'paused',{reason:'late-publication-after-sale',force:true});
 }
