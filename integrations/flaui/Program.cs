@@ -123,27 +123,13 @@ internal static class Program
             var quoted=string.Join(" ",files.Select(x=>"\""+x+"\""));
             if(quoted.Length>32767)throw new InvalidOperationException();
             bool verified()=>Dialog(hwnd,pid,dialogPid)&&Control(hwnd,editHwnd,dialogPid,1148,"Edit")&&Control(hwnd,buttonHwnd,dialogPid,1,"Button");
-            // Choose before any mutation. Never change executor after an uncertain action.
-            stage="uia-patterns";
-            if(edit.ControlType==ControlType.Edit&&button.ControlType==ControlType.Button&&edit.Patterns.Value.IsSupported&&button.Patterns.Invoke.IsSupported){
-                var value=edit.Patterns.Value.Pattern;
-                var invoke=button.Patterns.Invoke.Pattern;
-                if(value.IsReadOnly.Value||!verified())throw new InvalidOperationException();
-            stage="uia-write";
-                value.SetValue(quoted);
-                if(value.Value.Value!=quoted||!verified())throw new InvalidOperationException();
-            stage="uia-invoke";
-                invoke.Invoke();
-                Console.WriteLine("{\"state\":\"invoked\",\"executor\":\"flaui\"}");
-            } else {
-                // FlaUI validated the exact dialog and button identity; Win32 is the bounded executor
-                // for Chromium UtilWin controls exposed by the accessibility provider as Pane.
+            // FlaUI validates the exact dialog and controls; use bounded exact Win32 messages
+            // for the action even when UIA patterns exist, then require text read-back.
             stage="native-write";
-                if(!verified()||SendMessageTimeout(editHwnd,0x000C,UIntPtr.Zero,quoted,3,2000,out var r)==IntPtr.Zero||r==UIntPtr.Zero)throw new InvalidOperationException();
+            if(!verified()||SendMessageTimeout(editHwnd,0x000C,UIntPtr.Zero,quoted,3,2000,out var r)==IntPtr.Zero||r==UIntPtr.Zero)throw new InvalidOperationException();
             stage="native-invoke";
-                if(!verified()||!ReadExact(editHwnd,quoted)||SendMessageTimeout(buttonHwnd,0x00F5,UIntPtr.Zero,IntPtr.Zero,3,3000,out _)==IntPtr.Zero)throw new InvalidOperationException();
-                Console.WriteLine("{\"state\":\"invoked\",\"executor\":\"flaui-win32-exact-controls\"}");
-            }
+            if(!verified()||!ReadExact(editHwnd,quoted)||SendMessageTimeout(buttonHwnd,0x00F5,UIntPtr.Zero,IntPtr.Zero,3,3000,out _)==IntPtr.Zero)throw new InvalidOperationException();
+            Console.WriteLine("{\"state\":\"invoked\",\"executor\":\"flaui-win32-exact-controls\"}");
             return 0;
         }
         catch { Console.WriteLine(JsonSerializer.Serialize(new {state="blocked",reason=stage})); return 1; }

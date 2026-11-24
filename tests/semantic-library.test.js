@@ -4,7 +4,7 @@ import {chromium} from 'playwright';
 import {locateWithTestingLibrary} from '../src/automation/semantic-library.js';
 import {HybridAutomationEngine} from '../src/automation/router.js';
 test('recuperação semântica independente atua em DOM real e rejeita campos ambíguos',async()=>{
- const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
  try{
  const page=await browser.newPage();
  await page.route('http://127.0.0.1:4177/lab',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<label for="new-amount">Preço de venda</label><input id="new-amount" type="number">'}));

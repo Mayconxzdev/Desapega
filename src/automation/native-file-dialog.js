@@ -66,22 +66,28 @@ public static class DialogOwner {
   $CT=[System.Windows.Automation.ControlType]
   # Chrome for Testing hosts the picker in a verified direct UtilWin child.
   # Never consider other processes or another browser profile.
-  $browserPath=$browser[0].ExecutablePath
-  $dialogPids=@($browserPid)
-  if($browserPath){
-    $children=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$browserPid" | Where-Object {
-      if($_.SessionId -ne $session -or -not $_.ExecutablePath -or $_.ExecutablePath -ine $browserPath -or -not $_.CommandLine -or $_.CreationDate -lt $browser[0].CreationDate){return $false}
-      $childArgs=[DialogOwner]::Args($_.CommandLine)
-      return ($childArgs -contains '--type=utility') -and ($childArgs -contains '--utility-sub-type=chrome.mojom.UtilWin')
-    })
-    $dialogPids+=@($children|ForEach-Object{[uint32]$_.ProcessId})
-  }
-  $dialogs=@(foreach($candidatePid in $dialogPids){
-    foreach($handle in [DialogOwner]::Dialogs($browserPid,$candidatePid)){
-      $candidate=$AE::FromHandle($handle)
-      if($candidate -and $candidate.Current.NativeWindowHandle -eq $handle.ToInt64() -and $candidate.Current.ProcessId -eq $candidatePid -and $candidate.Current.ClassName -eq '#32770' -and $candidate.Current.Name -match '^(Abrir|Open|Selecionar arquivos?|Select files?)$' -and $candidate.Current.IsEnabled -and -not $candidate.Current.IsOffscreen -and [DialogOwner]::Owned($handle,$browserPid,$candidatePid)){$candidate}
+  $browserPath=$browser[0].ExecutablePath;$browserCreated=$browser[0].CreationDate
+  $deadline=[DateTimeOffset]::UtcNow.AddSeconds(5);$dialogs=@()
+  do {
+    $dialogPids=@($browserPid)
+    if($browserPath){
+      $children=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$browserPid" | Where-Object {
+        if($_.SessionId -ne $session -or -not $_.ExecutablePath -or $_.ExecutablePath -ine $browserPath -or -not $_.CommandLine -or $_.CreationDate -lt $browserCreated){return $false}
+        $childArgs=[DialogOwner]::Args($_.CommandLine)
+        return ($childArgs -contains '--type=utility') -and ($childArgs -contains '--utility-sub-type=chrome.mojom.UtilWin')
+      })
+      $dialogPids+=@($children|ForEach-Object{[uint32]$_.ProcessId})
     }
-  })
+    $dialogs=@(foreach($candidatePid in $dialogPids){
+      foreach($handle in [DialogOwner]::Dialogs($browserPid,$candidatePid)){
+        $candidate=$AE::FromHandle($handle)
+        if($candidate -and $candidate.Current.NativeWindowHandle -eq $handle.ToInt64() -and $candidate.Current.ProcessId -eq $candidatePid -and $candidate.Current.ClassName -eq '#32770' -and $candidate.Current.Name -match '^(Abrir|Open|Selecionar arquivos?|Select files?)$' -and $candidate.Current.IsEnabled -and -not $candidate.Current.IsOffscreen -and [DialogOwner]::Owned($handle,$browserPid,$candidatePid)){$candidate}
+      }
+    })
+    if($dialogs.Count -gt 1){throw 'file_dialog_not_unique'}
+    if($dialogs.Count -eq 1){break}
+    Start-Sleep -Milliseconds 100
+  } while([DateTimeOffset]::UtcNow -lt $deadline)
   if($dialogs.Count -ne 1){throw 'file_dialog_not_unique'}
   $dialog=$dialogs[0]
   $hwnd=[IntPtr]$dialog.Current.NativeWindowHandle
