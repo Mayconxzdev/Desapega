@@ -258,7 +258,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   let syncTimer = null;
   const supervisor = new RuntimeSupervisor({ audit: (event, details) => store.audit(event, details) });
   // Only a packaged sidecar is monitored by the Tauri owner.
-  const heartbeat = process.env.DESAPEGA_PACKAGED==='1' ? new RuntimeHeartbeat({dataDir:config.dataDir,onError:reason=>store.audit('runtime.heartbeat_failed',{reason})}) : null;
+  const heartbeat = process.env.DESAPEGA_PACKAGED==='1' ? new RuntimeHeartbeat({dataDir:config.dataDir,shouldPulse:()=>!supervisor.status().recoveryRequired,onError:reason=>store.audit('runtime.heartbeat_failed',{reason})}) : null;
   let nextReconciliationAt=0;
 
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
@@ -537,7 +537,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           );
         }
         if (route === '/api/jobs/run') {
-          const result = await supervisor.run('manual-worker', () => worker.processAll());
+          const result = await supervisor.run('manual-worker', () => worker.processAll(30,{onProgress:()=>supervisor.progress()}));
           if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
           return json(res,200,result.value);
         }
@@ -970,13 +970,14 @@ export function createApplication(config = appConfig(), deps = {}) {
               supervisor.status();
               try {
                 await supervisor.run('background-worker', async () => {
-                await notifications.flush();
+                await notifications.flush({onProgress:()=>supervisor.progress()});
+                supervisor.progress();
                 if(!worker.isPaused()) {
                   worker.promotePendingPublications?.();
-                  await worker.processAll(5);
+                  await worker.processAll(5,{onProgress:()=>supervisor.progress()});
                   if(Date.now()>=nextReconciliationAt){
                     nextReconciliationAt=Date.now()+60_000;
-                    await worker.reconcileAwaitingVerification?.({limit:2});
+                    await worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()});
                   }
                 }
                 });

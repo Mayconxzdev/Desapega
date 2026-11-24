@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { RuntimeSupervisor } from '../src/runtime/supervisor.js';
+import { RuntimeHeartbeat } from '../src/runtime/heartbeat.js';
+
+test('worker progress prevents a false stall but a real stall suppresses heartbeat without overlapping work', async t=>{
+ let now=0, finish;
+ const events=[];
+ const supervisor=new RuntimeSupervisor({clock:()=>now,stallMs:100,recoveryMs:200,audit:event=>events.push(event)});
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-watchdog-'));
+ const heartbeat=new RuntimeHeartbeat({dataDir:dir,shouldPulse:()=>!supervisor.status().recoveryRequired});
+ t.after(()=>{heartbeat.stop();fs.rmSync(dir,{recursive:true,force:true});});
+ const run=supervisor.run('worker',()=>new Promise(resolve=>{finish=resolve;}));
+ await Promise.resolve();
+ assert.equal(heartbeat.pulse(),true);
+ now=90;
+ assert.equal(supervisor.progress(),true);
+ now=180;
+ assert.equal(supervisor.status().stalled,false);
+ assert.equal(heartbeat.pulse(),true);
+ now=200;
+ assert.equal(supervisor.status().stalled,true);
+ assert.equal(heartbeat.pulse(),true);
+ now=291;
+ assert.equal(heartbeat.pulse(),false);
+ assert.equal(fs.readFileSync(heartbeat.path,'utf8'),'3');
+ assert.equal(supervisor.status().recoveryRequired,true);
+ assert.deepEqual(await supervisor.run('duplicate',()=>assert.fail('must not duplicate')), {accepted:false});
+ assert.deepEqual(events,['supervisor.stalled','supervisor.recovery_required']);
+ supervisor.progress();
+ assert.equal(heartbeat.pulse(),true);
+ finish('verified');
+ assert.deepEqual(await run,{accepted:true,value:'verified'});
+ assert.equal(supervisor.status().recoveryRequired,false);
+});

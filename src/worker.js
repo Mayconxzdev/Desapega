@@ -112,13 +112,14 @@ export class WorkerQueue {
    * Reconcilia tarefas em `awaiting_verification` antes de qualquer retentativa,
    * evitando republicação ou reenvio duplicado após queda de rede.
    */
-  async reconcileAwaitingVerification({limit=Infinity}={}) {
+  async reconcileAwaitingVerification({limit=Infinity,onProgress=()=>{}}={}) {
     const all=this.store.listJobs({status:'awaiting_verification'});
     const start=(this._reconciliationCursor||0)%Math.max(1,all.length);
     const waiting=[...all.slice(start),...all.slice(0,start)].slice(0,limit);
     this._reconciliationCursor=(start+waiting.length)%Math.max(1,all.length);
     const reconciled = [];
     for (const job of waiting) {
+      onProgress();
       let alreadyDone = false;
       let confirmedAbsent = false;
       let externalUrl = null;
@@ -682,10 +683,11 @@ export class WorkerQueue {
     return { job: this.store.getJob(job.id), result: res };
   }
 
-  async processAll(limit = 30) {
+  async processAll(limit = 30, {onProgress = () => {}} = {}) {
     const results = [];
     for (let i = 0; i < limit; i++) {
       const r = await this.processNext();
+      onProgress();
       if (!r) break;
       results.push(r);
       if (r.circuitOpen) break;

@@ -9,7 +9,7 @@ export class NotificationRuntime {
       if(item.topic==='seller-notification') this.store.markOutboxFailed(item.id,'Envio interrompido; entrega incerta.',{retryable:false});
     }
   }
-  async flush() {
+  async flush({onProgress=()=>{}}={}) {
     if(this.busy || this.whatsapp?.status!=='connected') return 0;
     const target=this.whatsapp.dedicatedMode ? this.whatsapp.authorizedSellerPhone : this.whatsapp.connectedPhone;
     if(!target) return 0;
@@ -17,6 +17,7 @@ export class NotificationRuntime {
     try {
       const items=this.store.claimPendingOutbox(5,'seller-notification');
       for(const item of items){
+        onProgress();
         if(this.whatsapp.status!=='connected'){
           this.store.markOutboxFailed(item.id,'Desconectado antes do envio.',{retryable:true});continue;
         }
