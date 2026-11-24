@@ -126,7 +126,7 @@ export function SetupWizard({ onFinished, initialRules }) {
   const [waStatus, setWaStatus] = useState(null);
   const [waLinkedPhone, setWaLinkedPhone] = useState('');
   const [waSellerPhone, setWaSellerPhone] = useState('');
-  const [waDedicatedMode, setWaDedicatedMode] = useState(true);
+  const [waDedicatedMode, setWaDedicatedMode] = useState(false);
   const [waPairCode, setWaPairCode] = useState('');
   const [waTestMsg, setWaTestMsg] = useState('Teste de conexão do Desapega: tudo pronto por aqui!');
   const [waBusy, setWaBusy] = useState(false);
@@ -142,6 +142,8 @@ export function SetupWizard({ onFinished, initialRules }) {
   const [info, setInfo] = useState('');
 
   const pollTimerRef = useRef(null);
+  const autoPrepRef = useRef(false);
+  const preparationRef = useRef(false);
   const currentStep = STEPS[stepIndex];
 
   function setError(raw) {
@@ -262,12 +264,22 @@ export function SetupWizard({ onFinished, initialRules }) {
     return Math.round(((okCount + warnCount * 0.5) / diagChecks.length) * 100);
   }, [diagChecks]);
 
+  // Automatic preparation on the first visit; retry remains available if it fails.
+  useEffect(() => {
+    if (currentStep.id === 'B' && !autoPrepRef.current) {
+      autoPrepRef.current = true;
+      void runPreparation();
+    }
+  }, [currentStep.id]);
+
   async function runPreparation() {
+    if (preparationRef.current) return;
+    preparationRef.current = true;
     setPrepState('preparando');
     setError('');
     setInfo('');
     try {
-      const prov = await api.runProvision().catch(() => null);
+      const prov = await api.runProvision();
       setPrepDetail(prov);
       const fresh = await api.runDiagnostics();
       setDiag(fresh);
@@ -276,10 +288,10 @@ export function SetupWizard({ onFinished, initialRules }) {
       const anyFail = checks.some((c) => !isCheckOk(c.status) && !isCheckWarning(c.status));
       const anyWarn = checks.some((c) => isCheckWarning(c.status));
 
-      if (anyFail) {
+      if (anyFail || ['falha','indisponivel'].includes(prov?.overallState)) {
         setPrepState('falha');
         setInfo('Alguns componentes obrigatórios falharam na verificação.');
-      } else if (anyWarn) {
+      } else if (anyWarn || prov?.overallState !== 'pronto') {
         setPrepState('parcial');
         setInfo('Ambiente preparado parcialmente. Revise os itens com atenção.');
       } else {
@@ -289,6 +301,8 @@ export function SetupWizard({ onFinished, initialRules }) {
     } catch (e) {
       setPrepState('falha');
       setError(e.message);
+    } finally {
+      preparationRef.current = false;
     }
   }
 

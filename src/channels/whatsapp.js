@@ -12,6 +12,7 @@ import {
   jidNormalizedUser,
 } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
+import { uploadImage } from '../uploads.js';
 import { now, uid } from '../utils.js';
 import {
   WhatsAppProvider,
@@ -235,8 +236,9 @@ export async function useSqliteAuthState(store, security = null) {
  * Extrai texto de diferentes tipos de mensagem do Baileys (conversa, extendedText, legenda de imagem/vídeo).
  */
 export function extractMessageText(msg) {
-  const m = msg?.message;
-  if (!m) return '';
+  let m = msg?.message;
+  for (let i=0;i<3 && m?.ephemeralMessage?.message;i++) m=m.ephemeralMessage.message;
+  if (!m || m.viewOnceMessage || m.viewOnceMessageV2) return '';
   return (
     m.conversation ||
     m.extendedTextMessage?.text ||
@@ -427,11 +429,14 @@ export class WhatsAppChannel extends WhatsAppProvider {
     this.manualDisconnect = false;
     this.handlers = new Set();
     this.sentMessageIds = new Set();
+    this.pendingSentTexts = new Map();
+    this.seenIncomingIds = new Map();
+    this.dispatchChain = Promise.resolve();
     this.debounceBuckets = new Map();
 
     // Configurações persistidas no Store (coerção defensiva para string/boolean)
     this.authorizedSellerPhone = normalizePhone(String(this._loadSetting('whatsapp_seller_phone', '') ?? ''));
-    const rawDed = this._loadSetting('whatsapp_dedicated_mode', true);
+    const rawDed = this._loadSetting('whatsapp_dedicated_mode', false);
     this.dedicatedMode = rawDed !== false && rawDed !== 'false';
   }
 
@@ -814,7 +819,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
       if (!rawRemoteJid) return;
 
       // Ignora grupos, transmissões de status e canais
-      if (rawRemoteJid.endsWith('@g.us') || rawRemoteJid === 'status@broadcast' || rawRemoteJid.endsWith('@newsletter')) {
+      if (rawRemoteJid.endsWith('@g.us') || rawRemoteJid === 'status@broadcast' || rawRemoteJid.endsWith('@newsletter') || rawRemoteJid.endsWith('@broadcast')) {
         return;
       }
 
@@ -833,7 +838,6 @@ export class WhatsAppChannel extends WhatsAppProvider {
         if (!allowSelf) return;
         const isSelfChat =
           (this.connectedPhone && isSamePhone(senderPhone, this.connectedPhone)) ||
-          (this.authorizedSellerPhone && isSamePhone(senderPhone, this.authorizedSellerPhone)) ||
           (this.linkedAccountLid && isSameLid(rawRemoteJid, this.linkedAccountLid));
         if (!isSelfChat) return;
       }
@@ -844,14 +848,21 @@ export class WhatsAppChannel extends WhatsAppProvider {
       );
 
       // No modo assistente dedicado, ignora chats não autorizados quando há vendedor configurado
-      if (this.dedicatedMode && this.authorizedSellerPhone && !isAuthorizedSeller) {
-        return;
-      }
-
+      if (!isAuthorizedSeller || (!this.dedicatedMode && !isFromMe)) return;
       const text = extractMessageText(msg);
+      const current=Date.now();
+      for (const [key,until] of this.pendingSentTexts) if(until<=current) this.pendingSentTexts.delete(key);
+      for (const [key,until] of this.seenIncomingIds) if(until<=current) this.seenIncomingIds.delete(key);
+      if (isFromMe && this.pendingSentTexts.has(text)) return;
+      const identity=msgId ? rawRemoteJid+'|'+msgId : null;
+      if (!identity || this.seenIncomingIds.has(identity)) return;
+      this.seenIncomingIds.set(identity,current+10*60_000);
+      if(this.seenIncomingIds.size>5000) this.seenIncomingIds.delete(this.seenIncomingIds.keys().next().value);
       const media = [];
-      if (msg.message?.imageMessage) {
-        const saved = await this._downloadImage(msg);
+      let inner=msg.message;
+      for(let i=0;i<3 && inner?.ephemeralMessage?.message;i++) inner=inner.ephemeralMessage.message;
+      if (inner?.imageMessage) {
+        const saved = await this._downloadImage({...msg,message:inner});
         if (saved) media.push(saved);
       }
 
@@ -900,7 +911,8 @@ export class WhatsAppChannel extends WhatsAppProvider {
           text: bucket.texts.join('\n').trim(),
           media: bucket.media,
         };
-        this._dispatchPayload(merged).catch(() => {});
+        this.dispatchChain=this.dispatchChain.catch(()=>{}).then(()=>this._dispatchPayload(merged));
+        this.dispatchChain.catch(()=>{});
       }, this.debounceMs);
       bucket.timer.unref?.();
     } catch (err) {
@@ -921,14 +933,8 @@ export class WhatsAppChannel extends WhatsAppProvider {
       );
       if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > 5 * 1024 * 1024) return null;
 
-      const mime = msg.message?.imageMessage?.mimetype || 'image/jpeg';
-      const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
-      const dir = path.join(this.dataDir, 'uploads');
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const id = `${uid()}.${ext}`;
-      const filePath = path.join(dir, id);
-      fs.writeFileSync(filePath, buffer, { flag: 'wx', mode: 0o600 });
-      return { id, url: `/api/media/${id}`, path: filePath, mime, bytes: buffer.length };
+      const mime=msg.message?.imageMessage?.mimetype;
+      return uploadImage(this.dataDir,{mime,base64:buffer.toString('base64')});
     } catch {
       return null;
     }
@@ -947,6 +953,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
     if (!body) throw new Error('Mensagem vazia.');
 
     return this.rateLimiter.schedule(async () => {
+      this.pendingSentTexts.set(body,Date.now()+8000);
       const sent = await this.sock.sendMessage(jid, { text: body });
       const messageId = sent?.key?.id;
       if (!messageId) {

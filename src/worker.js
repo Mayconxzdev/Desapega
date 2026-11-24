@@ -219,12 +219,12 @@ export class WorkerQueue {
     const platformOps = homologations[platform]?.homologatedOperations;
     const opHomologated = Array.isArray(platformOps) ? platformOps.includes(operation) : false;
 
-    const approved = Boolean((this.config.livePublishingEnabled || opHomologated) && (jobPayload.approved ?? true));
+    const approved = this.config.livePublishingEnabled === true && opHomologated && jobPayload.approved !== false;
     return canCommitLiveAction({
       platform,
       approved,
-      validatedAdapter: Boolean(jobPayload.validatedAdapter ?? opHomologated),
-      complianceApproved: Boolean(jobPayload.complianceApproved ?? opHomologated),
+      validatedAdapter: opHomologated && jobPayload.validatedAdapter !== false,
+      complianceApproved: opHomologated && jobPayload.complianceApproved !== false,
     });
   }
 
@@ -331,7 +331,16 @@ export class WorkerQueue {
       status: 'prepared',
       details: { listingId: listing.id, platform: job.platform },
     });
-    return { job: this.store.getJob(job.id), listing };
+    // A seller's explicit publish command starts both approved workflows automatically.
+    // Readiness is established separately; never promote an unhomologated adapter.
+    let publicationJob=null;
+    if (job.payload?.publishRequested===true && this._isOperationAllowed(job.platform,'publish',{}) &&
+        this.store.getAccount(job.platform)?.status==='connected' && product.photos.length &&
+        this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed')) {
+      publicationJob=this.store.addJob({productId:product.id,platform:job.platform,kind:'publish-listing',
+        idempotencyKey:`publish-intent:${product.id}:${job.platform}`,payload:{approved:true}});
+    }
+    return { job: this.store.getJob(job.id), listing, publicationJob };
   }
 
   async _handlePublishListing(job) {
@@ -348,7 +357,7 @@ export class WorkerQueue {
     // Pré-checagem remota antes de retry (attempts > 1) via handler customizado.
     if (job.attempts > 1 && typeof this.handlers.checkExistingListing === 'function') {
       const remoteExisting = await this.handlers.checkExistingListing(job, { product, store: this.store });
-      if (remoteExisting?.externalUrl) {
+      if (remoteExisting?.verified === true && remoteExisting?.externalUrl) {
         const draft = existingLocal || this.store.saveListingDraft(product.id, job.platform, product);
         const updated = this.store.updateListingStatus(draft.id, 'published', remoteExisting.externalUrl);
         this.store.setJobStatus(job.id, 'published');
@@ -390,7 +399,7 @@ export class WorkerQueue {
     let pubResult;
     if (typeof this.handlers.publishListing === 'function') {
       pubResult = await this.handlers.publishListing(job, { product, draft, store: this.store, config: this.config });
-    } else if (this.adapters?.[job.platform]) {
+    } else if (job.platform === 'lab' && this.adapters?.[job.platform]) {
       const adapter = this.adapters[job.platform];
       const page = await this._resolvePage(job);
       const skill = job.payload?.skillId

@@ -41,6 +41,7 @@ export function chooseExecutor({
   visualAmbiguity = false,
   securityChallenge = false,
   nativeDialog = false,
+  visualReady = false,
 } = {}) {
   if (securityChallenge) {
     return { executor: 'human', reason: 'Verificação de identidade/segurança' };
@@ -55,7 +56,7 @@ export function chooseExecutor({
     return {
       executor: 'visual',
       reason: 'Recuperação visual requer modelo local configurado e disponível',
-      available: true,
+      available: visualReady === true,
     };
   }
   return { executor: 'human', reason: 'Sem executor seguro', available: true };
@@ -491,6 +492,14 @@ export class HybridAutomationEngine {
     step,
     { platform = 'unknown', expectedUrl = null, onSkillHealed = null } = {}
   ) {
+    // Verificar desafios antes de qualquer localizador, inclusive os já conhecidos.
+    const security = await detectSecurityChallenge(page);
+    if (security.detected) {
+      const error = new Error(security.reason);
+      error.code = 'SECURITY_CHALLENGE';
+      error.problemType = PROBLEM_TYPES.AUTH_CHALLENGE;
+      throw error;
+    }
     // Camada 1A: Seletor curado em cache
     if (step.healedSelector) {
       for (const { locator } of buildLocatorCandidates(page, step.healedSelector)) {

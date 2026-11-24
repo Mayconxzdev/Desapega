@@ -1,4 +1,5 @@
 import { now } from '../utils.js';
+import {createHash} from 'node:crypto';
 
 /**
  * Converte valores monetários em pt-BR para centavos.
@@ -154,20 +155,30 @@ export class SalesNlpProcessor {
     this.pendingPhotos = new Map(); // senderKey -> [{ id, url, addedAt }]
   }
 
+  _photoKey(senderKey) {
+    return 'sales.pending_photos.'+createHash('sha256').update(String(senderKey)).digest('hex');
+  }
+  _readPhotos(senderKey) {
+    const persisted=this.store?.getSetting?.(this._photoKey(senderKey),[]) || [];
+    const cached=this.pendingPhotos.get(senderKey);
+    return (cached || (Array.isArray(persisted)?persisted:[])).filter(p=>p.addedAt>=Date.now()-this.photoTtlMs);
+  }
   _rememberPhotos(senderKey, media = []) {
     if (!senderKey || !Array.isArray(media) || media.length === 0) return;
     const cutoff = Date.now() - this.photoTtlMs;
-    const prev = (this.pendingPhotos.get(senderKey) || []).filter((p) => p.addedAt >= cutoff);
+    const prev = this._readPhotos(senderKey);
     const next = [...prev, ...media.map((m) => ({ id: m.id, url: m.url, addedAt: Date.now() }))];
-    this.pendingPhotos.set(senderKey, next.slice(-20));
+    const bounded=[...new Map(next.filter(p=>p.url).map(p=>[p.url,p])).values()].slice(-20);
+    this.pendingPhotos.set(senderKey,bounded);
+    this.store?.setSetting?.(this._photoKey(senderKey),bounded);
   }
 
   _consumePhotos(senderKey, media = []) {
     const cutoff = Date.now() - this.photoTtlMs;
-    const buffered = (this.pendingPhotos.get(senderKey) || []).filter((p) => p.addedAt >= cutoff);
+    const buffered = this._readPhotos(senderKey);
     const combined = [...buffered, ...(media || [])];
     const uniqueUrls = [...new Set(combined.map((m) => m.url).filter(Boolean))];
-    if (senderKey) this.pendingPhotos.delete(senderKey);
+    if (senderKey) {this.pendingPhotos.delete(senderKey);this.store?.deleteSetting?.(this._photoKey(senderKey));}
     return uniqueUrls;
   }
 
@@ -294,12 +305,13 @@ export class SalesNlpProcessor {
         price: fields.priceCents / 100,
         photos,
         condition: fields.condition || '',
+        brand: fields.brand, model: fields.model, storage: fields.storage, batteryHealth: fields.batteryHealth,
         location: '',
       });
 
       const jobs = [
-        this.store.addPrepareJob(product.id, 'olx'),
-        this.store.addPrepareJob(product.id, 'facebook'),
+        this.store.addPrepareJob(product.id, 'olx',{publishRequested:true}),
+        this.store.addPrepareJob(product.id, 'facebook',{publishRequested:true}),
       ];
 
       this.store.audit('nlp.product.queued', { productId: product.id, jobs: jobs.map((j) => j.id), photoCount: photos.length });
@@ -402,12 +414,13 @@ export class SalesNlpProcessor {
       }
       let target = null;
       if (amountCents) {
-        target = pending.find((a) => {
+        const matches = pending.filter((a) => {
           const payload = typeof a.payload_json === 'string' ? JSON.parse(a.payload_json || '{}') : (a.payload || {});
-          return payload.offeredCents === amountCents || String(a.summary || '').includes(String(Math.round(amountCents / 100)));
+          return payload.offeredCents === amountCents;
         });
+        if (matches.length === 1) target=matches[0];
       }
-      if (!target && pending.length === 1) {
+      if (!amountCents && !target && pending.length === 1) {
         target = pending[0];
       }
       if (!target) {

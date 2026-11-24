@@ -5,6 +5,7 @@ import { canCommitLiveAction, prepareListingCopy } from '../policy.js';
 import { HybridAutomationEngine, detectSecurityChallenge } from '../automation/router.js';
 import { classifyBrowserFailure } from '../automation/browser-manager.js';
 import { replaySteps } from '../browser/replay.js';
+import { listingIdentity, verifyListingCard } from './listing-evidence.js';
 
 export const CONNECT_STATES = Object.freeze({
   OPENING_BROWSER: 'abrindo_navegador',
@@ -406,13 +407,13 @@ export class MarketplaceAdapter {
       // Verifica acesso à área restrita de anúncios/vendas (positivo + negativo) antes de persistir sessão
       let sellingAreaVerified = true;
       if (typeof activePage.goto === 'function' && this.platform.sellingUrl) {
-        await activePage.goto(this.platform.sellingUrl, {
-          waitUntil: 'domcontentloaded',
-          timeout: 30000,
-        });
-        sellingAreaVerified =
-          isAllowedUrl(this.platform.id, activePage.url()) &&
-          (await this.#hasAuthIndicator(activePage));
+        const separate=typeof activeContext?.newPage==='function';
+        const verifyPage=separate ? await activeContext.newPage() : activePage;
+        try {
+          await verifyPage.goto(this.platform.sellingUrl,{waitUntil:'domcontentloaded',timeout:30000});
+          sellingAreaVerified=isAllowedUrl(this.platform.id,verifyPage.url()) &&
+            !(await detectSecurityChallenge(verifyPage)).detected && await this.#hasAuthIndicator(verifyPage);
+        } finally { if(separate) await verifyPage.close().catch(()=>{}); }
       }
 
       if (!sellingAreaVerified) {
@@ -717,7 +718,7 @@ export class MarketplaceAdapter {
     const resolvedDraft = draft ?? (product ? this.createDraft(product) : null);
 
     // Antes de tentar novamente após falha, verifica anúncios existentes para evitar duplicidade
-    if (retryAfterFailure && resolvedDraft?.title) {
+    if (retryAfterFailure && resolvedDraft?.title && this.platform.id === 'lab') {
       const existing = await this.listListings({ page });
       const duplicate = existing.find(
         (item) =>
@@ -757,7 +758,7 @@ export class MarketplaceAdapter {
       }
     }
 
-    const evidence = await this.#verifyPublishedEvidence(page);
+    const evidence = await this.#verifyPublishedEvidence(page, resolvedDraft);
     if (!evidence.verified) {
       return {
         status: 'awaiting_verification',
@@ -782,6 +783,20 @@ export class MarketplaceAdapter {
   /**
    * Lista os anúncios visíveis na área de vendas da plataforma.
    */
+  // Read-only extraction. Never infer active state or manufacture an ID.
+  async collectListingEvidence(page) {
+    const expected=new URL(this.platform.sellingUrl);
+    const actual=new URL(page.url());
+    if (actual.hostname!==expected.hostname || actual.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'')) return [];
+    return page.locator(this.selectors.listingItem).evaluateAll(els=>els.map(el=>{
+      const card=el.closest('[data-ad-id],[data-listing-id],[data-testid="listing-item"],[data-testid="marketplace-listing-item"],.olx-ad-card') || el;
+      const links=[...(card.matches('a[href]')?[card]:[]),...card.querySelectorAll('a[href]')];
+      const title=card.querySelector('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3')?.innerText || '';
+      const status=card.getAttribute('data-status') || card.querySelector('[data-testid="listing-status"],[data-testid="ad-status"]')?.innerText || '';
+      return {url:links.length===1?links[0].href:null,title,text:card.innerText||'',active:/^(ativo|active|disponível|disponivel)$/i.test(status.trim())};
+    }));
+  }
+
   async listListings({ page = null } = {}) {
     if (!page) {
       throw new Error('Página do navegador é obrigatória para listar anúncios.');
@@ -1210,8 +1225,26 @@ export class MarketplaceAdapter {
     return JSON.parse(plain);
   }
 
-  async #verifyPublishedEvidence(page) {
+  async #verifyPublishedEvidence(page, draft) {
     const url = page.url();
+    if (this.platform.id !== 'lab') {
+      const expected=listingIdentity(this.platform.id,url);
+      const screenshotPath=await this.engine.captureScreenshot(page,`${this.platform.id}-submitted`).catch(()=>null);
+      if (!expected || !draft) return {verified:false,listingId:null,listingUrl:null,screenshotPath};
+      let verifier;
+      try {
+        verifier=await page.context().newPage();
+        await verifier.goto(this.platform.sellingUrl,{waitUntil:'domcontentloaded',timeout:30000});
+        if ((await detectSecurityChallenge(verifier)).detected || !await this.#hasAuthIndicator(verifier)) {
+          return {verified:false,listingId:expected.id,listingUrl:expected.url,screenshotPath};
+        }
+        const cards=await this.collectListingEvidence(verifier);
+        const confirmed=verifyListingCard({platform:this.platform.id,expectedUrl:expected.url,title:draft.title,priceCents:draft.priceCents,cards});
+        return {verified:!!confirmed,listingId:expected.id,listingUrl:expected.url,screenshotPath};
+      } catch {
+        return {verified:false,listingId:expected.id,listingUrl:expected.url,screenshotPath};
+      } finally { await verifier?.close().catch(()=>{}); }
+    }
     const match = url.match(this.selectors.publishedUrlPattern);
     let listingId = match ? match[1] : null;
     let listingUrl = match ? url : null;

@@ -54,8 +54,9 @@ test('Gate C.2–C.3: IR v2 com coalescência, contenteditable/div/span e persis
     const engine8gb = new HybridAutomationEngine({ config: { dataDir: dir, ramGb: 8 } });
     assert.equal(engine8gb.lowMemoryProfile, true);
     assert.equal(engine8gb.hardwareProfile.maxConcurrentBrowsers, 1);
-    assert.equal(CAPABILITIES.visual, 'ready-midscene-ondemand');
-    assert.equal(chooseExecutor({ domMatches: 0 }).available, true);
+    assert.equal(CAPABILITIES.visual, 'conditional-local-vision-model');
+    assert.equal(chooseExecutor({ domMatches: 0 }).available, false);
+    assert.equal(chooseExecutor({ domMatches: 0, visualReady: true }).available, true);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

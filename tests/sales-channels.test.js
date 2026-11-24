@@ -78,6 +78,7 @@ test('WhatsApp: SQLite+DPAPI auth state, QR/pairing code, filtro de vendedor e m
       pairingStabilizeMs: 20,
     });
 
+    wa.setDedicatedMode(true); // explicit dedicated mode; self-chat is now the default
     wa.setAuthorizedSellerPhone('(11) 98888-7777');
     assert.equal(normalizePhone('(11) 98888-7777'), '5511988887777');
     assert.equal(isSamePhone('5511988887777@s.whatsapp.net', '551188887777'), true);
@@ -415,23 +416,28 @@ test('WhatsApp Baileys 6.7.24: fromMe anti-loop, @lid normalization, debounce de
     await new Promise((r) => setTimeout(r, 70));
     assert.equal(received.length, 0);
 
-    // 2. Mensagem @lid com remoteJidAlt resolve para o telefone autorizado + debounce agrupa mensagens consecutivas
+    // 2. Self-chat @lid resolve para a própria conta; chats externos não são comandos.
     sock.ev.emit('messages.upsert', {
       type: 'notify',
       messages: [
-        { key: { remoteJid: '9988776655@lid', remoteJidAlt: '5511988887777@s.whatsapp.net', fromMe: false, id: 'm1' }, message: { conversation: 'Publica esse Galaxy S23 128 GB' } },
+        { key: { remoteJid: '9988776655@lid', remoteJidAlt: '5511999990000@s.whatsapp.net', fromMe: true, id: 'm1' }, message: { conversation: 'Publica esse Galaxy S23 128 GB' } },
       ],
     });
     await new Promise((r) => setTimeout(r, 15));
     sock.ev.emit('messages.upsert', {
       type: 'notify',
       messages: [
-        { key: { remoteJid: '9988776655@lid', remoteJidAlt: '5511988887777@s.whatsapp.net', fromMe: false, id: 'm2' }, message: { conversation: 'R$ 2.100.' } },
+        { key: { remoteJid: '9988776655@lid', remoteJidAlt: '5511999990000@s.whatsapp.net', fromMe: true, id: 'm2' }, message: { conversation: 'R$ 2.100.' } },
       ],
     });
+    sock.ev.emit('messages.upsert', {type:'notify',messages:[
+      {key:{remoteJid:'5511988887777@s.whatsapp.net',fromMe:true,id:'other-out'},message:{conversation:'Desapega, publica outro'}},
+      {key:{remoteJid:'5511988887777@s.whatsapp.net',fromMe:false,id:'other-in'},message:{conversation:'Desapega, publica outro'}},
+      {key:{remoteJid:'9988776655@lid',remoteJidAlt:'5511999990000@s.whatsapp.net',fromMe:true,id:'m2'},message:{conversation:'R$ 2.100.'}}
+    ]});
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(received.length, 1);
-    assert.equal(received[0].senderPhone, '5511988887777');
+    assert.equal(received[0].senderPhone, '5511999990000');
     assert.match(received[0].text, /Galaxy S23 128 GB/);
     assert.match(received[0].text, /R\$ 2\.100/);
 

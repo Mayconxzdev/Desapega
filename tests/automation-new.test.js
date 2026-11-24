@@ -118,7 +118,7 @@ test('HybridAutomationEngine aciona aiRouter apenas quando seletores determinís
   });
 
   const stepOk = { kind: 'click', selector: { css: '#deterministic-btn' } };
-  const stepBroken = { kind: 'click', selector: { css: '#old-btn' } };
+  const stepBroken = { kind: 'fill', selector: { css: '#old-btn' } };
 
   const page = {
     url: () => 'http://127.0.0.1:4177/lab',
@@ -145,6 +145,8 @@ test('HybridAutomationEngine aciona aiRouter apenas quando seletores determinís
   const r3 = await engine.resolveWithRecovery(page, stepBroken, { platform: 'lab' });
   assert.equal(r3.usedAi, false);
   assert.equal(r3.source, 'cached_healed');
+  assert.equal(aiCalls, 1);
+  await assert.rejects(engine.resolveWithRecovery(page, {kind:'click', critical:true, selector:{css:'#old-btn'}}, {platform:'lab'}), /segurança/);
   assert.equal(aiCalls, 1);
 });
 
@@ -184,7 +186,7 @@ test('Teach Studio parametriza templates, executa dry-run, edita passo e faz rol
     url: () => 'http://127.0.0.1:4177/lab',
     getByLabel: () => ({ count: async () => 1, fill: async () => filled++ }),
     getByRole: () => ({ count: async () => 1 }),
-    locator: () => ({ count: async () => 1, fill: async () => filled++, click: async () => {} }),
+    locator: (selector) => ({ count: async () => selector.includes('captcha') ? 0 : 1, fill: async () => filled++, click: async () => {} }),
   };
 
   // Dry-run valida sem mutar a página

@@ -654,7 +654,8 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
         if (route === '/api/whatsapp/pair') {
           const sellerPhone = b.authorizedSellerPhone ?? b.sellerPhone;
-          if (sellerPhone) whatsapp.setAuthorizedSellerPhone(sellerPhone);
+          if (sellerPhone !== undefined && sellerPhone !== null) whatsapp.setAuthorizedSellerPhone(String(sellerPhone));
+          if (typeof b.dedicatedMode === 'boolean') whatsapp.setDedicatedMode(b.dedicatedMode);
           const status = await whatsapp.connect({ mode: 'pairing', phoneNumber: b.phoneNumber ?? b.phone });
           return json(res, 200, status);
         }

@@ -215,6 +215,8 @@ test('F8, F9 & F13: awaiting_verification, SessionLock concorrente e circuit bre
 
     // Circuit breaker + awaiting_verification
     let calls = 0;
+    // Synthetic authorized adapter; no external platform action.
+    store.setSetting('homologation.platforms',{olx:{homologatedOperations:['publish']}});
     const worker = createWorker({
       store,
       config: { livePublishingEnabled: true },

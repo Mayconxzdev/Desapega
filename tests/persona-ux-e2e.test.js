@@ -169,7 +169,9 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       await page.getByRole('heading', { name: /Etapa E — Vincular WhatsApp/i }).waitFor({ state: 'visible' });
 
       const dedicatedCheckbox = page.getByLabel(/Usar número dedicado para o robô/i);
-      assert.equal(await dedicatedCheckbox.isChecked(), true, 'Modo dedicado deve iniciar marcado.');
+      assert.equal(await dedicatedCheckbox.isChecked(), false, 'Modo pessoal recomendado deve iniciar ativo.');
+      await dedicatedCheckbox.check();
+      assert.equal(await dedicatedCheckbox.isChecked(), true);
       await page.getByText('Número vinculado ao Desapega (robô)').waitFor({ state: 'visible' });
 
       // Persona 6: validação ao tentar parear sem número
@@ -338,6 +340,7 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
 
       await page.reload({ waitUntil: 'networkidle' });
       await page.getByRole('button', { name: 'Configurações' }).click();
+      await page.locator('select.select').first().waitFor({state:'visible'});
       const selectedMode = await page.locator('select.select').first().inputValue();
       assert.equal(
         selectedMode,

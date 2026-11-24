@@ -1,4 +1,4 @@
-﻿<#
+﻿﻿<#
 .SYNOPSIS
   Gera o instalador Windows (releases/Desapega-Setup.exe) do Desapega Hybrid.
 #>
@@ -16,21 +16,18 @@ node scripts/build-sidecar.mjs
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao empacotar sidecar.' }
 
 Write-Host '=== 3/4 Configurando ambiente MSVC, Windows SDK e NSIS ===' -ForegroundColor Cyan
-$MsvcBin = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64'
-$MsvcLib = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\lib\x64'
-$MsvcInc = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\include'
-
-$WinSdkVer = '10.0.26100.0'
-$WinSdkBin = "C:\Program Files (x86)\Windows Kits\10\bin\$WinSdkVer\x64"
-$WinSdkLibUm = "C:\Program Files (x86)\Windows Kits\10\Lib\$WinSdkVer\um\x64"
-$WinSdkLibUcrt = "C:\Program Files (x86)\Windows Kits\10\Lib\$WinSdkVer\ucrt\x64"
-$WinSdkInc = "C:\Program Files (x86)\Windows Kits\10\Include\$WinSdkVer"
-$NsisBin = 'C:\Program Files (x86)\NSIS'
-
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+$env:PATH = "$cargoBin;$env:PATH"
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path $vswhere)) { throw 'Visual Studio Build Tools com C++ precisa estar instalado.' }
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vs) { throw 'Ferramentas MSVC x64 não encontradas.' }
+$devshell = Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+if (-not (Test-Path $devshell)) { throw 'Visual Studio DevShell não encontrado.' }
+Import-Module $devshell
+Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'MSVC não disponível.' }
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
-$env:PATH = "$MsvcBin;$WinSdkBin;$NsisBin;$env:PATH"
-$env:LIB = "$MsvcLib;$WinSdkLibUm;$WinSdkLibUcrt;$env:LIB"
-$env:INCLUDE = "$MsvcInc;$WinSdkInc\ucrt;$WinSdkInc\um;$WinSdkInc\shared;$env:INCLUDE"
 
 Write-Host '=== 4/4 Compilando Tauri v2 e instalador NSIS ===' -ForegroundColor Cyan
 npx tauri build --target x86_64-pc-windows-msvc

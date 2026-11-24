@@ -285,11 +285,13 @@ test('worker: pausa/retomada persistente, recuperação pós-queda e anti-duplic
       store.claimNextJob();
       assert.equal(store.getJob(j1.id).status, 'running');
 
+      // Synthetic authorized adapter; no external platform action.
+      store.setSetting('homologation.platforms',{olx:{homologatedOperations:['publish']}});
       const worker = createWorker({
         store,
         config: { livePublishingEnabled: true },
         handlers: {
-          checkExistingListing: async () => ({ externalUrl: 'https://www.olx.com.br/item/999' }),
+          checkExistingListing: async () => ({ verified:true, externalUrl: 'https://www.olx.com.br/item/999' }),
           publishListing: async () => {
             throw new Error('Não deveria publicar duplicado quando pré-checagem encontra anúncio!');
           },

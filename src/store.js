@@ -695,7 +695,7 @@ export class Store {
 
   // ==================== FILA DE TAREFAS (JOBS) ====================
 
-  addPrepareJob(productId, platform) {
+  addPrepareJob(productId, platform, {publishRequested=false}={}) {
     getPlatform(platform);
     if (platform === 'lab') throw new Error('Use OLX ou Facebook na preparação de anúncios.');
     if (!this.getProduct(productId)) throw new Error('Produto não encontrado.');
@@ -705,7 +705,7 @@ export class Store {
       platform,
       kind: 'prepare-listing',
       idempotencyKey: key,
-      payload: {},
+      payload: {publishRequested:publishRequested===true},
     });
   }
 

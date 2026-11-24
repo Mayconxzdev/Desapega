@@ -76,7 +76,7 @@ export function isAllowedUrl(platformId, address) {
       (url.port === labPort || url.port === '')
     );
   }
-  if (url.protocol !== 'https:') return false;
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
   return platform.allowedHosts.some(
     (host) => url.hostname === host || url.hostname.endsWith(`.${host}`)
   );

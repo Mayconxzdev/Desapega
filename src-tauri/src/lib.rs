@@ -3,7 +3,7 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem};
@@ -18,7 +18,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const SIDECAR_PORT: u16 = 4177;
 
-struct SidecarState(Mutex<Option<Child>>);
+struct SidecarState(Mutex<Option<Child>>, AtomicBool);
 
 /// Retorna o diretório de dados padrão no Windows (`%LOCALAPPDATA%\Desapega`).
 fn get_data_dir() -> PathBuf {
@@ -141,6 +141,7 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<Child, String> {
 
 /// Encerra a árvore de processos do sidecar com segurança (evita bloqueio de .exe na desinstalação/atualização).
 fn kill_sidecar(state: &SidecarState) {
+    state.1.store(true, Ordering::SeqCst);
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut child) = guard.take() {
             let pid = child.id();
@@ -158,6 +159,58 @@ fn kill_sidecar(state: &SidecarState) {
             let _ = child.wait();
         }
     }
+}
+
+/// Bounded restart of the owned sidecar, never an arbitrary process using the port.
+fn supervise_sidecar(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut failures = 0u32;
+        let mut healthy_since = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            let state = app.state::<SidecarState>();
+            if state.1.load(Ordering::SeqCst) { break; }
+            let mut guard = match state.0.lock() {
+                Ok(guard) => guard,
+                Err(_) => break,
+            };
+            if state.1.load(Ordering::SeqCst) { break; }
+            if let Some(child) = guard.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => {
+                        if healthy_since.elapsed() > Duration::from_secs(120) { failures = 0; }
+                        continue;
+                    },
+                    Ok(Some(_)) => { *guard = None; },
+                    Err(e) => {
+                        log_boot(&get_data_dir(), &format!("supervisor wait error: {}",e));
+                        break;
+                    }
+                }
+            }
+            if failures >= 3 {
+                log_boot(&get_data_dir(), "supervisor stopped: restart limit reached");
+                let _ = app.emit("sidecar-recovery-failed", ());
+                break;
+            }
+            // Do not interfere with another application listening on this port.
+            let addr: SocketAddr = ([127,0,0,1], SIDECAR_PORT).into();
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+                log_boot(&get_data_dir(), "supervisor stopped: local port occupied");
+                break;
+            }
+            failures += 1;
+            match spawn_sidecar(&app) {
+                Ok(child) => {
+                    *guard = Some(child);
+                    healthy_since = std::time::Instant::now();
+                    log_boot(&get_data_dir(), &format!("supervisor restarted sidecar attempt {}",failures));
+                    wait_and_navigate(app.clone());
+                },
+                Err(e) => log_boot(&get_data_dir(), &format!("supervisor restart failed: {}",e)),
+            }
+        }
+    });
 }
 
 /// Aguarda o servidor HTTP local ficar pronto antes de navegar a WebView.
@@ -239,7 +292,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .manage(SidecarState(Mutex::new(None)))
+        .manage(SidecarState(Mutex::new(None), AtomicBool::new(false)))
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
@@ -262,6 +315,8 @@ pub fn run() {
                     eprintln!("[desapega-tauri] {}", err);
                 }
             }
+
+            supervise_sidecar(app.handle().clone());
 
             // Configura ícone e menu na bandeja do sistema (System Tray)
             let open_item = MenuItem::with_id(app, "open", "Abrir Desapega", true, None::<&str>)?;

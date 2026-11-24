@@ -9,6 +9,7 @@ import { now } from '../utils.js';
 export const DEFAULT_MODEL_CATALOG = Object.freeze([
   {
     id: 'qwen3.5-0.8b',
+    runtimeTags: ['qwen3.5:0.8b-q4_K_M','qwen3.5:0.8b'],
     family: 'qwen3.5',
     revision: '2026.04-r1',
     license: 'Apache-2.0',
@@ -22,6 +23,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'lfm3-1.7b',
+    runtimeTags: ['lfm3:1.7b-q4_K_M','lfm3:1.7b'],
     family: 'lfm3',
     revision: '2026.03-r1',
     license: 'LFM Open v1.0',
@@ -35,6 +37,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'qwen3.5-2b',
+    runtimeTags: ['qwen3.5:2b-q4_K_M','qwen3.5:2b'],
     family: 'qwen3.5',
     revision: '2026.04-r1',
     license: 'Apache-2.0',
@@ -48,6 +51,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'gemma-4-e2b',
+    runtimeTags: ['gemma4:e2b'],
     family: 'gemma-4',
     revision: '2026.04-r1',
     license: 'Gemma',
@@ -74,6 +78,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'qwen3.5-4b',
+    runtimeTags: ['qwen3.5:4b-q4_K_M','qwen3.5:4b'],
     family: 'qwen3.5',
     revision: '2026.04-r1',
     license: 'Apache-2.0',
@@ -87,6 +92,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'gemma-4-e4b',
+    runtimeTags: ['gemma4:e4b'],
     family: 'gemma-4',
     revision: '2026.04-r1',
     license: 'Gemma',
@@ -100,6 +106,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'qwen3.5-9b',
+    runtimeTags: ['qwen3.5:9b-q4_K_M','qwen3.5:9b'],
     family: 'qwen3.5',
     revision: '2026.04-r1',
     license: 'Apache-2.0',

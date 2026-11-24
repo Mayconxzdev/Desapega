@@ -4,7 +4,7 @@ import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 
 export function SettingsView({ data, onRefresh }) {
-  const [aiMode, setAiMode] = useState('auto');
+  const [aiMode, setAiMode] = useState(null);
   const [cloudProvider, setCloudProvider] = useState('openai');
   const [cloudKey, setCloudKey] = useState('');
   const [cloudOptIn, setCloudOptIn] = useState(false);
@@ -21,9 +21,9 @@ export function SettingsView({ data, onRefresh }) {
     api.aiStatus().then((res) => {
       setAiInfo(res);
       const modeVal = res?.preferredMode ?? res?.mode;
-      if (modeVal) setAiMode(modeVal);
+      setAiMode(modeVal || 'auto');
       if (typeof res?.cloudOptIn === 'boolean') setCloudOptIn(res.cloudOptIn);
-    }).catch(() => {});
+    }).catch((error) => setErr(error.message || 'Não foi possível carregar as configurações de IA.'));
     api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
     api.listBackups().then((res) => setBackups(Array.isArray(res) ? res : res?.backups || [])).catch(() => {});
 
@@ -36,6 +36,7 @@ export function SettingsView({ data, onRefresh }) {
 
   async function handleSaveAi(e) {
     e.preventDefault();
+    if (!aiMode) return;
     setErr('');
     setMsg('');
     try {
@@ -133,13 +134,13 @@ export function SettingsView({ data, onRefresh }) {
           </div>
           <div className="field">
             <label>Modo de operação</label>
-            <select className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
+            {aiMode === null ? <span role="status">Carregando configuração...</span> : <select className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
               <option value="auto">Automático (detecta Ollama / LM Studio / fallback)</option>
               <option value="ollama">Ollama local (localhost:11434)</option>
               <option value="lmstudio">LM Studio local (localhost:1234)</option>
               <option value="cloud">Nuvem (OpenAI / Gemini / Anthropic)</option>
               <option value="deterministic">Sem IA (Modo determinístico offline)</option>
-            </select>
+            </select>}
           </div>
           <label className="row" style={{ fontSize: 13 }}>
             <input

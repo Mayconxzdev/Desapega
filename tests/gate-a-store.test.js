@@ -101,6 +101,8 @@ test('Gate C.1/C.4: persistência de operations, capabilities, outbox, circuit b
 
     // WorkerQueue: falha de rede em publish-listing vai para awaiting_verification e reconcilia antes de republicar
     let publishCalls = 0;
+    // Synthetic authorized adapter; no external platform action.
+    store.setSetting('homologation.platforms',{olx:{homologatedOperations:['publish']}});
     const worker = createWorker({
       store,
       config: { livePublishingEnabled: true },
