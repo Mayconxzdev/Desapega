@@ -6,8 +6,8 @@ import { HybridAutomationEngine, detectSecurityChallenge } from '../automation/r
 import { classifyBrowserFailure } from '../automation/browser-manager.js';
 import { replaySteps } from '../browser/replay.js';
 import {validatePublishProcedure} from '../browser/publish-procedure.js';
-import {readSellerInbox,sendVerifiedReply} from './conversation-runtime.js';
-import {updateVerifiedAvailability} from './availability-runtime.js';
+import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
+import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
 import { listingIdentity, verifyListingCard } from './listing-evidence.js';
 
 export const CONNECT_STATES = Object.freeze({
@@ -542,6 +542,27 @@ export class MarketplaceAdapter {
    * Sessão de trabalho autenticada, exclusiva e restrita à operação autorizada.
    * O chamador não pode fornecer uma URL arbitrária nem ativar homologação via payload.
    */
+  // Strictly read-only: positive evidence may resolve uncertainty, never absence or retry.
+  async verifyExternalOperation(operation, opts = {}) {
+    const allowed=opts.authorization;
+    if(!['publish','sendMessage','updateAvailability'].includes(operation)||
+      !allowed?.livePublishingEnabled||!allowed?.homologatedOperations?.includes(operation))return {verified:false};
+    const statePath=opts.storageStatePath ?? path.join(this.dataDir,'sessions',this.platform.id+'.state.enc');
+    if(!fs.existsSync(statePath))return {verified:false};
+    const state=await this.#loadEncryptedStorageState(statePath);
+    const {result}=await this.engine.withSession(this.platform.id,async({page})=>{
+      await page.goto(this.platform.sellingUrl,{waitUntil:'domcontentloaded',timeout:30000});
+      if(!isAllowedUrl(this.platform.id,page.url())||(await detectSecurityChallenge(page)).detected||!await this.#hasAuthIndicator(page))return {verified:false};
+      if(operation==='publish'){
+        const confirmed=verifyListingCard({platform:this.platform.id,expectedUrl:opts.listingUrl,title:opts.title,priceCents:opts.priceCents,cards:await this.collectListingEvidence(page)});
+        return confirmed?{verified:true,externalUrl:confirmed.url}:{verified:false};
+      }
+      if(operation==='sendMessage')return inspectVerifiedReply({page,platform:this.platform.id,...opts});
+      return inspectVerifiedAvailability({page,platform:this.platform.id,...opts});
+    },{headless:false,owner:'reconcile',storageState:state,privateSession:true});
+    return result||{verified:false};
+  }
+
   async runAuthenticatedOperation(operation, opts = {}) {
     const supported = new Set(['publish', 'readInbox', 'sendMessage', 'updateAvailability', 'editListing']);
     if (!supported.has(operation)) throw new Error('Operação não suportada');

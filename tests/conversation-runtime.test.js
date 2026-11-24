@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {readSellerInbox,sendVerifiedReply} from '../src/platforms/conversation-runtime.js';
+import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from '../src/platforms/conversation-runtime.js';
 test('OLX e Facebook: inbox e resposta com ID, vínculo, ledger e eco em navegador real (rotas locais interceptadas)',async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try {
@@ -22,6 +22,12 @@ test('OLX e Facebook: inbox e resposta com ID, vínculo, ledger e eco em navegad
   assert.equal(rejected.status,'assisted_required');assert.equal(wrong,0);
   const sent=await sendVerifiedReply({page,platform,threadId:thread,listingUrl:listing,sourceMessageId:'msg0001',text:'Sim.',beforeCommit:()=>ledger++});
   assert.equal(sent.status,'sent');assert.equal(sent.messageExternalId,'msg0002');assert.equal(ledger,1);
+  // Preserve the DOM on the next navigation so the read-only verifier sees the existing effect.
+  const after=await page.content();
+  await page.unroute('**/*');
+  await page.route('**/*',r=>r.request().url()===thread?r.fulfill({contentType:'text/html; charset=utf-8',body:after}):r.abort());
+  assert.equal((await inspectVerifiedReply({page,platform,threadId:thread,listingUrl:listing,sourceMessageId:'msg0001',text:'Sim.'})).verified,true);
+  assert.equal((await inspectVerifiedReply({page,platform,threadId:thread,listingUrl:listing,sourceMessageId:'msg0001',text:'Diferente'})).verified,false);
   await page.close();
  }
  } finally{await browser.close();}

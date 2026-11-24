@@ -169,6 +169,33 @@ export function createApplication(config = appConfig(), deps = {}) {
   };
 
   const workerHandlers = {
+    async verifyOperation(job) {
+      if(job.platform==='lab')return {verified:false};
+      const operation={'publish-listing':'publish','reply-buyer':'sendMessage','update-listing':'updateAvailability'}[job.kind];
+      if(!operation)return {verified:false};
+      const ops=store.getSetting('homologation.platforms',{})?.[job.platform]?.homologatedOperations;
+      if(!config.livePublishingEnabled||!ops?.includes(operation)||store.getAccount(job.platform)?.status!=='connected')return {verified:false};
+      const evidence=store.listEvidence({entityType:'job',entityId:job.id,limit:100});
+      const commit=evidence.find(e=>e.action==='commit-started');
+      if(!commit)return {verified:false};
+      const opts={storageStatePath:store.getAccountSession(job.platform)?.storageStatePath,authorization:{livePublishingEnabled:true,homologatedOperations:ops}};
+      if(operation==='publish'){
+        const proof=evidence.find(e=>e.action==='publish-listing'&&e.details?.externalUrl);
+        if(!proof||!commit.details?.title||!Number.isSafeInteger(commit.details?.priceCents))return {verified:false};
+        Object.assign(opts,{listingUrl:proof.details.externalUrl,title:commit.details.title,priceCents:commit.details.priceCents});
+      }else if(operation==='sendMessage'){
+        const conv=store.getConversation(job.payload?.conversationId);
+        const listing=conv?.listingId?store.getListing(conv.listingId):null;
+        if(!conv||!listing||conv.platform!==job.platform||listing.platform!==job.platform||listing.productId!==job.productId)return {verified:false};
+        Object.assign(opts,{threadId:conv.externalId,listingUrl:listing.externalUrl,sourceMessageId:job.payload?.sourceMessageId,text:job.payload?.body});
+      }else{
+        const listing=store.getListing(job.payload?.listingId);
+        if(!listing||listing.platform!==job.platform||listing.productId!==job.productId)return {verified:false};
+        Object.assign(opts,{listingUrl:listing.externalUrl,availability:job.payload?.availability});
+      }
+      const adapter=getAdapter(job.platform);
+      return typeof adapter.verifyExternalOperation==='function'?adapter.verifyExternalOperation(operation,opts):{verified:false};
+    },
     async publishListing(job, { product, draft }) {
       const skill = job.payload?.skillId ? store.getSkill(job.payload.skillId) :
         store.listSkills({platform:job.platform,operation:'publish'}).find(s=>s.status==='reviewed');
@@ -176,7 +203,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
       return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,
-        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id}});}});
+        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents}});}});
     },
     async syncInbox(job) {
       const result = await runOperation(job,'readInbox');
@@ -227,6 +254,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   let workerTimer = null;
   let syncTimer = null;
   let workerBusy = false;
+  let nextReconciliationAt=0;
 
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
   whatsapp.onMessage(async (msg) => {
@@ -935,6 +963,10 @@ export function createApplication(config = appConfig(), deps = {}) {
                 if(!worker.isPaused()) {
                   worker.promotePendingPublications?.();
                   await worker.processAll(5);
+                  if(Date.now()>=nextReconciliationAt){
+                    nextReconciliationAt=Date.now()+60_000;
+                    await worker.reconcileAwaitingVerification?.({limit:2});
+                  }
                 }
               } catch {
                 // erro já registrado no job/store

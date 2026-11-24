@@ -43,3 +43,12 @@ export async function updateVerifiedAvailability({page,platform,listingUrl,listi
  const verified=!!confirmed&&states[availability].test((await statusOf(confirmed)).trim());
  return {status:verified?'availability_updated':'awaiting_verification',verified,listingId,availability};
 }
+
+/** Read-only confirmation: lack of a card is not proof of absence. */
+export async function inspectVerifiedAvailability({page,platform,listingUrl,availability}){
+ if(!states[availability]||!listingIdentity(platform,listingUrl))return {verified:false};
+ const expected=new URL(getPlatform(platform).sellingUrl),actual=new URL(page.url());
+ if(actual.origin!==expected.origin||actual.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'')||(await detectSecurityChallenge(page)).detected)return {verified:false};
+ const card=await findCard(page,platform,listingUrl);
+ return {verified:!!card&&states[availability].test((await statusOf(card)).trim())};
+}

@@ -112,8 +112,11 @@ export class WorkerQueue {
    * Reconcilia tarefas em `awaiting_verification` antes de qualquer retentativa,
    * evitando republicação ou reenvio duplicado após queda de rede.
    */
-  async reconcileAwaitingVerification() {
-    const waiting = this.store.listJobs({ status: 'awaiting_verification' });
+  async reconcileAwaitingVerification({limit=Infinity}={}) {
+    const all=this.store.listJobs({status:'awaiting_verification'});
+    const start=(this._reconciliationCursor||0)%Math.max(1,all.length);
+    const waiting=[...all.slice(start),...all.slice(0,start)].slice(0,limit);
+    this._reconciliationCursor=(start+waiting.length)%Math.max(1,all.length);
     const reconciled = [];
     for (const job of waiting) {
       let alreadyDone = false;
@@ -156,8 +159,14 @@ export class WorkerQueue {
           if (draft) this.store.updateListingStatus(draft.id, 'published', externalUrl);
           this.store.setJobStatus(job.id, 'published');
         } else {
+          if(job.kind==='update-listing'){
+            const listing=this.store.getListing(job.payload?.listingId);
+            const target=job.payload?.availability==='active'?'published':job.payload?.availability;
+            if(listing&&listing.platform===job.platform&&listing.productId===job.productId&&['published','paused','sold'].includes(target))this.store.updateListingStatus(listing.id,target);
+          }
           this.store.setJobStatus(job.id, 'completed');
         }
+        this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled',status:'verified',details:{platform:job.platform,externalUrl}});
         reconciled.push({ job: this.store.getJob(job.id), outcome: 'verified_done' });
       } else if (confirmedAbsent) {
         this.store.setJobStatus(job.id, 'queued', 'Ausência da ação anterior confirmada pelo verificador.');

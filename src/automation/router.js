@@ -346,7 +346,7 @@ export class HybridAutomationEngine {
       owner: options.owner ?? 'session',
     });
 
-    const authSession=options.owner==='connectAccount';
+    const authSession=options.owner==='connectAccount'||options.privateSession===true;
     const tracingActive = !authSession && Boolean(context.tracing && typeof context.tracing.start === 'function');
     if (tracingActive) {
       await context.tracing

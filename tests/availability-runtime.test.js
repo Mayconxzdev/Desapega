@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {updateVerifiedAvailability} from '../src/platforms/availability-runtime.js';
+import {updateVerifiedAvailability,inspectVerifiedAvailability} from '../src/platforms/availability-runtime.js';
 import {getPlatform} from '../src/platforms/registry.js';
 test('disponibilidade só atualiza após recarregar e confirmar anúncio exato nas duas plataformas',async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
@@ -24,6 +24,8 @@ test('disponibilidade só atualiza após recarregar e confirmar anúncio exato n
  assert.equal(r.verified,true);assert.equal(ledger,1);
  const again=await updateVerifiedAvailability({page,platform,listingUrl:listing,listingId:'local1',availability:'sold',beforeCommit:()=>ledger++});
  assert.equal(again.deduplicated,true);assert.equal(ledger,1);
+ assert.equal((await inspectVerifiedAvailability({page,platform,listingUrl:listing,availability:'sold'})).verified,true);
+ assert.equal((await inspectVerifiedAvailability({page,platform,listingUrl:listing,availability:'active'})).verified,false);
  await page.close();
  }
  }finally{await browser.close();}

@@ -82,3 +82,15 @@ export async function sendVerifiedReply({page,platform,threadId,listingUrl,sourc
  }
  return {status:'awaiting_verification',verified:false,reason:'Envio sem eco com novo identificador.'};
 }
+
+/** Reconcile the effect only when the original message and exact subsequent reply are present. */
+export async function inspectVerifiedReply({page,platform,threadId,listingUrl,sourceMessageId,text}){
+ const thread=conversationUrl(platform,threadId),listing=listingIdentity(platform,listingUrl);
+ const body=String(text||'').trim();
+ if(!thread||!listing||!validMessageId.test(sourceMessageId||'')||!body)return {verified:false};
+ const state=await openThread(page,platform,thread);
+ if(!state||state.listingUrl!==listing.url)return {verified:false};
+ const i=state.messages.findIndex(m=>m.id===sourceMessageId&&m.sender==='buyer');
+ const reply=i>=0?state.messages[i+1]:null;
+ return reply?.sender==='seller'&&reply.text===body ? {verified:true,messageExternalId:reply.id} : {verified:false};
+}
