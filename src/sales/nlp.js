@@ -2,7 +2,7 @@ import { now } from '../utils.js';
 import {createHash} from 'node:crypto';
 import {decideOffer,matchOffer} from './approval-runtime.js';
 import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice,sellerDecisionAmount} from './seller-intake.js';
-import {confirmProductSale,requestAvailability,availabilityIntent} from './inventory-runtime.js';
+import {confirmProductSale,requestAvailability,availabilityIntent,setPublicationHold,isPublicationHeld} from './inventory-runtime.js';
 import {requestProductPrice} from './edit-requests.js';
 
 /**
@@ -406,12 +406,15 @@ export class SalesNlpProcessor {
       const availability=intent==='pause_listings'?'paused':'active';
       const listings=this.store.listListings().filter(l=>l.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+l.productId,false));
       const model=extractProductFields(cleanText).model;
-      const selected=model?listings.filter(l=>String(this.store.getProduct(l.productId)?.title||'').toLowerCase().includes(model.toLowerCase())):listings;
+      const target=model?this.store.listProducts().filter(p=>!this.store.getSetting('sales.confirmed-sold.'+p.id,false)&&String(p.model||p.title).toLowerCase()===model.toLowerCase()):[];
+      if(model&&target.length!==1)return {ok:false,action:'clarification_needed',reply:'Informe um aparelho único para pausar ou retomar.'};
+      setPublicationHold(this.store,availability==='paused',model?target[0].id:null);
+      const selected=(model?listings.filter(l=>l.productId===target[0].id):listings).filter(l=>availability!=='active'||!isPublicationHeld(this.store,l.productId));
       const eligible=selected.filter(l=>{const desired=availabilityIntent(this.store,l.id)?.availability;return availability==='paused'?l.status!=='paused'||desired==='active':l.status==='paused'||desired==='paused';});
       const changes=eligible.map(l=>requestAvailability(this.store,l.id,availability));
       const external=changes.filter(l=>l.jobId).length;
       const pausedCount=changes.length-external;
-      if(availability==='active'&&this.worker?.isPaused?.())this.worker.resume();
+      // Listing controls do not override the independent emergency worker pause.
       return {ok:true,action:availability==='paused'?'listings_paused':'listings_resumed',pausedCount,changes,reply:pausedCount+' alteração(ões) local(is), '+external+' solicitação(ões) externa(s). O estado externo só muda após confirmação.'};
     }
 

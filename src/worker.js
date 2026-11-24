@@ -1,7 +1,7 @@
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
-import {reconcileLatePublication,availabilityJobCurrent} from './sales/inventory-runtime.js';
+import {reconcileLatePublication,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
 import {editJobCurrent,applyVerifiedEdit} from './sales/edit-requests.js';
 
 const SUPPORTED_KINDS = new Set([
@@ -263,7 +263,7 @@ export class WorkerQueue {
   async processNext() {
     if (this.isPaused()) return null;
 
-    const job = this.store.claimNextJob({eligible:j=>!this.isCircuitOpen(j.platform,j.kind)});
+    const job = this.store.claimNextJob({eligible:j=>!this.isCircuitOpen(j.platform,j.kind)&&!(j.kind==='publish-listing'&&(isPublicationHeld(this.store,j.productId)||this.store.getListingByProductAndPlatform(j.productId,j.platform)?.status==='paused'))});
     if (!job) {
       const deferred=this.store.listJobs({status:'queued'}).find(j=>this.isCircuitOpen(j.platform,j.kind));
       return deferred ? {job:deferred,circuitOpen:true,reason:'Aguardando recuperação do executor.'} : null;
@@ -335,7 +335,7 @@ export class WorkerQueue {
     if (this.isPaused() || !this.config.livePublishingEnabled) return [];
     const promoted=[];
     for(const job of this.store.listJobs({status:'prepared',kind:'prepare-listing'})){
-      if(job.payload?.publishRequested!==true)continue;
+      if(job.payload?.publishRequested!==true||isPublicationHeld(this.store,job.productId))continue;
       const product=this.store.getProduct(job.productId);
       const listing=this.store.getListingByProductAndPlatform(job.productId,job.platform);
       if(!product?.photos?.length||!listing||!['draft','prepared'].includes(listing.status)||listing.externalUrl)continue;
@@ -380,14 +380,14 @@ export class WorkerQueue {
     // A seller's explicit publish command starts both approved workflows automatically.
     // Readiness is established separately; never promote an unhomologated adapter.
     let publicationJob=null;
-    if (job.payload?.publishRequested===true && listing.status!=='paused'&&listing.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+product.id,false)&&this._isOperationAllowed(job.platform,'uploadPhotos',{})&&this._isOperationAllowed(job.platform,'publish',{}) &&
+    if (job.payload?.publishRequested===true && !isPublicationHeld(this.store,product.id) && listing.status!=='paused'&&listing.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+product.id,false)&&this._isOperationAllowed(job.platform,'uploadPhotos',{})&&this._isOperationAllowed(job.platform,'publish',{}) &&
         this.store.getAccount(job.platform)?.status==='connected' && product.photos.length &&
         this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed')) {
       publicationJob=this.store.addJob({productId:product.id,platform:job.platform,kind:'publish-listing',
         idempotencyKey:`publish-intent:${product.id}:${job.platform}`,payload:{approved:true}});
     }
     if(job.payload?.publishRequested===true && !publicationJob){
-      const reason=this.store.getAccount(job.platform)?.status!=='connected'?'Conta não conectada.':
+      const reason=isPublicationHeld(this.store,product.id)?'Publicações pausadas pelo vendedor.':this.store.getAccount(job.platform)?.status!=='connected'?'Conta não conectada.':
         !this._isOperationAllowed(job.platform,'publish',{})?'Publicação automática ainda não habilitada/homologada.':
         !product.photos.length?'Fotos necessárias.':'Procedimento de publicação ainda não validado.';
       this.store.recordEvidence({entityType:'listing',entityId:listing.id,action:'publish-pending',status:'needs_attention',details:{platform:job.platform,reason}});
@@ -402,6 +402,7 @@ export class WorkerQueue {
 
     // Pré-checagem local para evitar anúncio duplicado na mesma plataforma.
     const existingLocal = this.store.getListingByProductAndPlatform(product.id, job.platform);
+    if(isPublicationHeld(this.store,product.id)){this.store.setJobStatus(job.id,'queued','Publicações pausadas pelo vendedor.');return {job:this.store.getJob(job.id),skipped:true};}
     if (this.store.getSetting('sales.confirmed-sold.'+product.id,false) ||
         ['paused','sold'].includes(existingLocal?.status)) {
       this.store.setJobStatus(job.id,'cancelled','Produto vendido ou anúncio pausado; publicação cancelada.');
@@ -418,6 +419,7 @@ export class WorkerQueue {
       if (remoteExisting?.verified === true && remoteExisting?.externalUrl) {
         const draft = existingLocal || this.store.saveListingDraft(product.id, job.platform, product);
         const updated = this.store.updateListingStatus(draft.id, 'published', remoteExisting.externalUrl);
+        reconcileLatePublication(this.store,updated);
         this.store.setJobStatus(job.id, 'published');
         this.store.recordEvidence({
           entityType: 'listing',

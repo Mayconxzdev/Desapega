@@ -30,7 +30,7 @@ import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
-import {requestAvailability,availabilityJobCurrent} from './sales/inventory-runtime.js';
+import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
@@ -197,7 +197,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
       return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,
-        beforeCommit:async()=>{if(store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents}});}});
+        beforeCommit:async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents}});}});
     },
     async syncInbox(job) {
       const result = await runOperation(job,'readInbox');

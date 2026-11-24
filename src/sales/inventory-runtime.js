@@ -2,6 +2,13 @@ const key=id=>'sales.availability.'+id;
 const saleKey=id=>'sales.confirmed-sold.'+id;
 const saleRecordKey=id=>'sales.sale-record.'+id;
 const states={active:'published',paused:'paused',sold:'sold'};
+const holdKey=productId=>productId?'sales.publication-hold.'+productId:'sales.publication-hold';
+export function isPublicationHeld(store,productId){return Boolean(store.getSetting(holdKey(null),false)||(productId&&store.getSetting(holdKey(productId),false)));}
+export function setPublicationHold(store,held,productId=null){
+ if(productId&&!store.getProduct(productId))throw Error('Produto não encontrado.');
+ store.setSetting(holdKey(productId),Boolean(held));
+ store.audit('sales.publication.hold',{productId,held:Boolean(held)});
+}
 export function availabilityIntent(store,id){return store.getSetting(key(id),null);}
 export function requestAvailability(store,listingId,availability,{reason='seller',force=false}={}){
  if(!Object.hasOwn(states,availability))throw Error('Disponibilidade inválida.');
@@ -53,7 +60,7 @@ export function confirmProductSale(store,productId,{soldPlatform=null}={}){
 // A publish may finish after the seller has confirmed the sale; never leave that listing active.
 export function reconcileLatePublication(store,listing){
  if(!store.getSetting(saleKey(listing.productId),false)){
-  if(availabilityIntent(store,listing.id)?.availability==='paused')return requestAvailability(store,listing.id,'paused',{reason:'late-publication-after-pause',force:true});
+  if(isPublicationHeld(store,listing.productId)||availabilityIntent(store,listing.id)?.availability==='paused')return requestAvailability(store,listing.id,'paused',{reason:'late-publication-after-pause',force:true});
   return null;
  }
  const record=store.getSetting(saleRecordKey(listing.productId),null);
