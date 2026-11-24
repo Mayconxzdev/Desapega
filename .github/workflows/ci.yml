@@ -166,7 +166,7 @@ jobs:
         run: npm ci 2>&1 | tee qa-ci/npm.log
         shell: bash
       - name: Testar núcleo portátil de resiliência
-        run: node --test tests/phase1-supervisor.test.js 2>&1 | tee qa-ci/core.log
+        run: node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js tests/phase1-browser-lock.test.js tests/hybrid3-ai.test.js 2>&1 | tee qa-ci/core.log
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()

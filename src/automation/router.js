@@ -1,3 +1,6 @@
+import os from 'node:os';
+import { RecoveryCoordinator } from './recovery-coordinator.js';
+import { isAllowedUrl } from '../platforms/registry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserCapabilityManager, classifyBrowserFailure } from './browser-manager.js';
@@ -211,7 +214,8 @@ export class HybridAutomationEngine {
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
-    const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? 16);
+    this.recoveryCoordinator = new RecoveryCoordinator();
+    const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? os.totalmem()/1024**3);
     this.lowMemoryProfile = ramGb <= 8;
     this.hardwareProfile = {
       ramGb,
@@ -474,7 +478,7 @@ export class HybridAutomationEngine {
     if (typeof page?.locator !== 'function') return false;
     try {
       const dismissBtn = page.locator(
-        '[role="dialog"] button[aria-label*="fechar" i], [role="dialog"] button[aria-label*="close" i], [aria-modal="true"] button:has-text("Fechar"), [aria-modal="true"] button:has-text("Aceitar")'
+        '[role="dialog"] button[aria-label*="fechar" i], [role="dialog"] button[aria-label*="close" i], [aria-modal="true"] button:has-text("Fechar")'
       );
       if (dismissBtn && typeof dismissBtn.count === 'function' && (await dismissBtn.count()) === 1) {
         await dismissBtn.click({ timeout: 3000 });
@@ -506,7 +510,9 @@ export class HybridAutomationEngine {
     step,
     { platform = 'unknown', expectedUrl = null, onSkillHealed = null } = {}
   ) {
-    // Verificar desafios antes de qualquer localizador, inclusive os já conhecidos.
+    // Verificar domínio e desafios antes de qualquer localizador.
+    if (['olx','facebook','lab'].includes(platform) && typeof page?.url==='function' && !isAllowedUrl(platform,page.url()))
+      throw new Error('Navegação fora do domínio permitido');
     const security = await detectSecurityChallenge(page);
     if (security.detected) {
       const error = new Error(security.reason);
@@ -515,7 +521,7 @@ export class HybridAutomationEngine {
       throw error;
     }
     // Camada 1A: Seletor curado em cache
-    if (step.healedSelector) {
+    if (step.healedSelector && !step.critical) {
       for (const { locator } of buildLocatorCandidates(page, step.healedSelector)) {
         if ((await locator.count()) === 1) {
           return { locator, usedAi: false, healed: false, source: 'cached_healed', tier: 'deterministic' };
@@ -539,7 +545,7 @@ export class HybridAutomationEngine {
       throw err;
     }
 
-    if (problem.type === PROBLEM_TYPES.MODAL_OBSTRUCTION) {
+    if (!step.critical && problem.type === PROBLEM_TYPES.MODAL_OBSTRUCTION) {
       const dismissed = await this.dismissSafeModal(page);
       if (dismissed) {
         for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
@@ -550,8 +556,10 @@ export class HybridAutomationEngine {
       }
     }
 
-    if (problem.type === PROBLEM_TYPES.NAVIGATION_ERROR && expectedUrl) {
+    if (!step.critical && problem.type === PROBLEM_TYPES.NAVIGATION_ERROR && expectedUrl) {
+      if (['olx','facebook','lab'].includes(platform) && !isAllowedUrl(platform,expectedUrl)) throw new Error('Destino de recuperação fora do domínio permitido');
       await this.recoverNavigation(page, expectedUrl);
+      if (['olx','facebook','lab'].includes(platform) && !isAllowedUrl(platform,page.url())) throw new Error('Redirecionamento fora do domínio permitido');
       for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
         if ((await locator.count()) === 1) {
           return { locator, usedAi: false, healed: false, source: kind, tier: 'navigation_recovered' };
@@ -560,7 +568,12 @@ export class HybridAutomationEngine {
     }
 
     // Camada 2: Observação semântica (sem chamar IA) usando árvore/atributos do DOM vivo
-    const semanticMatch = await this.#semanticObserveLocator(page, step) || await locateWithTestingLibrary(page,step,platform);
+    // Critical actions may use reviewed exact selectors, not inferred targets.
+    if (step.critical) throw new Error('Elemento crítico não localizado com segurança; revisão necessária.');
+    const semanticMatch = await this.recoveryCoordinator.resolve([
+      {id:'playwright-accessibility',tier:1,resolve:()=>this.#semanticObserveLocator(page,step)},
+      {id:'testing-library-dom',tier:1,resolve:()=>locateWithTestingLibrary(page,step,platform)},
+    ],{platform});
     if (semanticMatch) {
       step.healedSelector = semanticMatch.descriptor;
       if (typeof onSkillHealed === 'function') {
