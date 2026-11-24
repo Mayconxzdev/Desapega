@@ -245,13 +245,10 @@ export class WorkerQueue {
   async processNext() {
     if (this.isPaused()) return null;
 
-    const job = this.store.claimNextJob();
-    if (!job) return null;
-
-    if (this.isCircuitOpen(job.platform, job.kind)) {
-      const reason = `Circuit breaker aberto para ${job.platform}:${job.kind}; tarefa aguardando resfriamento.`;
-      this.store.setJobStatus(job.id, 'queued', reason);
-      return { job: this.store.getJob(job.id), circuitOpen: true, reason };
+    const job = this.store.claimNextJob({eligible:j=>!this.isCircuitOpen(j.platform,j.kind)});
+    if (!job) {
+      const deferred=this.store.listJobs({status:'queued'}).find(j=>this.isCircuitOpen(j.platform,j.kind));
+      return deferred ? {job:deferred,circuitOpen:true,reason:'Aguardando recuperação do executor.'} : null;
     }
 
     try {
@@ -310,6 +307,27 @@ export class WorkerQueue {
     return null;
   }
 
+  // Retain explicit seller intent across a reconnect; never revive a stopped listing.
+  promotePendingPublications() {
+    if (this.isPaused() || !this.config.livePublishingEnabled) return [];
+    const promoted=[];
+    for(const job of this.store.listJobs({status:'prepared',kind:'prepare-listing'})){
+      if(job.payload?.publishRequested!==true)continue;
+      const product=this.store.getProduct(job.productId);
+      const listing=this.store.getListingByProductAndPlatform(job.productId,job.platform);
+      if(!product?.photos?.length||!listing||!['draft','prepared'].includes(listing.status)||listing.externalUrl)continue;
+      if(this.store.getSetting('sales.confirmed-sold.'+job.productId,false))continue;
+      if(this.store.listListings().some(l=>l.productId===job.productId&&l.status==='sold'))continue;
+      if(!this._isOperationAllowed(job.platform,'publish',{})||!this._isOperationAllowed(job.platform,'uploadPhotos',{}))continue;
+      if(this.store.getAccount(job.platform)?.status!=='connected')continue;
+      if(!this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed'))continue;
+      const key='publish-intent:'+job.productId+':'+job.platform;
+      if(this.store.getJobByIdempotencyKey(key)||this.store.listJobs({kind:'publish-listing',platform:job.platform}).some(j=>j.productId===job.productId))continue;
+      promoted.push(this.store.addJob({productId:job.productId,platform:job.platform,kind:'publish-listing',idempotencyKey:key,payload:{approved:true}}));
+    }
+    return promoted;
+  }
+
   async _handlePrepareListing(job) {
     const product = this.store.getProduct(job.productId);
     if (!product) throw new Error('Produto removido');
@@ -359,6 +377,11 @@ export class WorkerQueue {
 
     // Pré-checagem local para evitar anúncio duplicado na mesma plataforma.
     const existingLocal = this.store.getListingByProductAndPlatform(product.id, job.platform);
+    if (this.store.getSetting('sales.confirmed-sold.'+product.id,false) ||
+        ['paused','sold'].includes(existingLocal?.status)) {
+      this.store.setJobStatus(job.id,'cancelled','Produto vendido ou anúncio pausado; publicação cancelada.');
+      return {job:this.store.getJob(job.id),skipped:true};
+    }
     if (existingLocal && existingLocal.status === 'published' && existingLocal.externalUrl) {
       this.store.setJobStatus(job.id, 'published');
       return { job: this.store.getJob(job.id), listing: existingLocal, deduplicated: true };
@@ -653,6 +676,7 @@ export class WorkerQueue {
       const r = await this.processNext();
       if (!r) break;
       results.push(r);
+      if (r.circuitOpen) break;
     }
     return results;
   }

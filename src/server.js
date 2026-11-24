@@ -501,7 +501,11 @@ export function createApplication(config = appConfig(), deps = {}) {
             [...new Set(platformsRequested)].map((p) => store.addPrepareJob(b.productId, p)),
           );
         }
-        if (route === '/api/jobs/run') return json(res, 200, await worker.processAll());
+        if (route === '/api/jobs/run') {
+          if(workerBusy) throw new HttpError('Fila já está em processamento.',409);
+          workerBusy=true;
+          try {return json(res,200,await worker.processAll());} finally {workerBusy=false;}
+        }
         if (route === '/api/teach/start') return json(res, 201, await teach.start(b.platform, b.operation));
         if (route === '/api/teach/stop') return json(res, 200, await teach.stop(b.runId));
 
@@ -928,7 +932,10 @@ export function createApplication(config = appConfig(), deps = {}) {
               workerBusy = true;
               try {
                 await notifications.flush();
-                if(!worker.isPaused()) await worker.processAll(5);
+                if(!worker.isPaused()) {
+                  worker.promotePendingPublications?.();
+                  await worker.processAll(5);
+                }
               } catch {
                 // erro já registrado no job/store
               } finally {
@@ -945,6 +952,7 @@ export function createApplication(config = appConfig(), deps = {}) {
                 const connected = store.listAccounts().filter(a => a.status === 'connected' &&
                   config.livePublishingEnabled && allowed[a.platform]?.homologatedOperations?.includes('readInbox'));
                 for (const acc of connected) {
+                  if(store.listJobs({kind:'sync-inbox',platform:acc.platform}).some(j=>['queued','running'].includes(j.status)))continue;
                   store.addJob({
                     platform: acc.platform,
                     kind: 'sync-inbox',

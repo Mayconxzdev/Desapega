@@ -8,7 +8,7 @@ import {NotificationRuntime} from '../src/sales/notification-runtime.js';
 test('notificação sobrevive a reinício, espera conexão e não duplica entrega',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-notify-'));
  let store=new Store(dir);
- const wa={status:'disconnected',authorizedSellerPhone:'5500000000000',sendMessage:async()=>({messageId:'fixture-id'})};
+ const wa={status:'disconnected',dedicatedMode:true,authorizedSellerPhone:'5500000000000',sendMessage:async()=>({messageId:'fixture-id'})};
  try{
   let rt=new NotificationRuntime({store,whatsapp:wa});
   rt.enqueue('teste','same-key');rt.enqueue('teste','same-key');

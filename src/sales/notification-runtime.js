@@ -11,7 +11,7 @@ export class NotificationRuntime {
   }
   async flush() {
     if(this.busy || this.whatsapp?.status!=='connected') return 0;
-    const target=this.whatsapp.authorizedSellerPhone || (!this.whatsapp.dedicatedMode ? this.whatsapp.connectedPhone : null);
+    const target=this.whatsapp.dedicatedMode ? this.whatsapp.authorizedSellerPhone : this.whatsapp.connectedPhone;
     if(!target) return 0;
     this.busy=true;let count=0;
     try {

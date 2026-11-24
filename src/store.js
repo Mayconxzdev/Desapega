@@ -763,10 +763,13 @@ export class Store {
     return inflateJob(this.db.prepare('SELECT * FROM jobs WHERE idempotency_key = ?').get(key));
   }
 
-  claimNextJob({ kinds = null } = {}) {
+  claimNextJob({ kinds = null, eligible = null } = {}) {
     return this.transaction(() => {
       let row;
-      if (Array.isArray(kinds) && kinds.length > 0) {
+      if (typeof eligible === 'function') {
+        const rows=this.db.prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC").all();
+        row=rows.find(r=>(!kinds?.length||kinds.includes(r.kind))&&eligible(inflateJob(r)));
+      } else if (Array.isArray(kinds) && kinds.length > 0) {
         const placeholders = kinds.map(() => '?').join(',');
         row = this.db
           .prepare(`SELECT id FROM jobs WHERE status = 'queued' AND kind IN (${placeholders}) ORDER BY created_at ASC LIMIT 1`)

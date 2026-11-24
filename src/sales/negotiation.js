@@ -336,6 +336,7 @@ export class NegotiationEngine {
   markProductSold(productId, { soldPlatform = null } = {}) {
     const product = this.store.getProduct(productId);
     if (!product) throw new Error('Produto não encontrado.');
+    this.store.setSetting('sales.confirmed-sold.'+productId,true);
     const listings = this.store.listListings().filter((l) => l.productId === productId);
     const updated = [];
 
