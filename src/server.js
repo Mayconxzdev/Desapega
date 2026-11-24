@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { appConfig, acquireInstanceLock } from './config.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
+import { LocalMcpIntegrations } from './integrations/local-mcp.js';
 import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
@@ -111,6 +112,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
   const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter, store });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
+  const localMcp = new LocalMcpIntegrations({dataDir:config.dataDir,enabled:config.localMcpEnabled===true});
   const whatsapp =
     deps.whatsapp ??
     new WhatsAppChannel({ store, security, dataDir: config.dataDir });
@@ -377,6 +379,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/listings') return json(res, 200, store.listListings());
         if (route === '/api/jobs') return json(res, 200, store.listJobs());
         if (route === '/api/skills') return json(res, 200, store.listSkills());
+        if (route === '/api/integrations/mcp') return json(res, 200, localMcp.status());
         if (route === '/api/teach/active') return json(res, 200, teach.active());
 
         // Diagnósticos e Provisionamento automático
@@ -525,6 +528,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
           return json(res,200,result.value);
         }
+        if (route === '/api/integrations/mcp/probe') return json(res, 200, await localMcp.probe(b.provider));
         if (route === '/api/teach/start') return json(res, 201, await teach.start(b.platform, b.operation));
         if (route === '/api/teach/stop') return json(res, 200, await teach.stop(b.runId));
 
