@@ -44,39 +44,55 @@ export class LocalModelProvisioner {
   }
   async provision({ modelId, requireVision = false, allowDownload = false } = {}) {
     if (this.active) throw new Error('Provisionamento já em execução.');
-    const candidate = this.choose({modelId,requireVision,allowDownload});
-    if (!candidate) return this.record({state:'blocked', reason:'no_compatible_pinned_model'});
-    this.active = candidate;
+    const candidates = this.candidates({modelId,requireVision,allowDownload});
+    if (!candidates.length) return this.record({state:'blocked', reason:'no_compatible_pinned_model'});
+    this.active = candidates[0];
+    let last={state:'blocked',reason:'no_compatible_pinned_model'};
+    let downloadStarted=false;
+    const attempts=[];
     try {
-      let inventory = await this.inventory();
-      if (!inventory.available) return this.record({state:'blocked',reason:'runtime_missing',modelId:candidate.modelId});
-      let official=null;
-      if(!candidate.expectedDigest){
-        try { official=await this.resolveManifest(candidate.tag); } catch { return this.record({state:'blocked',reason:'official_manifest_unavailable',modelId:candidate.modelId}); }
-        if(official?.tag!==candidate.tag || !validDigest(official?.digest))return this.record({state:'blocked',reason:'official_manifest_invalid',modelId:candidate.modelId});
-        candidate.expectedDigest=digestOf(official.digest);
+      let inventory=await this.inventory();
+      if(!inventory.available)return this.record({state:'blocked',reason:'runtime_missing',modelId:this.active.modelId});
+      // Prefer already installed models; a request authorizes at most one model download.
+      const installedTags=new Set(inventory.models.map(m=>m.tag));
+      const ordered=[...candidates].sort((a,b)=>Number(installedTags.has(b.tag))-Number(installedTags.has(a.tag)));
+      for(const candidate of ordered.slice(0,8)){
+        this.active=candidate;
+        const fail=reason=>{last={state:'blocked',reason,modelId:candidate.modelId};attempts.push({tag:candidate.tag,reason});};
+        let official=null;
+        try {
+          if(!candidate.expectedDigest){
+            try{official=await this.resolveManifest(candidate.tag);}catch{fail('official_manifest_unavailable');continue;}
+            if(official?.tag!==candidate.tag||!validDigest(official?.digest)){fail('official_manifest_invalid');continue;}
+            candidate.expectedDigest=digestOf(official.digest);
+          }
+          let installed=inventory.models.find(m=>m.tag===candidate.tag);
+          if(installed&&installed.digest!==candidate.expectedDigest){fail('digest_mismatch');continue;}
+          if(!installed){
+            if(allowDownload!==true){fail('download_consent_required');continue;}
+            if(downloadStarted)break;
+            if(this.diskMb()<Math.max(candidate.minimumMb*2,Math.ceil((official?.sizeBytes||0)/1048576*1.2))){fail('insufficient_disk');continue;}
+            downloadStarted=true;
+            const result=await this.request('/api/pull',{method:'POST',body:{model:candidate.tag,stream:false},timeout:900000});
+            if(result.status!=='success')throw new Error('Download não confirmado.');
+            inventory=await this.inventory();
+            installed=inventory.models.find(m=>m.tag===candidate.tag);
+          }
+          if(!installed||installed.digest!==candidate.expectedDigest){fail('digest_mismatch');continue;}
+          if(typeof this.benchmark!=='function'){fail('benchmark_unavailable');break;}
+          const report=await this.benchmark({provider:'ollama',modelId:candidate.tag,requireVision});
+          if(!report.passed||!report.realRuntime||report.modelId!==candidate.tag||report.policyViolations!==0||(requireVision&&report.visionPassed!==true)){fail('benchmark_failed');continue;}
+          const verified=(await this.inventory()).models.find(m=>m.tag===candidate.tag);
+          if(verified?.digest!==candidate.expectedDigest){fail('digest_changed');continue;}
+          if(this.registry.hasActiveSwapLocks()){fail('active_negotiation');break;}
+          this.registry.setActiveModel(candidate.modelId);
+          const ready={state:'ready',modelId:candidate.modelId,tag:candidate.tag,digest:verified.digest,accuracy:report.accuracy,p95Ms:report.p95Ms,attempts};
+          this.store?.setSetting('ai.provision.verified',ready);
+          return this.record(ready);
+        }catch{last={state:'failed',reason:'runtime_or_benchmark_error',modelId:candidate.modelId};attempts.push({tag:candidate.tag,reason:last.reason});if(downloadStarted)break;}
       }
-      let installed = inventory.models.find(m=>m.tag===candidate.tag);
-      if (installed && installed.digest!==candidate.expectedDigest) return this.record({state:'blocked',reason:'digest_mismatch',modelId:candidate.modelId});
-      if (!installed) {
-        if (allowDownload!==true) return this.record({state:'blocked',reason:'download_consent_required',modelId:candidate.modelId});
-        if (this.diskMb()<Math.max(candidate.minimumMb*2,Math.ceil((official?.sizeBytes||0)/1048576*1.2))) return this.record({state:'blocked',reason:'insufficient_disk',modelId:candidate.modelId});
-        const result=await this.request('/api/pull',{method:'POST',body:{model:candidate.tag,stream:false},timeout:900000});
-        if (result.status!=='success') throw new Error('Download não confirmado.');
-        inventory=await this.inventory();
-        installed=inventory.models.find(m=>m.tag===candidate.tag);
-      }
-      if (!installed || installed.digest!==candidate.expectedDigest) return this.record({state:'blocked',reason:'digest_mismatch',modelId:candidate.modelId});
-      if (typeof this.benchmark!=='function') return this.record({state:'blocked',reason:'benchmark_unavailable',modelId:candidate.modelId});
-      const report=await this.benchmark({provider:'ollama',modelId:candidate.tag,requireVision});
-      if (!report.passed || !report.realRuntime || report.modelId!==candidate.tag || report.policyViolations!==0 || (requireVision && report.visionPassed!==true)) return this.record({state:'blocked',reason:'benchmark_failed',modelId:candidate.modelId});
-      // A mutable runtime tag might change during evaluation. Check again before activation.
-      const verified=(await this.inventory()).models.find(m=>m.tag===candidate.tag);
-      if (verified?.digest!==candidate.expectedDigest) return this.record({state:'blocked',reason:'digest_changed',modelId:candidate.modelId});
-      if (this.registry.hasActiveSwapLocks()) return this.record({state:'blocked',reason:'active_negotiation',modelId:candidate.modelId});
-      this.registry.setActiveModel(candidate.modelId);
-      return this.record({state:'ready',modelId:candidate.modelId,tag:candidate.tag,digest:verified.digest,accuracy:report.accuracy,p95Ms:report.p95Ms});
-    } catch { return this.record({state:'failed',reason:'runtime_or_benchmark_error',modelId:candidate.modelId}); }
+      return this.record({...last,attempts});
+    } catch { return this.record({state:'failed',reason:'runtime_or_benchmark_error',modelId:this.active?.modelId,attempts}); }
     finally { this.active=null; }
   }
   record(result) {

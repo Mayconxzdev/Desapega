@@ -2,6 +2,7 @@ import { resolveOfficialManifest } from './official-manifest.js';
 import { runVisionBenchmark } from './visual-eval.js';
 import { LocalModelProvisioner } from './model-provisioner.js';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { encryptSecret, decryptSecret } from '../security.js';
 import { ModelRegistry } from './model-registry.js';
 import { EvalEngine } from './eval-engine.js';
@@ -359,18 +360,23 @@ export class AiRouter {
       const m=findEntry(id);
       if (m && !fits(m)) continue;
       if (m) {
-        const match=[id,...aliases(m)].find(x=>installed.includes(x));
-        if (match) ranked.push(match);
+        ranked.push(...[id,...aliases(m)].filter(x=>installed.includes(x)));
       } else if (!requireVision && installed.includes(id)) ranked.push(id);
     }
     for (const m of catalog.filter(fits).sort((a,b)=>a.minFreeMemoryMb-b.minFreeMemoryMb)) {
-      const match=aliases(m).find(id=>installed.includes(id));
-      if (match) ranked.push(match);
+      ranked.push(...aliases(m).filter(id=>installed.includes(id)));
     }
     return [...new Set(ranked)];
   }
 
   async chat(messages, opts = {}) {
+    const token=randomUUID();
+    this.registry.acquireSwapLock(token);
+    try { return await this._chat(messages,opts); }
+    finally { this.registry.releaseSwapLock(token); }
+  }
+
+  async _chat(messages, opts = {}) {
     const cfg = this._loadConfig();
     const totalRamBytes = opts.totalRamBytes ?? os.totalmem();
     const skipProbes = opts.skipProbes ?? false;
@@ -409,7 +415,13 @@ export class AiRouter {
           const active = this.registry.getActiveModelId();
           const endpointUrl = provider==='ollama'?cfg.ollamaUrl:cfg.lmstudioUrl;
           if (!isLoopbackEndpoint(endpointUrl)) continue;
-          const ranked = this.rankInstalledModels(endpoint.models,[opts.model,active,configured]);
+          const verified=provider==='ollama'?this.store?.getSetting('ai.provision.verified',null):null;
+          let ranked=this.rankInstalledModels(endpoint.models,[opts.model,verified?.modelId===active?verified.tag:null,active,configured]);
+          // Do not silently use a changed tag that was previously benchmarked.
+          if(verified?.tag&&verified?.digest&&!opts.strictModel&&ranked.includes(verified.tag)){
+            const inventory=await this.modelProvisioner.inventory();
+            if(!inventory.available||!inventory.models.some(m=>m.tag===verified.tag&&m.digest===verified.digest))ranked=ranked.filter(tag=>tag!==verified.tag);
+          }
           for (const candidate of ranked) {
             if (Date.now() >= deadline) break;
             if (opts.strictModel && candidate !== opts.model) continue;
@@ -438,7 +450,14 @@ export class AiRouter {
   /** Visual fallback: use only an explicitly configured, available local vision model.
    * Screenshots are never sent to cloud by this path. Output is a locator proposal, not an action.
    */
-  async suggestSelector({step,snapshot,screenshotBase64,platform}) {
+  async suggestSelector(options) {
+    const token=randomUUID();
+    this.registry.acquireSwapLock(token);
+    try { return await this._suggestSelector(options); }
+    finally { this.registry.releaseSwapLock(token); }
+  }
+
+  async _suggestSelector({step,snapshot,screenshotBase64,platform}) {
     if (!screenshotBase64 || screenshotBase64.length > 8_000_000 || step?.critical || !['fill','select','upload'].includes(step?.kind)) return null;
     const cfg=this._loadConfig();
     const saved=this.store?.getSetting('ai.config',{}) || {};
