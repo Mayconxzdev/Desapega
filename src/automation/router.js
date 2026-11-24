@@ -285,7 +285,7 @@ export class HybridAutomationEngine {
       const release = () => {
         if (!lease.released) {
           lease.released = true;
-          this.activePageLeases.delete(platform);
+          if (this.activePageLeases.get(platform)===lease) this.activePageLeases.delete(platform);
           releaseLock();
         }
       };
@@ -349,13 +349,21 @@ export class HybridAutomationEngine {
       }
     }
 
+    let page, release;
+    try {
+      ({ page, release } = await this.acquirePageLease(platform, context, { owner: options.owner ?? 'session' }));
+    } catch (error) {
+      // Only close a context opened by this call, never another active lease.
+      if (ownedContext && !this.lock.busy(platform)) {
+        try { await ownedContext.close(); this.browserManager.releaseActive(platform); }
+        catch { this.openInteractiveSessions.set(platform,{context:ownedContext,channel}); }
+      }
+      throw error;
+    }
+
     if (options.storageState?.cookies?.length && typeof context.addCookies === 'function') {
       await context.addCookies(options.storageState.cookies).catch(() => {});
     }
-
-    const { page, release } = await this.acquirePageLease(platform, context, {
-      owner: options.owner ?? 'session',
-    });
 
     const authSession=options.owner==='connectAccount'||options.privateSession===true;
     const tracingActive = !authSession && Boolean(context.tracing && typeof context.tracing.start === 'function');

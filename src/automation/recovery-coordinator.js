@@ -20,9 +20,10 @@ export class RecoveryCoordinator {
       let result=null;
       try {
         result=await strategy.resolve(context);
-        if (result && typeof result.locator?.count==='function' && await result.locator.count()!==1) result=null;
+        if (result && (typeof result.locator?.count!=='function' || await result.locator.count()!==1)) result=null;
       } catch (err) {
         if (err?.code==='SECURITY_CHALLENGE' || err?.code==='PERMISSION_DENIED') throw err;
+        result=null;
         stats.failures++;
       }
       stats.attempts++;

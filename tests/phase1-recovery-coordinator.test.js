@@ -23,3 +23,13 @@ test('ambiguity is not success; security failure aborts rather than routing arou
   {id:'fallback',tier:2,resolve:async()=>assert.fail('security must stop fallback')}
  ]),/challenge/);
 });
+
+test('failed locator verification is not accepted and next executor is called',async()=>{
+ const c=new RecoveryCoordinator();
+ const result=await c.resolve([
+  {id:'broken',tier:1,resolve:async()=>({locator:{count:async()=>{throw Error('closed page');}}})},
+  {id:'valid',tier:1,resolve:async()=>hit}
+ ]);
+ assert.equal(result.executor,'valid');
+ assert.equal(await c.resolve([{id:'invalid',tier:1,resolve:async()=>({locator:{}})}]),null);
+});

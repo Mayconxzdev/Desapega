@@ -480,7 +480,7 @@ export class AiRouter {
       }
       return {...out,runtimeMismatch:out.provider!==chosen || out.model!==model};
     },{modelId:model});
-    return {...report,provider:chosen,scope:'text-benchmark',realRuntime:chosen!=='deterministic'};
+    return {...report,provider:chosen,scope:'text-benchmark',realRuntime:chosen!=='deterministic' && report.results.every(r=>!r.runtimeMismatch)};
   }
 
   async extractJson(prompt, schemaHint = {}, opts = {}) {
