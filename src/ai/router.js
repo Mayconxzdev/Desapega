@@ -385,10 +385,10 @@ export class AiRouter {
     return this.rankInstalledModels(models, preferred, {requireVision,freeMemoryMb})[0] ?? null;
   }
 
-  rankInstalledModels(models, preferred = [], {requireVision=false, freeMemoryMb=Math.floor(os.freemem()/1048576)}={}) {
+  rankInstalledModels(models, preferred = [], {requireVision=false, freeMemoryMb=Math.floor(os.freemem()/1048576), benchmarkTag=null}={}) {
     const installed = Array.isArray(models) ? models.filter(id => typeof id==='string' && !/cloud/i.test(id)) : [];
     const catalog = this.registry.getCatalog();
-    const fits = m => m && m.minFreeMemoryMb <= freeMemoryMb && (!requireVision || m.supportsVision) && !m.canary;
+    const fits = m => m && m.minFreeMemoryMb <= freeMemoryMb && (!requireVision || m.supportsVision) && (!m.canary || Boolean(benchmarkTag && m.runtimeTags?.includes(benchmarkTag)));
     const aliases = m => [m.id,...(m.runtimeTags || [])];
     const findEntry = id => catalog.find(m=>aliases(m).includes(id));
     const ranked = [];
@@ -458,7 +458,7 @@ export class AiRouter {
           const endpointUrl = {ollama:cfg.ollamaUrl,lmstudio:cfg.lmstudioUrl,llamacpp:cfg.llamaCppUrl}[provider];
           if (!isLoopbackEndpoint(endpointUrl)) continue;
           const verified=provider==='ollama'?this.store?.getSetting('ai.provision.verified',null):null;
-          let ranked=this.rankInstalledModels(endpoint.models,[opts.model,verified?.modelId===active?verified.tag:null,active,configured]);
+          let ranked=this.rankInstalledModels(endpoint.models,[opts.model,verified?.modelId===active?verified.tag:null,active,configured],{benchmarkTag:opts.strictProvider && opts.strictModel ? opts.model : null});
           // Do not silently use a changed tag that was previously benchmarked.
           if(verified?.tag&&verified?.digest&&!opts.strictModel&&ranked.includes(verified.tag)){
             const inventory=await this.modelProvisioner.inventory();

@@ -123,6 +123,9 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
 const CATALOG_SETTING_KEY = 'ai.model_catalog';
 const CATALOG_HISTORY_KEY = 'ai.model_catalog_history';
 const ACTIVE_MODEL_KEY = 'ai.active_model_id';
+const VERIFIED_MODEL_KEY = 'ai.provision.verified';
+const digestOf = value => String(value || '').toLowerCase().replace(/^sha256:/, '');
+const validDigest = value => /^[a-f0-9]{64}$/.test(digestOf(value));
 
 /**
  * Registro versionado de modelos com seleção baseada em RAM livre,
@@ -134,6 +137,7 @@ export class ModelRegistry {
     this._memoryCatalog = initialCatalog.map((m) => ({ ...m }));
     this._memoryHistory = [];
     this._activeModelId = null;
+    this._verifiedModel = null;
     this._swapLocks = new Set(); // conversationIds com negociação ativa
   }
 
@@ -145,15 +149,32 @@ export class ModelRegistry {
     return this._memoryCatalog;
   }
 
+  _atomic(fn) {
+    return typeof this.store?.transaction === 'function' ? this.store.transaction(fn) : fn();
+  }
+
+  getVerifiedModel() {
+    return this.store ? this.store.getSetting(VERIFIED_MODEL_KEY, null) : this._verifiedModel;
+  }
+
+  _setActivation(modelId, verified = null) {
+    if (this.store) {
+      this.store.setSetting(ACTIVE_MODEL_KEY, modelId);
+      this.store.setSetting(VERIFIED_MODEL_KEY, verified);
+    } else {
+      this._activeModelId = modelId;
+      this._verifiedModel = verified;
+    }
+  }
+
   _saveCatalog(catalog, reason = 'update') {
-    const prev = this.getCatalog();
+    const snapshot = { savedAt: now(), reason, catalog: this.getCatalog(), activeModelId: this.getActiveModelId(), verifiedModel: this.getVerifiedModel() };
     if (this.store) {
       const history = this.store.getSetting(CATALOG_HISTORY_KEY, []);
-      history.push({ savedAt: now(), reason, catalog: prev });
-      this.store.setSetting(CATALOG_HISTORY_KEY, history.slice(-10));
+      this.store.setSetting(CATALOG_HISTORY_KEY, [...history, snapshot].slice(-10));
       this.store.setSetting(CATALOG_SETTING_KEY, catalog);
     } else {
-      this._memoryHistory.push({ savedAt: now(), reason, catalog: prev });
+      this._memoryHistory = [...this._memoryHistory, snapshot].slice(-10);
       this._memoryCatalog = catalog;
     }
   }
@@ -209,25 +230,39 @@ export class ModelRegistry {
     return this._activeModelId;
   }
 
-  setActiveModel(modelId, { force = false } = {}) {
-    if (!force && this.hasActiveSwapLocks()) {
-      throw new Error('Troca de modelo bloqueada enquanto há negociação ativa.');
-    }
+  setActiveModel(modelId) {
+    if (this.hasActiveSwapLocks()) throw new Error('Troca de modelo bloqueada enquanto há negociação ativa.');
     const model = this.getModel(modelId);
-    if (!model) throw new Error(`Modelo não encontrado no catálogo: ${modelId}`);
-    if (this.store) {
-      this.store.setSetting(ACTIVE_MODEL_KEY, model.id);
-      this.store.audit('ai.model.activated', { modelId: model.id, revision: model.revision });
-    } else {
-      this._activeModelId = model.id;
-    }
-    return model;
+    if (!model || model.canary) throw new Error('Modelo inexistente ou canário não aprovado.');
+    return this._atomic(() => {
+      const verified = this.getVerifiedModel();
+      this._setActivation(model.id, verified?.modelId === model.id ? verified : null);
+      this.store?.audit('ai.model.activated', { modelId: model.id, revision: model.revision });
+      return model;
+    });
+  }
+
+  acceptVerifiedModel(modelId, { tag, digest, report, attempts = [] } = {}) {
+    if (this.hasActiveSwapLocks()) throw new Error('Troca de modelo bloqueada enquanto há negociação ativa.');
+    const model = this.getModel(modelId);
+    const normalized = digestOf(digest);
+    if (!model || !model.runtimeTags?.includes(tag) || !validDigest(normalized) || (model.runtimeDigests?.[tag] && digestOf(model.runtimeDigests[tag]) !== normalized)) throw new Error('Identidade de modelo não verificada.');
+    if (report?.provider !== 'ollama' || report.modelId !== tag || report.realRuntime !== true || report.passed !== true || report.policyViolations !== 0 || report.criticalFailures !== 0 || !Number.isInteger(report.totalCases) || report.totalCases < 5 || !(report.accuracy >= 0.8 && report.accuracy <= 1) || !Array.isArray(report.results) || report.results.length !== report.totalCases || report.results.some(r => r.runtimeMismatch || r.policyViolation || (r.critical && !r.ok)) || (model.canary && model.supportsVision && report.visionPassed !== true)) throw new Error('Benchmark real insuficiente para ativação.');
+    const ready = { state: 'ready', modelId, tag, digest: normalized, accuracy: report.accuracy, p95Ms: report.p95Ms, attempts, revision: model.revision, verifiedAt: now() };
+    return this._atomic(() => {
+      if (model.canary) this._saveCatalog(this.getCatalog().map(m => m.id === modelId ? { ...m, canary: false } : m), 'promote_canary:' + modelId);
+      this._setActivation(modelId, ready);
+      this.store?.audit('ai.model.verified_activation', { modelId, revision: model.revision, tag });
+      return ready;
+    });
   }
 
   /**
    * Atualiza o catálogo apenas se a assinatura HMAC-SHA256 / Ed25519 e o SHA-256 forem válidos.
    */
   updateSignedCatalog(signedBundle, verificationSecret) {
+    if (this.hasActiveSwapLocks()) throw new Error('Atualização bloqueada enquanto há negociação ativa.');
+    if (typeof verificationSecret !== 'string' || !verificationSecret.length) throw new Error('Chave de verificação obrigatória.');
     if (!signedBundle || !Array.isArray(signedBundle.models) || !signedBundle.sha256 || !signedBundle.signature) {
       throw new Error('Pacote de catálogo assinado inválido.');
     }
@@ -247,51 +282,53 @@ export class ModelRegistry {
       throw new Error('Assinatura do catálogo inválida.');
     }
 
+    if (!signedBundle.models.length || signedBundle.models.length > 256 || new Set(signedBundle.models.map(m => m?.id)).size !== signedBundle.models.length) throw new Error('Catálogo vazio, duplicado ou acima do limite.');
     for (const m of signedBundle.models) {
-      if (!m.id || !m.revision || !m.license || !m.runtime || typeof m.minFreeMemoryMb !== 'number') {
+
+      if (!m?.id || !m.revision || !m.license || !m.runtime || !Number.isFinite(m.minFreeMemoryMb) || m.minFreeMemoryMb <= 0) {
         throw new Error(`Entrada de modelo inválida no catálogo: ${m?.id || 'desconhecida'}`);
       }
     }
 
-    this._saveCatalog(signedBundle.models, 'signed_update');
-    this.store?.audit('ai.catalog.updated', { count: signedBundle.models.length, sha256: computedHash });
+    this._atomic(() => {
+      const active = this.getActiveModelId();
+      const previous = this.getModel(active);
+      const next = signedBundle.models.find(m => m.id === active);
+      this._saveCatalog(signedBundle.models, 'signed_update');
+      if (active && (!next || next.canary || JSON.stringify(previous) !== JSON.stringify(next))) this._setActivation(null);
+      this.store?.audit('ai.catalog.updated', { count: signedBundle.models.length, sha256: computedHash });
+    });
     return { updated: true, count: signedBundle.models.length, sha256: computedHash };
   }
 
   /**
    * Marca ou promove um modelo canário após aprovação no EvalEngine.
    */
-  promoteCanary(modelId) {
-    if (this.hasActiveSwapLocks()) {
-      throw new Error('Promoção canário bloqueada durante negociação ativa.');
-    }
-    const catalog = this.getCatalog().map((m) => (m.id === modelId ? { ...m, canary: false } : m));
-    if (!catalog.some((m) => m.id === modelId)) {
-      throw new Error(`Modelo canário não encontrado: ${modelId}`);
-    }
-    this._saveCatalog(catalog, `promote_canary:${modelId}`);
-    return this.setActiveModel(modelId);
+  promoteCanary(modelId, evidence) {
+    if (this.hasActiveSwapLocks()) throw new Error('Promoção canário bloqueada durante negociação ativa.');
+    if (!this.getModel(modelId)?.canary) throw new Error('Modelo canário não encontrado.');
+    this.acceptVerifiedModel(modelId, evidence);
+    return this.getModel(modelId);
   }
 
   rollbackCatalog() {
-    if (this.hasActiveSwapLocks()) {
-      throw new Error('Rollback de catálogo bloqueado durante negociação ativa.');
-    }
-    if (this.store) {
-      const history = this.store.getSetting(CATALOG_HISTORY_KEY, []);
-      if (history.length === 0) throw new Error('Nenhum histórico de catálogo disponível para rollback.');
-      const last = history.pop();
-      this.store.setSetting(CATALOG_HISTORY_KEY, history);
-      this.store.setSetting(CATALOG_SETTING_KEY, last.catalog);
-      this.store.audit('ai.catalog.rollback', { restoredFrom: last.savedAt });
+    if (this.hasActiveSwapLocks()) throw new Error('Rollback de catálogo bloqueado durante negociação ativa.');
+    return this._atomic(() => {
+      const history = this.store ? this.store.getSetting(CATALOG_HISTORY_KEY, []) : this._memoryHistory;
+      if (!history.length) throw new Error('Nenhum histórico de catálogo disponível para rollback.');
+      const last = history[history.length - 1];
+      if (this.store) {
+        this.store.setSetting(CATALOG_HISTORY_KEY, history.slice(0, -1));
+        this.store.setSetting(CATALOG_SETTING_KEY, last.catalog);
+      } else {
+        this._memoryHistory = history.slice(0, -1);
+        this._memoryCatalog = last.catalog;
+      }
+      const active = last.catalog.find(m => m.id === last.activeModelId && !m.canary);
+      this._setActivation(active?.id ?? null, active && last.verifiedModel?.modelId === active.id ? last.verifiedModel : null);
+      this.store?.audit('ai.catalog.rollback', { restoredFrom: last.savedAt });
       return last.catalog;
-    }
-    if (this._memoryHistory.length === 0) {
-      throw new Error('Nenhum histórico de catálogo disponível para rollback.');
-    }
-    const last = this._memoryHistory.pop();
-    this._memoryCatalog = last.catalog;
-    return this._memoryCatalog;
+    });
   }
 }
 

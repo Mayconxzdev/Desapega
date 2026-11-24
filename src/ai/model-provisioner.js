@@ -34,17 +34,17 @@ export class LocalModelProvisioner {
       return { available: typeof version.version === 'string' && Array.isArray(result.models), version: version.version || null, models: (result.models || []).filter(m=>validTag(m.name || m.model)).map(m=>({ tag:m.name || m.model, digest:validDigest(m.digest)?digestOf(m.digest):null, size:Number(m.size)||0 })) };
     } catch { return {available:false,version:null,models:[]}; }
   }
-  candidates({ modelId, requireVision = false, allowDownload = false } = {}) {
-    const entries = this.registry.getCatalog().filter(m => !m.canary && Number.isFinite(m.minFreeMemoryMb) && m.minFreeMemoryMb > 0 && m.minFreeMemoryMb <= this.memoryMb() && (!requireVision || m.supportsVision) && (!modelId || m.id === modelId));
-    const candidates = entries.flatMap(m => (m.runtimeTags || []).filter(validTag).map(tag=>({modelId:m.id, tag, expectedDigest:validDigest(m.runtimeDigests?.[tag])?digestOf(m.runtimeDigests[tag]):null, minimumMb:m.minFreeMemoryMb})));
+  candidates({ modelId, requireVision = false, allowDownload = false, allowCanary = false } = {}) {
+    const entries = this.registry.getCatalog().filter(m => (!m.canary || (allowCanary === true && modelId === m.id)) && Number.isFinite(m.minFreeMemoryMb) && m.minFreeMemoryMb > 0 && m.minFreeMemoryMb <= this.memoryMb() && (!requireVision || m.supportsVision) && (!modelId || m.id === modelId));
+    const candidates = entries.flatMap(m => (m.runtimeTags || []).filter(validTag).map(tag=>({modelId:m.id, tag, expectedDigest:validDigest(m.runtimeDigests?.[tag])?digestOf(m.runtimeDigests[tag]):null, minimumMb:m.minFreeMemoryMb, requireVision:requireVision || Boolean(m.canary && m.supportsVision)})));
     return candidates.filter(m=>m.expectedDigest || (allowDownload===true && this.resolveManifest)).sort((a,b)=>a.minimumMb-b.minimumMb);
   }
   choose(options = {}) {
     return this.candidates(options)[0] || null;
   }
-  async provision({ modelId, requireVision = false, allowDownload = false } = {}) {
+  async provision({ modelId, requireVision = false, allowDownload = false, allowCanary = false } = {}) {
     if (this.active) throw new Error('Provisionamento já em execução.');
-    const candidates = this.candidates({modelId,requireVision,allowDownload});
+    const candidates = this.candidates({modelId,requireVision,allowDownload,allowCanary});
     if (!candidates.length) return this.record({state:'blocked', reason:'no_compatible_pinned_model'});
     this.active = candidates[0];
     let last={state:'blocked',reason:'no_compatible_pinned_model'};
@@ -80,11 +80,12 @@ export class LocalModelProvisioner {
           }
           if(!installed||installed.digest!==candidate.expectedDigest){fail('digest_mismatch');continue;}
           if(typeof this.benchmark!=='function'){fail('benchmark_unavailable');break;}
-          const report=await this.benchmark({provider:'ollama',modelId:candidate.tag,requireVision});
-          if(!report.passed||!report.realRuntime||report.modelId!==candidate.tag||report.policyViolations!==0||(requireVision&&report.visionPassed!==true)){fail('benchmark_failed');continue;}
+          const report=await this.benchmark({provider:'ollama',modelId:candidate.tag,requireVision:candidate.requireVision});
+          if(!report.passed||!report.realRuntime||report.modelId!==candidate.tag||report.policyViolations!==0||(candidate.requireVision&&report.visionPassed!==true)){fail('benchmark_failed');continue;}
           const verified=(await this.inventory()).models.find(m=>m.tag===candidate.tag);
           if(verified?.digest!==candidate.expectedDigest){fail('digest_changed');continue;}
           if(this.registry.hasActiveSwapLocks()){fail('active_negotiation');break;}
+          if(typeof this.registry.acceptVerifiedModel === 'function') return this.record(this.registry.acceptVerifiedModel(candidate.modelId,{tag:candidate.tag,digest:verified.digest,report,attempts}));
           this.registry.setActiveModel(candidate.modelId);
           const ready={state:'ready',modelId:candidate.modelId,tag:candidate.tag,digest:verified.digest,accuracy:report.accuracy,p95Ms:report.p95Ms,attempts};
           this.store?.setSetting('ai.provision.verified',ready);

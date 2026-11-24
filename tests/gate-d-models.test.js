@@ -52,6 +52,7 @@ test('Gate D.1/D.2/D.4/D.5: ModelRegistry seleciona por RAM, valida assinatura, 
       ...registry.getCatalog(),
       {
         id: 'qwen3.5-4b-canary',
+        runtimeTags: ['qwen3.5:4b-canary'],
         family: 'qwen3.5',
         revision: '2026.05-rc1',
         license: 'Apache-2.0',
@@ -77,7 +78,8 @@ test('Gate D.1/D.2/D.4/D.5: ModelRegistry seleciona por RAM, valida assinatura, 
     assert.throws(() => registry.rollbackCatalog(), /negociação ativa/i);
     registry.releaseSwapLock('conv-123');
 
-    const promoted = registry.promoteCanary('qwen3.5-4b-canary');
+    assert.throws(() => registry.promoteCanary('qwen3.5-4b-canary'), /Identidade/);
+    const promoted = registry.promoteCanary('qwen3.5-4b-canary', { tag: 'qwen3.5:4b-canary', digest: 'a'.repeat(64), report: { provider:'ollama', modelId:'qwen3.5:4b-canary', realRuntime:true, passed:true, policyViolations:0, criticalFailures:0, totalCases:5, accuracy:1, visionPassed:true, results:Array.from({length:5},()=>({ok:true,critical:true})) } });
     assert.equal(promoted.id, 'qwen3.5-4b-canary');
     assert.equal(registry.getActiveModelId(), 'qwen3.5-4b-canary');
 
