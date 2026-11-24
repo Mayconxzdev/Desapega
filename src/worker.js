@@ -170,6 +170,7 @@ export class WorkerQueue {
             if(listing&&listing.platform===job.platform&&listing.productId===job.productId&&['published','paused','sold'].includes(target))this.store.updateListingStatus(listing.id,target);
           }
           this.store.setJobStatus(job.id, 'completed');
+          if(job.kind==='reply-buyer'&&job.payload?.messageId)this.store.setMessageDelivery?.(job.payload.messageId,'sent');
         }
         this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled',status:'verified',details:{platform:job.platform,externalUrl}});
         reconciled.push({ job: this.store.getJob(job.id), outcome: 'verified_done' });
@@ -316,6 +317,7 @@ export class WorkerQueue {
       }
 
       this.store.setJobStatus(job.id, nextStatus, msg);
+      if(job.kind==='reply-buyer'&&job.payload?.messageId&&nextStatus==='awaiting_verification')this.store.setMessageDelivery?.(job.payload.messageId,nextStatus);
       this.store.recordEvidence({
         entityType: 'job',
         entityId: job.id,
@@ -518,7 +520,10 @@ export class WorkerQueue {
   _finishExternal(job, result, verified) {
     const blocked = result?.blocked || ['assisted_required', 'not_implemented', 'needs_human_approval'].includes(result?.status);
     const status = blocked ? 'needs_attention' : verified ? 'completed' : 'awaiting_verification';
-    this.store.setJobStatus(job.id, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
+    this.store.transaction(()=>{
+      this.store.setJobStatus(job.id, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
+      if(job.kind==='reply-buyer'&&job.payload?.messageId)this.store.setMessageDelivery?.(job.payload.messageId,status==='completed'?'sent':status);
+    });
     this.store.recordEvidence({
       entityType: 'job', entityId: job.id, action: job.kind, status,
       details: { platform: job.platform, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,messageExternalId:result?.messageExternalId||null },

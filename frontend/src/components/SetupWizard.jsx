@@ -112,6 +112,10 @@ export function SetupWizard({ onFinished, initialRules }) {
   const [prepState, setPrepState] = useState('nao_iniciado');
   const [prepDetail, setPrepDetail] = useState(null);
   const [provisionBusy, setProvisionBusy] = useState(false);
+  const [aiConsent,setAiConsent]=useState(false);
+  const [aiVision,setAiVision]=useState(false);
+  const [aiBusy,setAiBusy]=useState(false);
+  const [aiResult,setAiResult]=useState(null);
 
   const [accounts, setAccounts] = useState([]);
   const [platformStates, setPlatformStates] = useState({
@@ -485,15 +489,22 @@ export function SetupWizard({ onFinished, initialRules }) {
     }
   }
 
+  async function handlePrepareAI(){
+    setError('');setAiBusy(true);
+    try{const result=await api.aiProvision({allowDownload:aiConsent,allowRuntimeInstall:aiConsent,requireVision:aiVision});setAiResult(result);setInfo(result.state==='ready'?'Modelo local verificado e preparado.':'IA local ainda não aprovada. O modo determinístico continua disponível.');}
+    catch(e){setError(e.message);}finally{setAiBusy(false);}
+  }
+
   async function handleSaveTelegram() {
     setError('');
     try {
-      await api.telegramConfig({
+      const status=await api.telegramConfig({
         botToken: tgToken.trim(),
         allowedChatIds: tgChatId.trim() ? [tgChatId.trim()] : [],
         enabled: Boolean(tgToken.trim()),
       });
-      setInfo('Configuração do Telegram salva.');
+      setTgToken('');
+      setInfo(status.running?'Telegram conectado e monitorando o chat privado autorizado.':'Configuração salva, mas a conexão do Telegram ainda não foi confirmada.');
     } catch (e) {
       setError(e.message);
     }
@@ -708,6 +719,14 @@ export function SetupWizard({ onFinished, initialRules }) {
                 ))}
               </div>
 
+              <section className="card stack" aria-label="IA local opcional">
+                <strong>Preparação inteligente do modelo local (opcional)</strong>
+                <p className="muted">O Desapega avalia a memória, verifica o runtime e só ativa um modelo após os testes. Sem modelo, os comandos comerciais determinísticos continuam disponíveis.</p>
+                <label className="row"><input type="checkbox" checked={aiConsent} onChange={e=>setAiConsent(e.target.checked)} disabled={aiBusy}/> Autorizo baixar o runtime e um modelo compatível, se necessário.</label>
+                <label className="row"><input type="checkbox" checked={aiVision} onChange={e=>setAiVision(e.target.checked)} disabled={aiBusy}/> Priorizar modelo com capacidade visual, se o computador suportar.</label>
+                <button className="btn" disabled={aiBusy||prepState==='preparando'} onClick={handlePrepareAI}>{aiBusy?'Verificando e preparando IA...':'Verificar e preparar IA local'}</button>
+                {aiResult&&<div className="muted" role="status">{aiResult.state==='ready'?'Modelo verificado: '+(aiResult.tag||aiResult.modelId||'local'):'Não ativado: '+(aiResult.reason||aiResult.state||'verificação pendente')}</div>}
+              </section>
               {prepDetail && (
                 <details className="tech-details">
                   <summary>Detalhes técnicos do provisionamento</summary>
@@ -893,7 +912,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                     <input className="input" placeholder="Ex: 987654321" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
                   </div>
                   <div>
-                    <button className="btn" onClick={handleSaveTelegram}>Salvar Telegram</button>
+                    <button className="btn" disabled={!tgToken.trim()||!/^\d+$/.test(tgChatId.trim())} onClick={handleSaveTelegram}>Conectar Telegram</button>
                   </div>
                 </div>
               </div>

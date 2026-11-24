@@ -29,6 +29,7 @@ import { AiRouter } from './ai/router.js';
 import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer} from './sales/approval-runtime.js';
+import {validateOutboundText} from './sales/buyer-reply.js';
 import {requestAvailability,availabilityJobCurrent} from './sales/inventory-runtime.js';
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
@@ -223,6 +224,8 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
       if(job.payload?.automatic&&job.platform!=='lab'&&!getEffectivePolicy(store).autoReplyEnabled)return {status:'assisted_required',reason:'Atendimento automático desativado pelo vendedor.'};
       const sourceMessageId=job.payload?.sourceMessageId;
+      if(job.payload?.approvalId){const approval=store.getApproval(job.payload.approvalId);if(!approval||!['approved','rejected'].includes(approval.status)||approval.conversationId!==conv?.id)return {status:'assisted_required',reason:'Decisão do vendedor não confirmada.'};}
+      try{validateOutboundText(job.payload?.body??job.payload?.text);}catch(e){return {status:'assisted_required',reason:e.message};}
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,
         listingUrl:listing?.externalUrl,sourceMessageId,text:job.payload?.body ?? job.payload?.text ?? '',
@@ -779,11 +782,11 @@ export function createApplication(config = appConfig(), deps = {}) {
           const conversationId = convReply[1];
           const conv = store.getConversation(conversationId);
           if (!conv) throw new HttpError('Conversa não encontrada', 404);
-          const text = String(b.text ?? b.body ?? '').trim();
-          if (!text) throw new Error('Mensagem de resposta não pode ser vazia.');
+          const text=validateOutboundText(b.text??b.body);if(store.getSetting('sales.confirmed-sold.'+conv.productId,false))throw new HttpError('Venda já confirmada; atendimento encerrado.',409);
           const source=store.listMessages(conversationId,500).filter(m=>m.direction==='inbound').at(-1);
           if(conv.platform!=='lab'&&!source)throw new HttpError('Mensagem original não identificada',409);
           const externalId = `manual:${Date.now()}:${randomBytes(4).toString('hex')}`;
+          const {added,job}=store.transaction(()=>{
           const added = store.addMessage({
             conversationId,
             externalId,
@@ -800,6 +803,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             idempotencyKey: `manual-reply:${conversationId}:${externalId}`,
             payload: { conversationId, body: text, messageId: added.message?.id || null,sourceMessageId:source?.externalId },
           });
+          return {added,job};});
           return json(res, 201, { ...added.message, job });
         }
 

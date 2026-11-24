@@ -1190,6 +1190,11 @@ export class Store {
     return { message: inflateMessage(row), inserted: res.changes > 0 };
   }
 
+  setMessageDelivery(id,status){
+    if(!['queued','sent','needs_attention','awaiting_verification','cancelled'].includes(status))throw Error('Estado de mensagem inválido.');
+    this.db.prepare("UPDATE messages SET status=? WHERE id=? AND direction='outbound'").run(status,id);
+  }
+
   listMessages(conversationId, limit = 100) {
     return this.db
       .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')

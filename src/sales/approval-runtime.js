@@ -23,7 +23,8 @@ export function decideOffer(store,id,{status,note=null,channel='ui'}={}){
   const queuedJobs=[];
   if(conv&&platform){
    const body=status==='approved'?'Proposta aceita! Podemos combinar a entrega em local público com pagamento via Pix ou dinheiro.':'Obrigado pela proposta, mas não consigo aceitar esse valor no momento.';
-   queuedJobs.push(store.addJob({productId,platform,kind:'reply-buyer',idempotencyKey:'approval-reply:'+id,payload:{conversationId,body,approvalId:id,sourceMessageId:source}}));
+   const added=store.addMessage?.({conversationId,externalId:'approval:'+id,direction:'outbound',sender:'Vendedor',body,status:'queued'});
+   queuedJobs.push(store.addJob({productId,platform,kind:'reply-buyer',idempotencyKey:'approval-reply:'+id,payload:{conversationId,body,approvalId:id,sourceMessageId:source,messageId:added?.message?.id??null}}));
   }
   store.audit('sales.approval.decided',{approvalId:id,channel,status,queuedJobs:queuedJobs.length});
   return {approval:resolved,queuedJobs};

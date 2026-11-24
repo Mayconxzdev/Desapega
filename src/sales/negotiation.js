@@ -199,6 +199,8 @@ export class NegotiationEngine {
     const reply=alreadySold?null:injectionCheck.isInjection?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':await this.buildBuyerReply({product,buyerText:bodyToStore,offerAssessment,offeredCents});
     let directNotice=null;
     const result=this.store.transaction(()=>{
+      const current=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));
+      if(current&&(current.productId&&current.productId!==productId||current.listingId&&listingId&&current.listingId!==listingId))throw Error('Identidade da conversa alterada durante o processamento.');
       const conversation=this._upsertConversation({platform,externalId:conversationExternalId,productId,listingId,buyerName,buyerHandle});
       const recorded=this._recordMessage({conversationId:conversation.id,externalId:messageExternalId,direction:'inbound',sender:buyerName,body:bodyToStore,isOffer:Boolean(offeredCents),offerAmount:offeredCents,status:'received'});
       if(recorded.duplicated)return {duplicated:true,conversation,message:recorded.message};
