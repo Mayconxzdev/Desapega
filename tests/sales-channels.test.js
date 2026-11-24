@@ -147,8 +147,8 @@ test('Telegram: desabilitado por padrão, configurável e long-polling com filtr
             return {
               ok: true,
               result: [
-                { update_id: 10, message: { message_id: 1, chat: { id: 999 }, from: { first_name: 'Estranho' }, text: 'Oi' } },
-                { update_id: 11, message: { message_id: 2, chat: { id: 12345 }, from: { first_name: 'Vendedor' }, text: 'Já vendeu o iPhone?' } },
+                { update_id: 10, message: { message_id: 1, chat: { id: 999, type:'private' }, from: { id:999, first_name: 'Estranho' }, text: 'Oi' } },
+                { update_id: 11, message: { message_id: 2, chat: { id: 12345, type:'private' }, from: { id:12345, first_name: 'Vendedor' }, text: 'Já vendeu o iPhone?' } },
               ],
             };
           },

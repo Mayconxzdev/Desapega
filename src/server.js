@@ -124,7 +124,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     new WhatsAppChannel({ store, security, dataDir: config.dataDir });
   const telegram =
     deps.telegram ??
-    new TelegramChannel({ store, security });
+    new TelegramChannel({ store, security, dataDir:config.dataDir });
   const notifications=new NotificationRuntime({store,whatsapp});
   const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications });
 
@@ -257,6 +257,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       text: msg.text,
       media: msg.media,
       isFromMe: Boolean(msg.isFromMe),
+      messageId:msg.id,
     });
     if (result?.reply && whatsapp.status === 'connected') {
       await whatsapp.sendMessage(msg.from, result.reply).catch(() => {});
@@ -267,7 +268,8 @@ export function createApplication(config = appConfig(), deps = {}) {
     const result = await nlp.handleSellerMessage({
       senderKey: `tg:${msg.chatId}`,
       text: msg.text,
-      media: [],
+      media: msg.media??[],
+      messageId:msg.id,
     });
     if (result?.reply) {
       await telegram.sendMessage(msg.chatId, result.reply).catch(() => {});
