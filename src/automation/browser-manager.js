@@ -302,6 +302,7 @@ export class BrowserCapabilityManager {
         // Custom engines receive their own dedicated directory; the platform lock remains shared.
         const launchDir=custom ? path.join(profileDir,'browser-'+channel) : profileDir;
         fs.mkdirSync(launchDir,{recursive:true,mode:0o700});
+        const launchStartedAt=Date.now();
         const context = await chromium.launchPersistentContext(launchDir, attemptOpts);
         if(!this.browserLoader) {try {fs.writeFileSync(marker,label,{mode:0o600});}catch{}}
         delete health[label];
@@ -310,6 +311,7 @@ export class BrowserCapabilityManager {
         this.activeBrowsers.set(platform, {
           channel: label,
           extensionObserverRequested,
+          launchDir,launchStartedAt,headless:attemptOpts.headless,
           fencingToken,
           profileDir,
           startedAt: new Date().toISOString(),

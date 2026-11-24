@@ -215,8 +215,9 @@ export async function replaySteps(
       // Only recover a locator failure before any upload attempt; never retry an uncertain upload.
       if(step.kind!=='upload'||!step.chooserSelector||error?.code==='SECURITY_CHALLENGE'||error?.code==='PERMISSION_DENIED')throw error;
       if(!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected)throw error;
-      await uploadWithChooser(page,step.chooserSelector,params.photos,{dryRun});
-      onStep({index,kind:'upload',dryRun,executor:'browser-filechooser'});
+      const nativeFallback=typeof engine?.selectNativePhotos==='function'?()=>engine.selectNativePhotos(page,platform,params.photos):null;
+      const result=await uploadWithChooser(page,step.chooserSelector,params.photos,{dryRun,nativeFallback});
+      onStep({index,kind:'upload',dryRun,executor:result.executor});
       continue;
     }
 

@@ -1,5 +1,6 @@
 import { SessionLock, acquireSessionPage, closeInteractiveSession, runOwnedSession } from './session-runtime.js';
 export { SessionLock };
+import {NativeFileDialog} from './native-file-dialog.js';
 import {locateWithExtensionObserver} from './extension-observer.js';
 import { locateWithFormObserver } from './form-observer.js';
 import { locateWithCdp } from './cdp-recovery.js';
@@ -31,7 +32,7 @@ export const CAPABILITIES = Object.freeze({
   reasoning: 'ready-ai-recovery-optional',
   tracing: 'ready-playwright-trace',
   extension: 'conditional-managed-chromium-observer',
-  desktop: 'planned-native-rpa',
+  desktop: 'conditional-windows-uia-file-dialog',
   nativeFileChooser: 'integrated-browser-filechooser',
   human: 'ready-manual-intervention',
 });
@@ -53,13 +54,14 @@ export function chooseExecutor({
   visualAmbiguity = false,
   securityChallenge = false,
   nativeDialog = false,
+  nativeDialogReady = false,
   visualReady = false,
 } = {}) {
   if (securityChallenge) {
     return { executor: 'human', reason: 'Verificação de identidade/segurança' };
   }
   if (nativeDialog) {
-    return { executor: 'desktop', reason: 'Diálogo do sistema operacional', available: false };
+    return { executor: 'desktop', reason: 'Diálogo de arquivos Windows com proprietário verificado', available: nativeDialogReady===true };
   }
   if (domMatches === 1) {
     return { executor: 'semantic', reason: 'Localizador único e confiável', available: true };
@@ -200,6 +202,7 @@ export class HybridAutomationEngine {
       new BrowserCapabilityManager({ dataDir: this.dataDir, browserLoader, dnsLookup, extensionObserverEnabled:config.extensionObserverEnabled===true });
     this.lock = lock ?? new SessionLock();
     this.activePageLeases = new Map();
+    this.nativeFileDialog=new NativeFileDialog({dataDir:this.dataDir});
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
@@ -247,6 +250,14 @@ export class HybridAutomationEngine {
 
   getRuntimeStatus(){
     return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,recovery:this.recoveryCoordinator.snapshot()};
+  }
+
+  async selectNativePhotos(page,platform,photos){
+    if(!['lab','olx','facebook'].includes(platform)||(platform!=='lab'&&this.config.nativeFileDialogEnabled!==true))return false;
+    const lease=this.getActiveLease(platform);
+    if(!lease||lease.page!==page||lease.contextClosed||!this.lock.busy(platform)||!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected)return false;
+    const pages=page.context?.().pages?.()||[];if(pages.length!==1||pages[0]!==page)return false;
+    return this.nativeFileDialog.select({browser:this.browserManager.activeBrowsers?.get(platform),photos});
   }
 
   getActiveLease(platform) {

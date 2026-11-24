@@ -38,13 +38,22 @@ async function verifyFiles(element, photos) {
 
 // The browser's filechooser protocol avoids generic desktop mouse/keyboard automation.
 // Only an exact reviewed photo-picker button is allowed; no arbitrary clicks or file paths.
-export async function uploadWithChooser(page, descriptor, photos,{dryRun=false}={}) {
+export async function uploadWithChooser(page, descriptor, photos,{dryRun=false,nativeFallback=null}={}) {
   if(!Array.isArray(photos)||!photos.length||photos.length>20)throw new Error('Fotos inválidas.');
   const trigger=await findChooserTrigger(page,descriptor);
   if(!trigger)throw new Error('Seletor do diálogo de fotos não confirmado.');
   if(dryRun)return {status:'dry_run_ok',executor:'browser-filechooser'};
   if(typeof page.waitForEvent!=='function')throw new Error('Diálogo de arquivos indisponível.');
-  const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:10000}),trigger.click({timeout:10000})]);
+  const [event,click]=await Promise.allSettled([page.waitForEvent('filechooser',{timeout:10000}),trigger.click({timeout:10000})]);
+  if(click.status==='rejected')throw click.reason;
+  if(event.status==='rejected'){
+    if(event.reason?.name!=='TimeoutError'||typeof nativeFallback!=='function'||!await nativeFallback())throw event.reason;
+    const input=page.locator('input[type="file"]');
+    if(await input.count()!==1)throw new Error('Resultado do upload incerto; não repetir automaticamente.');
+    await verifyFiles(input,photos);
+    return {status:'verified',executor:'windows-uia-file-dialog',count:photos.length};
+  }
+  const chooser=event.value;
   if(photos.length>1 && !chooser.isMultiple())throw new Error('Diálogo não aceita múltiplas fotos.');
   await chooser.setFiles(photos,{timeout:10000});
   await verifyFiles(chooser.element(),photos);
