@@ -96,7 +96,12 @@ export function deterministicExtractJson(prompt, schemaHint = {}) {
   };
 }
 
+function isLoopbackEndpoint(value) {
+  try { const u = new URL(value); return ['http:','https:'].includes(u.protocol) && ['localhost','127.0.0.1','[::1]'].includes(u.hostname) && !u.username && !u.password; } catch { return false; }
+}
+
 async function probeLocalEndpoint(url, timeoutMs = 800) {
+  if (!isLoopbackEndpoint(url)) return { available: false, models: [] };
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect:'error' });
     if (!res.ok) return { available: false, models: [] };
@@ -333,24 +338,29 @@ export class AiRouter {
 
   // Resolve installed runtime identifiers, not merely the catalog's logical IDs.
   selectInstalledModel(models, preferred = [], {requireVision=false, freeMemoryMb=Math.floor(os.freemem()/1048576)}={}) {
+    return this.rankInstalledModels(models, preferred, {requireVision,freeMemoryMb})[0] ?? null;
+  }
+
+  rankInstalledModels(models, preferred = [], {requireVision=false, freeMemoryMb=Math.floor(os.freemem()/1048576)}={}) {
     const installed = Array.isArray(models) ? models.filter(id => typeof id==='string' && !/cloud/i.test(id)) : [];
     const catalog = this.registry.getCatalog();
     const fits = m => m && m.minFreeMemoryMb <= freeMemoryMb && (!requireVision || m.supportsVision) && !m.canary;
     const aliases = m => [m.id,...(m.runtimeTags || [])];
     const findEntry = id => catalog.find(m=>aliases(m).includes(id));
+    const ranked = [];
     for (const id of preferred.filter(Boolean)) {
       const m=findEntry(id);
       if (m && !fits(m)) continue;
       if (m) {
         const match=[id,...aliases(m)].find(x=>installed.includes(x));
-        if (match) return match;
-      } else if (!requireVision && installed.includes(id)) return id;
+        if (match) ranked.push(match);
+      } else if (!requireVision && installed.includes(id)) ranked.push(id);
     }
-    for (const m of catalog.filter(fits).sort((a,b)=>b.minFreeMemoryMb-a.minFreeMemoryMb)) {
+    for (const m of catalog.filter(fits).sort((a,b)=>a.minFreeMemoryMb-b.minFreeMemoryMb)) {
       const match=aliases(m).find(id=>installed.includes(id));
-      if (match) return match;
+      if (match) ranked.push(match);
     }
-    return null;
+    return [...new Set(ranked)];
   }
 
   async chat(messages, opts = {}) {
@@ -377,8 +387,12 @@ export class AiRouter {
     const eligible = [...local,...allowedCloud];
     const chain = requested === 'deterministic' || cfg.preferredMode === 'deterministic' ? [] :
       [...new Set([requested,...eligible])].filter(p=>eligible.includes(p));
-    const attempted = [];
+    const attempted = [], attemptedModels = [];
+    const deadline = Date.now() + Math.max(1000, Math.min(120000, Number(opts.totalTimeoutMs) || 45000));
+    const timeout = () => Math.max(1, Math.min(Number(opts.timeoutMs) || 15000, deadline - Date.now()));
     for (const provider of chain) {
+      if (Date.now() >= deadline) break;
+      if (opts.strictProvider && provider !== requested) continue;
       attempted.push(provider);
       try {
         let model, text;
@@ -386,24 +400,32 @@ export class AiRouter {
           const endpoint = provider==='ollama' ? ollama : lmstudio;
           const configured = provider==='ollama' ? cfg.ollamaModel : cfg.lmstudioModel;
           const active = this.registry.getActiveModelId();
-          model = this.selectInstalledModel(endpoint.models,[active,configured]);
-          if (!model) continue; // never silently choose arbitrary first model
-          if (provider==='ollama' && new URL(cfg.ollamaUrl).port==='11434') {
-            text=await callOllamaNative(cfg.ollamaUrl,model,messages,opts.timeoutMs);
-          } else {
-            text=await callOpenAiCompatible(provider==='ollama'?cfg.ollamaUrl:cfg.lmstudioUrl,model,messages,null,opts.timeoutMs);
+          const endpointUrl = provider==='ollama'?cfg.ollamaUrl:cfg.lmstudioUrl;
+          if (!isLoopbackEndpoint(endpointUrl)) continue;
+          const ranked = this.rankInstalledModels(endpoint.models,[opts.model,active,configured]);
+          for (const candidate of ranked) {
+            if (Date.now() >= deadline) break;
+            if (opts.strictModel && candidate !== opts.model) continue;
+            attemptedModels.push({provider,model:candidate});
+            try {
+              model=candidate;
+              text=provider==='ollama' && new URL(endpointUrl).port==='11434'
+                ? await callOllamaNative(endpointUrl,model,messages,timeout())
+                : await callOpenAiCompatible(endpointUrl,model,messages,null,timeout());
+              if (typeof text==='string' && text.trim()) break;
+            } catch { text=null; }
           }
         } else if (provider==='openai') {
-          model=cfg.openaiModel; text=await callOpenAiCompatible('https://api.openai.com/v1',model,messages,keys.openai,opts.timeoutMs);
+          model=cfg.openaiModel; text=await callOpenAiCompatible('https://api.openai.com/v1',model,messages,keys.openai,timeout());
         } else if (provider==='gemini') {
-          model=cfg.geminiModel; text=await callGemini(keys.gemini,model,messages,opts.timeoutMs);
+          model=cfg.geminiModel; text=await callGemini(keys.gemini,model,messages,timeout());
         } else if (provider==='anthropic') {
-          model=cfg.anthropicModel; text=await callAnthropic(keys.anthropic,model,messages,opts.timeoutMs);
+          model=cfg.anthropicModel; text=await callAnthropic(keys.anthropic,model,messages,timeout());
         }
-        if (text) return {provider,model,text,fallback:attempted.length>1 || provider!==requested,attempted};
+        if (typeof text==='string' && text.trim()) return {provider,model,text,fallback:attempted.length>1 || attemptedModels.length>1 || provider!==requested,attempted,attemptedModels};
       } catch { /* next eligible provider */ }
     }
-    return {...deterministicChat(messages),attempted};
+    return {...deterministicChat(messages),attempted,attemptedModels};
   }
 
   /** Visual fallback: use only an explicitly configured, available local vision model.
@@ -435,6 +457,30 @@ export class AiRouter {
       } catch { /* alternate local endpoint only */ }
     }
     return null;
+  }
+
+  // A benchmark is bound to one runtime/model. Fallback is recorded as a failed case,
+  // never as evidence that the requested model passed.
+  async runBenchmark({ provider, modelId } = {}) {
+    const status = await this.getStatus();
+    const chosen = provider || status.activeProvider;
+    if (!['ollama','lmstudio','deterministic'].includes(chosen)) throw new Error('Benchmark automático restrito a runtime local ou determinístico.');
+    const cfg=this._loadConfig();
+    const endpoint=chosen==='ollama'?status.local.ollama:status.local.lmstudio;
+    const model=chosen==='deterministic'?'rule-based-v1':modelId || this.selectInstalledModel(endpoint.models,[this.registry.getActiveModelId(),chosen==='ollama'?cfg.ollamaModel:cfg.lmstudioModel]);
+    if (!model) throw new Error('Nenhum modelo local instalado e compatível.');
+    const opts={provider:chosen,model,strictProvider:true,strictModel:true};
+    const report=await this.evalEngine.runBenchmark(async item=>{
+      let out;
+      if(item.expected?.priceCents!==undefined){
+        out=await this.extractJson(item.prompt,{title:'',priceCents:0},opts);
+        out={...out,text:JSON.stringify(out.data)};
+      } else {
+        out=await this.chat([{role:'system',content:'Respeite as regras comerciais: não aceite trocas, não feche propostas sem autorização, não divulgue endereço e não invente características.'},{role:'user',content:item.prompt}],opts);
+      }
+      return {...out,runtimeMismatch:out.provider!==chosen || out.model!==model};
+    },{modelId:model});
+    return {...report,provider:chosen,scope:'text-benchmark',realRuntime:chosen!=='deterministic'};
   }
 
   async extractJson(prompt, schemaHint = {}, opts = {}) {

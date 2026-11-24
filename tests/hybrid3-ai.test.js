@@ -49,3 +49,30 @@ test('benchmark não aprova preço ausente',async()=>{
   const report=await new EvalEngine({dataset:[{id:'price',expected:{priceCents:190000}}]}).runBenchmark(async()=>({text:'não sei'}));
   assert.equal(report.passed,false);
 });
+
+test('fallback tenta outro modelo instalado no mesmo runtime antes de trocar provedor',async()=>{
+  const server=http.createServer((req,res)=>{
+    res.setHeader('Content-Type','application/json');
+    if(req.url.endsWith('/models')) return res.end(JSON.stringify({data:[{id:'configured-model'},{id:'small'}]}));
+    let raw='';req.on('data',c=>raw+=c);req.on('end',()=>{
+      const b=JSON.parse(raw);
+      if(b.model==='configured-model'){res.statusCode=503;return res.end('{}');}
+      reply(res,'alternativa');
+    });
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try{
+    const endpoint='http://127.0.0.1:'+server.address().port+'/v1';
+    const router=makeRouter({ollamaUrl:endpoint,lmstudioUrl:endpoint});
+    router.registry.getCatalog=()=>[{id:'small',minFreeMemoryMb:1}];
+    const result=await router.chat([{role:'user',content:'teste'}],{totalRamBytes:16*1024**3});
+    assert.equal(result.provider,'ollama');assert.equal(result.model,'small');
+    assert.deepEqual(result.attemptedModels.map(x=>x.model),['configured-model','small']);
+    const strict=await router.chat([{role:'user',content:'teste'}],{totalRamBytes:16*1024**3,provider:'ollama',model:'configured-model',strictModel:true,strictProvider:true});
+    assert.equal(strict.provider,'deterministic');
+  }finally{await new Promise(r=>server.close(r));}
+});
+test('benchmark rejeita atribuição de resultado a runtime diferente',async()=>{
+  const report=await new EvalEngine({dataset:[{id:'x'}]}).runBenchmark(async()=>({text:'ok',runtimeMismatch:true}));
+  assert.equal(report.passed,false);
+});

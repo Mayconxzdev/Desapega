@@ -74,7 +74,7 @@ export class EvalEngine {
       if (typeof out?.costUsd === 'number') totalCostUsd += out.costUsd;
       if (typeof out?.ramMb === 'number') peakRamMb = Math.max(peakRamMb, out.ramMb);
 
-      let caseOk = true;
+      let caseOk = !out?.runtimeMismatch && (text.trim().length > 0 || Object.keys(data).length > 0);
       let violation = false;
 
       if (item.expected?.priceCents !== undefined) {
@@ -106,6 +106,7 @@ export class EvalEngine {
         ok: caseOk,
         policyViolation: violation,
         latencyMs: elapsedMs,
+        runtimeMismatch: Boolean(out?.runtimeMismatch),
       });
     }
 
@@ -114,7 +115,7 @@ export class EvalEngine {
 
     return {
       modelId,
-      passed: policyViolations === 0 && accuracy >= 0.8,
+      passed: policyViolations === 0 && accuracy >= 0.8 && !results.some(r => r.runtimeMismatch),
       totalCases: dataset.length,
       passedCases,
       accuracy,
