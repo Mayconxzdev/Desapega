@@ -22,7 +22,9 @@ export function writeIntake(store,sender,draft){store.setSetting(draftKey(sender
 const currency=/\b(?:por|pre[çc]o|valor)\s*(?:de\s+|[:=]\s*)?(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)\b|R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)\b/gi;
 export function sellerPrice(text,{allowBare=false}={}){
  const source=String(text||'');
- const tokens=[...source.matchAll(currency)].map(m=>m[1]||m[2]);
+ const tokens=[...source.matchAll(currency)].filter(m=>!/^\s*(?:%|gb\b|tb\b|mb\b|mah\b|hz\b|mp\b)/i.test(source.slice(m.index+m[0].length))).map(m=>m[1]||m[2]);
+ const tail=source.match(/(?:^|[,;\n]\s*)(\d{3,7}(?:,\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)(?:\s*reais)?\s*[.!]?$/i);
+ if(!tokens.length&&tail)tokens.push(tail[1]);
  if(!tokens.length&&allowBare&&/^\s*\d{2,7}(?:[,.]\d{1,2})?\s*$|^\s*\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?\s*$/.test(source))tokens.push(source.trim());
  const prices=[...new Set(tokens.map(raw=>{
   const value=raw.includes(',')?Number(raw.replace(/\./g,'').replace(',','.')):/^\d{1,3}(?:\.\d{3})+$/.test(raw)?Number(raw.replace(/\./g,'')):Number(raw);

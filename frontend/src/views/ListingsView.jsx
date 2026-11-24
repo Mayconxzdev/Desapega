@@ -8,6 +8,8 @@ export function ListingsView({ listings, products, onRefresh }) {
   const [err, setErr] = useState('');
   const [assisted, setAssisted] = useState(null);
   const [copied, setCopied] = useState('');
+  const [editing,setEditing]=useState(null);
+  const [notice,setNotice]=useState('');
 
   const productMap = new Map((products || []).map((p) => [p.id, p]));
 
@@ -24,7 +26,19 @@ export function ListingsView({ listings, products, onRefresh }) {
     }
   }
 
+  async function handleResume(id){setBusyId(id);setErr('');try{await api.resumeListing(id);await onRefresh();}catch(e){setErr(e.message);}finally{setBusyId('');}}
+  async function saveEdit(e){
+    e.preventDefault();setBusyId(editing.id);setErr('');setNotice('');
+    try{const patch={};const cents=Math.round(Number(String(editing.price).replace(',','.'))*100);if(!Number.isSafeInteger(cents)||cents<=0)throw Error('Preço inválido.');
+      if(editing.title!==editing.original.title)patch.title=editing.title;
+      if(editing.description!==editing.original.description)patch.description=editing.description;
+      if(cents!==editing.original.priceCents)patch.priceCents=cents;
+      if(!Object.keys(patch).length)throw Error('Nenhuma alteração informada.');
+      const result=await api.editListing(editing.id,patch);setNotice(result.job?'Edição solicitada; aguardando confirmação externa.':'Rascunho atualizado.');setEditing(null);await onRefresh();
+    }catch(error){setErr(error.message);}finally{setBusyId('');}
+  }
   async function handleSold(id) {
+    if(!window.confirm('Confirma que a venda foi concluída? Isso encerra o atendimento e solicita a baixa dos anúncios vinculados.'))return;
     setBusyId(id);
     setErr('');
     try {
@@ -46,6 +60,15 @@ export function ListingsView({ listings, products, onRefresh }) {
         </button>
       </div>
       {err && <div className="alert alert-danger">{err}</div>}
+      {notice&&<div className="alert alert-info" role="status">{notice}</div>}
+      {editing&&<form className="card stack" onSubmit={saveEdit}>
+        <h3 className="card-title">Editar anúncio — {editing.platform.toUpperCase()}</h3>
+        <label>Título<input className="input" required maxLength={90} value={editing.title} onChange={e=>setEditing({...editing,title:e.target.value})}/></label>
+        <label>Descrição<textarea className="input" required rows={4} maxLength={6000} value={editing.description} onChange={e=>setEditing({...editing,description:e.target.value})}/></label>
+        <label>Preço (R$)<input className="input" required inputMode="decimal" value={editing.price} onChange={e=>setEditing({...editing,price:e.target.value})}/></label>
+        <p className="muted">Nenhum destaque pago será contratado. O estado externo só é alterado no painel quando confirmado pela plataforma.</p>
+        <div className="row"><button className="btn btn-primary" disabled={busyId===editing.id}>Solicitar alteração</button><button className="btn" type="button" onClick={()=>setEditing(null)}>Cancelar</button></div>
+      </form>}
       {assisted && <section className="card stack" aria-label="Pacote de publicação assistida">
         <div className="row" style={{justifyContent:'space-between'}}>
           <strong>Publicação assistida — {assisted.platform.toUpperCase()}</strong>
@@ -90,7 +113,7 @@ export function ListingsView({ listings, products, onRefresh }) {
                   <tr key={l.id}>
                     <td><strong>{prod?.title || prodId}</strong></td>
                     <td style={{ textTransform: 'uppercase', fontWeight: 600 }}>{l.platform}</td>
-                    <td><StatusBadge status={l.status} /></td>
+                    <td><StatusBadge status={l.status} />{l.availabilityRequest&&l.availabilityRequest.availability!==(l.status==='published'?'active':l.status)&&<div className="muted">Solicitado: {l.availabilityRequest.availability}</div>}{l.editRequest?.jobId&&Object.entries(l.editRequest.patch||{}).some(([k,v])=>l.data?.[k]!==v)&&<div className="muted">Edição pendente</div>}{l.confirmedSold&&<div>Venda confirmada localmente</div>}</td>
                     <td>
                       {extUrl ? (
                         <a href={extUrl} target="_blank" rel="noreferrer" className="row" style={{ gap: 4 }}>
@@ -106,10 +129,9 @@ export function ListingsView({ listings, products, onRefresh }) {
                     <td>
                       <div className="row">
                         {['olx','facebook'].includes(l.platform) && !extUrl && l.data?.title && <button className="btn btn-sm" onClick={()=>{setCopied('');setAssisted({platform:l.platform,data:l.data});}}>Preparar publicação</button>}
-                        <button className="btn btn-sm" disabled={busyId === l.id} onClick={() => handlePause(l.id)}>
-                          <PauseCircle size={13} /> Pausar
-                        </button>
-                        <button className="btn btn-sm btn-primary" disabled={busyId === l.id} onClick={() => handleSold(l.id)}>
+                        {!l.confirmedSold&&l.status!=='sold'&&<button className="btn btn-sm" disabled={busyId===l.id} onClick={()=>{const original={title:l.data?.title||prod?.title||'',description:l.data?.description||prod?.description||'',priceCents:l.data?.priceCents??prod?.priceCents??0};setEditing({id:l.id,platform:l.platform,original,title:original.title,description:original.description,price:(original.priceCents/100).toFixed(2).replace('.',',')});}}>Editar</button>}
+                        {!l.confirmedSold&&l.status!=='sold'&&(l.status==='paused'?<button className="btn btn-sm" disabled={busyId===l.id} onClick={()=>handleResume(l.id)}>Retomar</button>:<button className="btn btn-sm" disabled={busyId === l.id} onClick={() => handlePause(l.id)}><PauseCircle size={13} /> Pausar</button>)}
+                        <button className="btn btn-sm btn-primary" disabled={busyId === l.id||l.confirmedSold||l.status==='sold'} onClick={() => handleSold(l.id)}>
                           <CheckSquare size={13} /> Vendido
                         </button>
                       </div>

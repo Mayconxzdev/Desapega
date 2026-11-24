@@ -364,7 +364,9 @@ export class WorkerQueue {
         }
       : copyFn(product, job.platform);
 
-    const listing = this.store.saveListingDraft(product.id, job.platform, copy);
+    const existingDraft=this.store.getListingByProductAndPlatform(product.id,job.platform);
+    const localEdit=existingDraft&&!existingDraft.externalUrl?this.store.getSetting('sales.edit.'+existingDraft.id,null):null;
+    const listing = this.store.saveListingDraft(product.id, job.platform, {...copy,...(localEdit?.patch||{})});
     this.store.setJobStatus(job.id, 'prepared');
     this.store.recordEvidence({
       entityType: 'job',
@@ -376,7 +378,7 @@ export class WorkerQueue {
     // A seller's explicit publish command starts both approved workflows automatically.
     // Readiness is established separately; never promote an unhomologated adapter.
     let publicationJob=null;
-    if (job.payload?.publishRequested===true && this._isOperationAllowed(job.platform,'publish',{}) &&
+    if (job.payload?.publishRequested===true && listing.status!=='paused'&&listing.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+product.id,false)&&this._isOperationAllowed(job.platform,'uploadPhotos',{})&&this._isOperationAllowed(job.platform,'publish',{}) &&
         this.store.getAccount(job.platform)?.status==='connected' && product.photos.length &&
         this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed')) {
       publicationJob=this.store.addJob({productId:product.id,platform:job.platform,kind:'publish-listing',

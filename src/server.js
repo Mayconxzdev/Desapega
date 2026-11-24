@@ -258,7 +258,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   whatsapp.onMessage(async (msg) => {
     if (!msg.isAuthorizedSeller) return;
     const result = await nlp.handleSellerMessage({
-      senderKey: `wa:${msg.senderPhone || msg.from}`,
+      senderKey: `wa:${whatsapp.dedicatedMode===false?whatsapp.connectedPhone:whatsapp.authorizedSellerPhone}`,
       text: msg.text,
       media: msg.media,
       isFromMe: Boolean(msg.isFromMe),
@@ -393,7 +393,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           });
         }
         if (route === '/api/products') return json(res, 200, store.listProducts());
-        if (route === '/api/listings') return json(res, 200, store.listListings());
+        if(route==='/api/listings')return json(res,200,store.listListings().map(l=>({...l,availabilityRequest:store.getSetting('sales.availability.'+l.id,null),editRequest:store.getSetting('sales.edit.'+l.id,null),confirmedSold:store.getSetting('sales.confirmed-sold.'+l.productId,false)})));
         if (route === '/api/jobs') return json(res, 200, store.listJobs());
         if (route === '/api/skills') return json(res, 200, store.listSkills());
         if (route === '/api/integrations/mcp') return json(res, 200, localMcp.status());

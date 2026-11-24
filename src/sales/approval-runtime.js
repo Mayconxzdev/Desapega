@@ -29,12 +29,13 @@ export function decideOffer(store,id,{status,note=null,channel='ui'}={}){
   return {approval:resolved,queuedJobs};
  });
 }
-export function matchOffer(approvals,{amountCents=null,reference=null,products=[],query=''}={}){
+export function matchOffer(approvals,{amountCents=null,reference=null,products=[],query='',explicitModel=null}={}){
  let pending=approvals.filter(a=>a.status==='pending'&&offerTypes.has(a.type));
  if(reference){pending=pending.filter(a=>a.id.toLowerCase().startsWith(reference.toLowerCase()));}
  if(amountCents!==null)pending=pending.filter(a=>(a.payload??JSON.parse(a.payload_json||'{}')).offeredCents===amountCents);
  const normalized=String(query).normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase();
  const named=products.filter(p=>{const model=String(p.model||p.title||'').normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase();return model.length>=5&&normalized.includes(model);});
+ if(explicitModel&&!named.length)return null;
  if(named.length)pending=pending.filter(a=>named.some(p=>p.id===(a.productId??a.product_id)));
  return pending.length===1?pending[0]:null;
 }

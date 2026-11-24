@@ -685,6 +685,12 @@ export class Store {
     return this.getProduct(id);
   }
 
+  updateProductPrice(id,priceCents){
+    if(!Number.isSafeInteger(priceCents)||priceCents<=0||priceCents>100000000||!this.getProduct(id))throw Error('Produto ou preço inválido.');
+    this.db.prepare('UPDATE products SET price_cents=?,updated_at=? WHERE id=?').run(priceCents,now(),id);
+    this.audit('product.price.updated',{productId:id,priceCents});return this.getProduct(id);
+  }
+
   getProduct(id) {
     return inflateProduct(this.db.prepare('SELECT * FROM products WHERE id = ?').get(id));
   }

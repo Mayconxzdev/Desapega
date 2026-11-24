@@ -1,5 +1,15 @@
 import {editPatch} from '../platforms/edit-runtime.js';
 const key=id=>'sales.edit.'+id;
+export function requestProductPrice(store,productId,priceCents){
+ const patch=editPatch({priceCents});
+ return store.transaction(()=>{
+  const product=store.getProduct(productId);if(!product||store.getSetting('sales.confirmed-sold.'+productId,false))throw Error('Produto vendido ou inexistente.');
+  const updated=store.updateProductPrice(productId,patch.priceCents);
+  const changes=store.listListings().filter(l=>l.productId===productId&&l.status!=='sold').map(l=>requestListingEdit(store,l.id,patch));
+  store.audit('sales.product.price_requested',{productId,priceCents:patch.priceCents,changes:changes.length});
+  return {product:updated,changes};
+ });
+}
 export function requestListingEdit(store,listingId,patch){
  patch=editPatch(patch);
  return store.transaction(()=>{
@@ -10,6 +20,7 @@ export function requestListingEdit(store,listingId,patch){
   if(prev&&JSON.stringify(prev.patch)===JSON.stringify(patch)&&prev.jobId){const old=store.getJob(prev.jobId);if(old)return {listing,job:old,duplicate:true};}
   if(!listing.externalUrl||listing.platform==='lab'){
    const updated=store.saveListingDraft(listing.productId,listing.platform,{...listing.data,...patch});
+   store.setSetting(key(listing.id),{revision,patch:{...prev?.patch,...patch},jobId:null});
    return {listing:updated,job:null};
   }
   for(const old of store.listJobs({kind:'edit-listing',status:'queued',platform:listing.platform}))if(old.payload?.listingId===listing.id)store.setJobStatus(old.id,'cancelled','Edição substituída.');

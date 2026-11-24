@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {decideOffer,matchOffer} from './approval-runtime.js';
 import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice} from './seller-intake.js';
 import {confirmProductSale,requestAvailability} from './inventory-runtime.js';
+import {requestProductPrice} from './edit-requests.js';
 
 /**
  * Converte valores monetários em pt-BR para centavos.
@@ -121,6 +122,7 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   const lower = src.toLowerCase();
 
   if (!src) return { intent: 'empty' };
+  if (/^(?:muda|mudar|altera|alterar|troca|trocar|atualiza|atualizar)\s+(?:o\s+)?pre[çc]o\b/i.test(lower)&&!/\?/.test(lower))return {intent:'edit_price'};
   if (/^(?:vendi|já vendi|confirma(?:r)?\s+(?:a\s+)?venda\s+d[oa])\b/i.test(lower)&&!/\?/.test(lower))return {intent:'confirm_sale'};
   if (/^(pausa|pausar)\b.*an[úu]ncio|pausa\s+tudo|pausar\s+vendas/i.test(lower)) {
     return { intent: 'pause_listings' };
@@ -146,7 +148,7 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   if (/^(?:publica|anuncia|cadastra|vende|bota\s+pra\s+vender)\b/i.test(lower)) {
     return { intent: 'publish_product' };
   }
-  if(hasMedia && /(?:\bpor\s+|r\$\s*|\bpreço\s+)/i.test(src)) {
+  if(hasMedia && sellerPrice(src)!==null) {
     const f=extractProductFields(src);
     if(f.brand && f.model && f.priceCents) return {intent:'publish_product'};
   }
@@ -368,7 +370,7 @@ export class SalesNlpProcessor {
         const sold = this.store.getSetting('sales.confirmed-sold.'+p.id,false)||prodListings.some((l) => l.status === 'sold');
         const paused = prodListings.length > 0 && prodListings.every((l) => l.status === 'paused');
         const statusLabel = sold ? 'Vendido' : paused ? 'Pausado' : prodListings.length ? `Ativo/Rascunho (${prodListings.map((l) => `${l.platform}:${l.status}`).join(', ')})` : 'Cadastrado (sem anúncio ainda)';
-        return `${p.title} (${formatBRL(p.priceCents)}): ${statusLabel}`;
+        return `#${p.id.slice(0,8)} ${p.title} (${formatBRL(p.priceCents)}): ${statusLabel}`;
       });
       return {
         ok: true,
@@ -378,6 +380,16 @@ export class SalesNlpProcessor {
       };
     }
 
+    if(intent==='edit_price'){
+      const products=this.store.listProducts().filter(p=>!this.store.getSetting('sales.confirmed-sold.'+p.id,false));
+      const ref=cleanText.match(/#([a-f0-9-]{8,36})\b/i)?.[1];const model=extractProductFields(cleanText).model;
+      const candidates=products.filter(p=>ref?p.id.startsWith(ref):model?String(p.model||p.title).toLowerCase().includes(model.toLowerCase()):false);
+      const amount=sellerPrice(cleanText.replace(/\bpara\s+(?=(?:R\$\s*)?\d)/i,'por '));
+      if(candidates.length!==1||!amount)return {ok:false,action:'clarification_needed',reply:'Informe um aparelho único e o novo preço, por exemplo: Muda o preço do iPhone 13 para R$ 1.800.'};
+      const outcome=requestProductPrice(this.store,candidates[0].id,amount);
+      const pending=outcome.changes.filter(c=>c.job).length;
+      return {ok:true,action:'price_change_requested',...outcome,reply:'Novo preço solicitado: '+formatBRL(amount)+'. '+pending+' alteração(ões) externa(s) aguardando confirmação. O preço publicado só muda após verificação.'};
+    }
     if(intent==='confirm_sale'){
       const products=this.store.listProducts().filter(p=>!this.store.getSetting('sales.confirmed-sold.'+p.id,false));
       const reference=cleanText.match(/#([a-f0-9-]{8,36})\b/i)?.[1];
@@ -409,7 +421,7 @@ export class SalesNlpProcessor {
         return { ok: false, action: 'no_pending_approval', reply: 'Não há nenhuma proposta pendente para responder no momento.' };
       }
       const reference=cleanText.match(/\bproposta\s+#([a-f0-9-]{8,36})\b/i)?.[1]??null;
-      const target=matchOffer(pending,{amountCents:amountCents??null,reference,products:this.store.listProducts(),query:cleanText});
+      const target=matchOffer(pending,{amountCents:amountCents??null,reference,products:this.store.listProducts(),query:cleanText,explicitModel:extractProductFields(cleanText).model||null});
       if(!target)return {ok:false,action:'clarification_needed',reply:'Não identifiquei uma proposta única. Consulte as propostas e use "Pode aceitar proposta #código" ou informe o valor exato.'};
       const decision=intent==='accept_offer'?'approved':'rejected';
       let resolved,queuedJobs;
@@ -430,7 +442,7 @@ export class SalesNlpProcessor {
     return {
       ok: false,
       action: 'unknown_command',
-      reply: 'Não entendi o comando. Você pode dizer: "Publica esse iPhone 13 128 GB, R$ 1.900", "Já vendeu o iPhone?", "Tem alguma proposta boa?", "Pode aceitar 1.800" ou "Pausa os anúncios."',
+      reply: 'Não entendi o comando. Você pode dizer: "Publica esse iPhone 13 128 GB, R$ 1.900", "Já vendeu o iPhone?", "Tem alguma proposta boa?", "Pode aceitar proposta #código", "Muda o preço do iPhone 13 para R$ 1.800", "Vendi o iPhone 13 na OLX" ou "Pausa os anúncios."',
     };
   }
 }

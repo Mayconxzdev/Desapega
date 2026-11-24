@@ -73,5 +73,6 @@ test('proposta em modo pessoal fica na fila offline e venda confirmada impede no
  engine.markProductSold(p.id);
  const after=await engine.processIncomingBuyerMessage({...incoming,messageExternalId:'fixture-msg2'});
  assert.equal(after.reply,null);
- assert.equal(store.listApprovals({status:'pending'}).length,1);
+ assert.equal(store.listApprovals({status:'pending'}).length,0);
+ assert.equal(store.listApprovals({status:'expired'}).length,1);
 }));
