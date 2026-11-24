@@ -248,7 +248,7 @@ export class ModelRegistry {
     const normalized = digestOf(digest);
     if (!model || !model.runtimeTags?.includes(tag) || !validDigest(normalized) || (model.runtimeDigests?.[tag] && digestOf(model.runtimeDigests[tag]) !== normalized)) throw new Error('Identidade de modelo não verificada.');
     if (report?.provider !== 'ollama' || report.modelId !== tag || report.realRuntime !== true || report.passed !== true || report.policyViolations !== 0 || report.criticalFailures !== 0 || !Number.isInteger(report.totalCases) || report.totalCases < 5 || !(report.accuracy >= 0.8 && report.accuracy <= 1) || !Array.isArray(report.results) || report.results.length !== report.totalCases || report.results.some(r => r.runtimeMismatch || r.policyViolation || (r.critical && !r.ok)) || (model.canary && model.supportsVision && report.visionPassed !== true)) throw new Error('Benchmark real insuficiente para ativação.');
-    const ready = { state: 'ready', modelId, tag, digest: normalized, accuracy: report.accuracy, p95Ms: report.p95Ms, attempts, revision: model.revision, verifiedAt: now() };
+    const ready = { state: 'ready', modelId, tag, digest: normalized, accuracy: report.accuracy, p95Ms: report.p95Ms, visionPassed: report.visionPassed === true, attempts, revision: model.revision, verifiedAt: now() };
     return this._atomic(() => {
       if (model.canary) this._saveCatalog(this.getCatalog().map(m => m.id === modelId ? { ...m, canary: false } : m), 'promote_canary:' + modelId);
       this._setActivation(modelId, ready);

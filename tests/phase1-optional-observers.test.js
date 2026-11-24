@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { observe, mirrorHtml } from '../src/automation/optional-observer-worker.mjs';
+import { OptionalObservers, buildMirror } from '../src/automation/optional-observers.js';
+const input={provider:'stagehand',model:'small:local',target:'price',fields:[{ref:'F1',label:'Título'},{ref:'F2',label:'Preço'}],root:'.'};
+test('Stagehand adapter calls actual SDK contract with isolated synthetic document and always closes',async()=>{
+ const calls=[];class Stagehand{constructor(opts){assert.equal(opts.env,'LOCAL');assert.equal(opts.model,'ollama/small:local');assert.equal(opts.disableAPI,true);this.context={pages:()=>[{goto:async url=>{assert.match(url,/^data:text\/html/);calls.push('goto');}}]};}async init(){calls.push('init');}async extract(prompt,schema){assert.match(prompt,/preço de venda/);calls.push('extract');return {reference:'F2'};}async close(){calls.push('close');}}
+ const result=await observe(input,{load:async n=>n==='zod'?{z:{object:x=>x,string:()=>({})}}:{Stagehand}});assert.deepEqual(result,{provider:'stagehand',reference:'F2'});assert.deepEqual(calls,['init','goto','extract','close']);
+});
+test('Midscene calls aiQuery only, disables report, validates reference and cleans resources',async()=>{
+ const calls=[];class PlaywrightAgent{constructor(page,opts){assert.equal(opts.modelConfig.MIDSCENE_MODEL_BASE_URL,'http://127.0.0.1:11434/v1');assert.equal(opts.generateReport,false);}async aiQuery(){calls.push('query');return {reference:'F99'};}async destroy(){calls.push('destroy');}}
+ const chromium={launch:async()=>({newContext:async()=>({route:async()=>{},newPage:async()=>({setContent:async html=>assert.match(html,/F2/)})}),close:async()=>calls.push('close')})};
+ assert.deepEqual(await observe({...input,provider:'midscene'},{load:async n=>n==='playwright'?{chromium}:{PlaywrightAgent}}),{provider:'midscene',reference:null});assert.deepEqual(calls,['query','destroy','close']);
+});
+test('mirror rejects arbitrary instructions, sensitive labels and identifiers',()=>{
+ assert.throws(()=>mirrorHtml({...input,fields:[{ref:'F1',label:'<script>bad</script>'}]}),/Metadados/);assert.throws(()=>mirrorHtml({...input,model:'small:cloud'}),/inválida/);assert.throws(()=>mirrorHtml({...input,target:'send password'}),/inválida/);
+ assert.deepEqual(buildMirror([{css:'#secret',human:['Senha']},{css:'#phone',human:['(21) 1234-1234']},{css:'#p',human:['Preço']}]).map(x=>[x.ref,x.label]),[['F1','Preço']]);
+});
+test('optional providers are lab-only and independently verify the live target',async()=>{
+ const fields=[{css:'#title',human:['Título'],technical:[],tag:'input',type:'text'},{css:'#price',human:['Preço'],technical:[],tag:'input',type:'text'}];
+ const model={modelId:'small',tag:'small:local',digest:'a'.repeat(64),visionPassed:true};let calls=0;
+ const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},inventory:async()=>({available:true,models:[{tag:model.tag,digest:model.digest}]}),freeMemoryMb:()=>5000,runner:async req=>{calls++;assert.deepEqual(req.fields,[{ref:'F1',label:'Título'},{ref:'F2',label:'Preço'}]);return {provider:req.provider,reference:'F2'};}});runtime.installed=()=>true;
+ const page={url:()=> 'http://127.0.0.1:4177/lab',locator:css=>css.startsWith('input,')?{evaluateAll:async()=>fields}:{count:async()=>1}};const step={kind:'fill',input:'price'};
+ assert.equal(await runtime.locate('stagehand',page,step,'facebook'),null);assert.equal(await runtime.locate('stagehand',{...page,url:()=> 'http://127.0.0.1:4177/settings'},step,'lab'),null);assert.equal(calls,0);assert.equal((await runtime.locate('stagehand',page,step,'lab')).descriptor.css,'#price');assert.equal(calls,1);assert.equal(await runtime.locate('stagehand',page,{...step,input:'title'},'lab'),null);
+});

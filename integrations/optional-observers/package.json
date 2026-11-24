@@ -1,0 +1,14 @@
+{
+  "name": "desapega-optional-observers",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@browserbasehq/stagehand": "3.7.4",
+    "@midscene/web": "1.18.2",
+    "playwright": "1.65.1",
+    "zod": "4.1.12"
+  }
+}

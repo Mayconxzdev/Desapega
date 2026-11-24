@@ -1,5 +1,6 @@
 import { SessionLock, acquireSessionPage, closeInteractiveSession, runOwnedSession } from './session-runtime.js';
 export { SessionLock };
+import {OptionalObservers} from './optional-observers.js';
 import {NativeFileDialog} from './native-file-dialog.js';
 import {locateWithExtensionObserver} from './extension-observer.js';
 import { locateWithFormObserver } from './form-observer.js';
@@ -34,6 +35,8 @@ export const CAPABILITIES = Object.freeze({
   extension: 'conditional-managed-chromium-observer',
   desktop: 'conditional-windows-uia-file-dialog',
   nativeFileChooser: 'integrated-browser-filechooser',
+  stagehand: 'optional-lab-sdk',
+  midscene: 'optional-lab-sdk',
   human: 'ready-manual-intervention',
 });
 
@@ -203,6 +206,7 @@ export class HybridAutomationEngine {
     this.lock = lock ?? new SessionLock();
     this.activePageLeases = new Map();
     this.nativeFileDialog=new NativeFileDialog({dataDir:this.dataDir});
+    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,inventory:()=>aiRouter?.modelProvisioner?.endpoint?.()==='http://127.0.0.1:11434/v1'?aiRouter.modelProvisioner.inventory():null});
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
@@ -249,7 +253,7 @@ export class HybridAutomationEngine {
   async acquirePageLease(platform,context,options={}) { return acquireSessionPage(this,platform,context,options); }
 
   getRuntimeStatus(){
-    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,recovery:this.recoveryCoordinator.snapshot()};
+    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,optionalObservers:this.optionalObservers.status(),recovery:this.recoveryCoordinator.snapshot()};
   }
 
   async selectNativePhotos(page,platform,photos){
@@ -468,7 +472,7 @@ export class HybridAutomationEngine {
       );
     }
 
-    const visualMatch=await this.recoveryCoordinator.resolve([{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
+    const visualMatch=await this.recoveryCoordinator.resolve([...['stagehand','midscene'].map(id=>({id,tier:2,timeoutMs:21000,eligible:()=>this.optionalObservers.eligible(id,platform,step),resolve:()=>this.optionalObservers.locate(id,page,step,platform)})),{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
       const snapshot=await this.#captureAccessibilitySnapshot(page);
       const screenshotBuf=typeof page.screenshot==='function'?await page.screenshot({fullPage:false}).catch(()=>null):null;
       const suggestion=await this.aiRouter.suggestSelector({platform,problemType:problem.type,step,snapshot,screenshotBase64:screenshotBuf?Buffer.from(screenshotBuf).toString('base64'):null,url:typeof page.url==='function'?page.url():''});
@@ -476,12 +480,12 @@ export class HybridAutomationEngine {
       if(!descriptor||typeof descriptor!=='object')return null;
       for(const {locator} of buildLocatorCandidates(page,descriptor))if(await locator.count()===1)return {locator,descriptor};
       return null;
-    }}],{platform,kind:step.kind,beforeAttempt:guard,budgetMs:18000});
+    }}],{platform,kind:step.kind,beforeAttempt:guard,budgetMs:this.config.externalObserversEnabled===true&&platform==='lab'?45000:18000});
     if(!visualMatch)throw new Error('Elemento não localizado com segurança após recuperação visual.');
     await guard();
     step.healedSelector=visualMatch.descriptor;
     if(typeof onSkillHealed==='function')await onSkillHealed(step,visualMatch.descriptor);
-    return {locator:visualMatch.locator,usedAi:true,healed:true,source:'ai_visual_healed',tier:'visual',problemType:problem.type};
+    return {locator:visualMatch.locator,usedAi:true,healed:true,source:visualMatch.source||'ai_visual_healed',tier:'visual',problemType:problem.type};
   }
 
   /**

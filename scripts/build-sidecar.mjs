@@ -85,6 +85,8 @@ async function main() {
   );
   fs.writeFileSync(bundledPath, bundledCode, 'utf8');
 
+  fs.copyFileSync(path.join(rootDir, 'src', 'automation', 'optional-observer-worker.mjs'), path.join(sidecarDir, 'optional-observer-worker.mjs'));
+
   // 2. Copia frontend/dist e src/ui (fallback) para que o sidecar sirva a UI
   const distCopied = copyDirIfExists(
     path.join(rootDir, 'frontend', 'dist'),

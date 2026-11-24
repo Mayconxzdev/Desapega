@@ -13,7 +13,8 @@
     "doctor": "node src/cli.js doctor",
     "demo": "node src/cli.js demo",
     "teach": "node src/cli.js teach",
-    "replay": "node src/cli.js replay"
+    "replay": "node src/cli.js replay",
+    "observers:install": "node scripts/install-optional-observers.mjs"
   },
   "dependencies": {
     "@primno/dpapi": "^2.0.1",
