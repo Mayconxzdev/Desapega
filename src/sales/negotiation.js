@@ -46,10 +46,11 @@ export function extractBuyerOfferCents(text) {
  * - Atualização de disponibilidade pós-venda
  */
 export class NegotiationEngine {
-  constructor({ store, whatsapp = null, aiRouter = null } = {}) {
+  constructor({ store, whatsapp = null, aiRouter = null, notifications = null } = {}) {
     this.store = store;
     this.whatsapp = whatsapp;
     this.aiRouter = aiRouter;
+    this.notifications = notifications;
     this._ensureTables();
   }
 
@@ -258,6 +259,10 @@ export class NegotiationEngine {
       return { duplicated: true, conversation, message: recorded.message };
     }
 
+    if(this.store.getSetting('sales.confirmed-sold.'+product.id,false)){
+      this.store.audit('buyer.message.after_sale',{productId:product.id,conversationId:conversation.id});
+      return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido; atendimento automático encerrado.'};
+    }
     if (injectionCheck.isInjection) {
       this.store.audit('buyer.prompt_injection.blocked', {
         conversationId: conversation.id,
@@ -286,13 +291,12 @@ export class NegotiationEngine {
           summary,
           payload: { offeredCents, buyerName, platform, sourceMessageId: messageExternalId, reason: offerAssessment.reason },
         });
-        if (this.whatsapp && this.whatsapp.status === 'connected' && this.whatsapp.authorizedSellerPhone) {
-          this.whatsapp
-            .sendMessage(
-              this.whatsapp.authorizedSellerPhone,
-              `Nova proposta: ${summary}. Responda "Pode aceitar ${Math.round(offeredCents / 100)}" para aprovar.`,
-            )
-            .catch(() => {});
+        const notice='Nova proposta: '+summary+'. Responda "Pode aceitar '+Math.round(offeredCents / 100)+'" para aprovar.';
+        if(this.notifications){
+          this.notifications.enqueue(notice,'approval:'+approval.id);
+        }else if(this.whatsapp?.status==='connected'){
+          const target=this.whatsapp.dedicatedMode===false?this.whatsapp.connectedPhone:this.whatsapp.authorizedSellerPhone;
+          if(target)this.whatsapp.sendMessage(target,notice).catch(()=>{});
         }
       }
     }

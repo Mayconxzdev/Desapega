@@ -135,7 +135,8 @@ export function createApplication(config = appConfig(), deps = {}) {
   const telegram =
     deps.telegram ??
     new TelegramChannel({ store, security });
-  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter });
+  const notifications=new NotificationRuntime({store,whatsapp});
+  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications });
 
   const adapterCache = new Map();
   const activeConnectPromises = new Map();
@@ -228,6 +229,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       return job.platform==='lab'?{synced}:{synced,verified:true,verifiedThreads:result.verifiedThreads,unverifiedThreads:result.unverifiedThreads};
     },
     async replyBuyer(job) {
+      if(job.productId&&store.getSetting('sales.confirmed-sold.'+job.productId,false))return {status:'assisted_required',reason:'Venda já confirmada; resposta anterior não deve ser enviada.'};
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
       const listing=conv?.listingId?store.getListing(conv.listingId):null;
       if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
@@ -245,7 +247,6 @@ export function createApplication(config = appConfig(), deps = {}) {
     },
   };
 
-  const notifications=new NotificationRuntime({store,whatsapp});
   const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications });
   const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker });
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });

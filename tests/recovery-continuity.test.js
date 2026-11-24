@@ -53,3 +53,25 @@ test('modo pessoal entrega notificação somente à própria conta conectada',()
  const rt=new NotificationRuntime({store,whatsapp:wa});rt.enqueue('fixture','recipient-test');
  assert.equal(await rt.flush(),1);assert.deepEqual(sent,['550000000001']);
 }));
+
+test('proposta em modo pessoal fica na fila offline e venda confirmada impede nova negociação',()=>withStore(async store=>{
+ const {NegotiationEngine}=await import('../src/sales/negotiation.js');
+ const p=store.addProduct({title:'Celular QA',description:'Fixture',price:1000});
+ const sent=[];
+ const wa={status:'disconnected',dedicatedMode:false,connectedPhone:'550000000001',sendMessage:async(to)=>{sent.push(to);return {messageId:'fixture'};}};
+ const notifications=new NotificationRuntime({store,whatsapp:wa});
+ const engine=new NegotiationEngine({store,whatsapp:wa,notifications});
+ const incoming={platform:'olx',conversationExternalId:'fixture123',productId:p.id,text:'Aceita R$ 900?',messageExternalId:'fixture-msg1'};
+ const first=await engine.processIncomingBuyerMessage(incoming);
+ assert.ok(first.approval);
+ assert.equal(store.listOutbox({status:'pending'}).length,1);
+ await engine.processIncomingBuyerMessage(incoming);
+ assert.equal(store.listOutbox({status:'pending'}).length,1);
+ wa.status='connected';
+ assert.equal(await notifications.flush(),1);
+ assert.deepEqual(sent,['550000000001']);
+ engine.markProductSold(p.id);
+ const after=await engine.processIncomingBuyerMessage({...incoming,messageExternalId:'fixture-msg2'});
+ assert.equal(after.reply,null);
+ assert.equal(store.listApprovals({status:'pending'}).length,1);
+}));

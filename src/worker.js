@@ -215,7 +215,10 @@ export class WorkerQueue {
   }
 
   async _notifySeller(text) {
-    if(this.notifications){this.notifications.enqueue(text);return;}
+    if(this.notifications){
+      try{this.notifications.enqueue(text);}catch{this.store.audit('worker.notification_failed',{reason:'Não foi possível enfileirar notificação.'});}
+      return;
+    }
     if (this.whatsapp && this.whatsapp.status === 'connected' && this.whatsapp.authorizedSellerPhone) {
       try {
         await this.whatsapp.sendMessage(this.whatsapp.authorizedSellerPhone, text);
