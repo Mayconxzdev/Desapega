@@ -1,3 +1,5 @@
+mod sidecar_health;
+use sidecar_health::HeartbeatMonitor;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
@@ -140,23 +142,26 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<Child, String> {
 }
 
 /// Encerra a árvore de processos do sidecar com segurança (evita bloqueio de .exe na desinstalação/atualização).
+fn terminate_owned_child(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let mut tk = Command::new("taskkill");
+        tk.args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = tk.status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(get_data_dir().join(format!("runtime-heartbeat-{}.txt", pid)));
+}
+
 fn kill_sidecar(state: &SidecarState) {
     state.1.store(true, Ordering::SeqCst);
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut child) = guard.take() {
-            let pid = child.id();
-            #[cfg(windows)]
-            {
-                let mut tk = Command::new("taskkill");
-                tk.args(["/F", "/T", "/PID", &pid.to_string()])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW);
-                let _ = tk.status();
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_owned_child(&mut child);
         }
     }
 }
@@ -166,6 +171,7 @@ fn supervise_sidecar(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let mut failures = 0u32;
         let mut healthy_since = std::time::Instant::now();
+        let mut heartbeat = HeartbeatMonitor::new(healthy_since, Duration::from_secs(120));
         loop {
             std::thread::sleep(Duration::from_secs(3));
             let state = app.state::<SidecarState>();
@@ -178,8 +184,16 @@ fn supervise_sidecar(app: tauri::AppHandle) {
             if let Some(child) = guard.as_mut() {
                 match child.try_wait() {
                     Ok(None) => {
-                        if healthy_since.elapsed() > Duration::from_secs(120) { failures = 0; }
-                        continue;
+                        let file = get_data_dir().join(format!("runtime-heartbeat-{}.txt", child.id()));
+                        let sequence = std::fs::read_to_string(file).ok().and_then(|s| s.trim().parse::<u64>().ok());
+                        if heartbeat.observe(sequence, std::time::Instant::now()) {
+                            log_boot(&get_data_dir(), "supervisor: owned sidecar heartbeat stalled");
+                            terminate_owned_child(child);
+                            *guard = None;
+                        } else {
+                            if sequence.is_some() && healthy_since.elapsed() > Duration::from_secs(120) { failures = 0; }
+                            continue;
+                        }
                     },
                     Ok(Some(_)) => { *guard = None; },
                     Err(e) => {
@@ -204,6 +218,7 @@ fn supervise_sidecar(app: tauri::AppHandle) {
                 Ok(child) => {
                     *guard = Some(child);
                     healthy_since = std::time::Instant::now();
+                    heartbeat = HeartbeatMonitor::new(healthy_since, Duration::from_secs(120));
                     log_boot(&get_data_dir(), &format!("supervisor restarted sidecar attempt {}",failures));
                     wait_and_navigate(app.clone());
                 },

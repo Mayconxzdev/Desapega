@@ -139,6 +139,13 @@ jobs:
         run: npm --prefix frontend run build
       - name: Compilar sidecar
         run: node scripts/build-sidecar.mjs
+      - name: Testar monitor nativo isolado
+        shell: pwsh
+        run: |
+          rustc --test src-tauri/src/sidecar_health.rs -o sidecar-health-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\sidecar-health-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Gerar instalador Tauri
         run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci
 
@@ -163,7 +170,7 @@ jobs:
       - name: Inicializar logs
         run: mkdir -p qa-ci
       - name: Testar núcleo sem dependências externas
-        run: node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js 2>&1 | tee qa-ci/core.log
+        run: node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js tests/phase1-heartbeat.test.js 2>&1 | tee qa-ci/core.log
         shell: bash
       - name: Instalar dependências
         run: npm ci 2>&1 | tee qa-ci/npm.log

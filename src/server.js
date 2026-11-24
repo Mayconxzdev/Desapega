@@ -1,3 +1,4 @@
+import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -256,6 +257,8 @@ export function createApplication(config = appConfig(), deps = {}) {
   let workerTimer = null;
   let syncTimer = null;
   const supervisor = new RuntimeSupervisor({ audit: (event, details) => store.audit(event, details) });
+  // Only a packaged sidecar is monitored by the Tauri owner.
+  const heartbeat = process.env.DESAPEGA_PACKAGED==='1' ? new RuntimeHeartbeat({dataDir:config.dataDir,onError:reason=>store.audit('runtime.heartbeat_failed',{reason})}) : null;
   let nextReconciliationAt=0;
 
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
@@ -947,6 +950,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       return new Promise((resolve) =>
         server.listen(config.port, config.host, () => {
           config.port = server.address().port;
+          heartbeat?.start();
 
           // Recupera tarefas interrompidas e inicia loop de execução em segundo plano
           try {
@@ -1019,6 +1023,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         syncTimer = null;
       }
       await supervisor.close();
+      heartbeat?.stop();
       telegram.stop();
       await whatsapp.disconnect().catch(() => {});
       return new Promise((resolve) =>
