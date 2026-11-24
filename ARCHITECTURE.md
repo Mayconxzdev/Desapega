@@ -27,7 +27,7 @@
 ## Camadas Principais
 
 1. **Shell Nativo (`src-tauri/`):** empacotado via NSIS (`embedBootstrapper` para WebView2), minimiza para a bandeja ao fechar e mantém processo único. O candidato 0.2.1 está em `releases/`; está sem assinatura Authenticode e não passou pelo ciclo completo de instalação.
-2. **Persistência & Contratos (`src/store.js`, `src/contracts.js`):** `node:sqlite` (WAL + FK, schema v3 com `settings` tipado, `operations`, `capabilities`, `outbox`, `whatsapp_auth`, `approvals`, `evidences`).
+2. **Persistência & Contratos (`src/store.js`, `src/contracts.js`):** `node:sqlite` (WAL + FK; schema v3 com `settings.value_type`, `operations`, `capabilities` e `outbox`; tabelas de contas, aprovações, evidências e backups).
 3. **Mensageria & Vendas (`src/channels/`, `src/sales/`, `src/policy.js`):** `WhatsAppProvider` com `SingleActiveProviderLock`, `@lid` + `fromMe` + debounce + invocação explícita `"Desapega,"` no Self-Chat *"Você"*, NLP em pt-BR e negociação com aprovação humana obrigatória.
 4. **Automação & Adaptadores (`src/automation/`, `src/browser/`, `src/platforms/`):** Playwright determinístico primário, perfis isolados (`.desapega.lock` + `context.on('close')`), Teach Studio IR v2 e adaptadores `olx`/`facebook`/`lab` com portões granulares por operação.
 5. **IA Adaptativa (`src/ai/`):** `ModelRegistry` (catálogo 2026 com proteção para < 8 GB RAM), `EvalEngine` (benchmark pt-BR + `policyViolations === 0`) e fallback determinístico sem IA.
