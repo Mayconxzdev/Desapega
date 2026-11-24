@@ -14,6 +14,33 @@ const URL_ROOT='https://github.com/ollama/ollama/releases/download/v';
 const ORIGIN='http://127.0.0.1:11434';
 const execute=promisify(execFile);
 const fileHash=async file=>{const h=createHash('sha256');for await(const chunk of fs.createReadStream(file))h.update(chunk);return h.digest('hex');};
+// Record the entire extracted runtime, not only the primary executable.
+async function runtimeManifest(folder){
+ if(!(await fs.promises.lstat(folder)).isDirectory())throw Error('Diretório de runtime inválido.');
+ const pending=[''],files=[];let bytes=0,entries=0;
+ while(pending.length){
+  const relative=pending.pop();
+  const directory=path.join(folder,relative);
+  for(const item of await fs.promises.readdir(directory,{withFileTypes:true})){
+   if(++entries>8192)throw Error('Pacote contém entradas demais.');
+   const name=path.join(relative,item.name),full=path.join(folder,name);
+   if(name==='verified.json')continue;
+   const stat=await fs.promises.lstat(full);
+   if(stat.isDirectory()){pending.push(name);continue;}
+   if(!stat.isFile()||stat.isSymbolicLink())throw Error('Entrada de runtime insegura.');
+   bytes+=stat.size;if(bytes>8*1024**3)throw Error('Runtime extraído excede limite.');
+   files.push({path:name.split(path.sep).join('/'),size:stat.size,sha256:await fileHash(full)});
+  }
+ }
+ files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+ if(!files.some(f=>f.path==='ollama.exe'))throw Error('Executável ausente.');
+ return files;
+}
+function runtimeEnvironment(models){
+ const env={};
+ for(const key of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','TEMP','TMP','LOCALAPPDATA','USERPROFILE','HOME','ProgramFiles','ProgramFiles(x86)','ProgramData','SYSTEMDRIVE','CUDA_PATH'])if(process.env[key])env[key]=process.env[key];
+ return {...env,OLLAMA_HOST:'127.0.0.1:11434',OLLAMA_MODELS:models,OLLAMA_NO_CLOUD:'1',OLLAMA_NUM_PARALLEL:'1',OLLAMA_MAX_LOADED_MODELS:'1',OLLAMA_KEEP_ALIVE:'2m'};
+}
 const releaseHost=url=>url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.hostname) && !url.username && !url.password && !url.port;
 
 export async function downloadVerifiedRelease(destination,{release=RELEASE,fetcher=fetch,signal}={}) {
@@ -55,7 +82,7 @@ export class ManagedOllama {
     this.child=null;this.installing=null;this.starting=null;this.stopping=false;this.timer=null;this.attempts=[];this.misses=0;this.state='idle';this.abort=new AbortController();
   }
   status(){return {state:this.state,owned:Boolean(this.child),version:this.release.version,installing:Boolean(this.installing),supported:this.platform==='win32'&&this.arch==='x64'};}
-  async verifiedExecutable(){try{const marker=JSON.parse(await fs.promises.readFile(path.join(this.folder,'verified.json'),'utf8'));const exe=path.join(this.folder,'ollama.exe');if(marker.release!==this.release.sha256||!(/^[a-f0-9]{64}$/).test(marker.exe)||!(await fs.promises.lstat(exe)).isFile()||await fileHash(exe)!==marker.exe)return null;return exe;}catch{return null;}}
+  async verifiedExecutable(){try{const file=path.join(this.folder,'verified.json');const stat=await fs.promises.lstat(file);if(!stat.isFile()||stat.size>2*1024**2)return null;const marker=JSON.parse(await fs.promises.readFile(file,'utf8'));if(marker.schema!==2||marker.release!==this.release.sha256||!Array.isArray(marker.files)||marker.files.length>8192)return null;const actual=await runtimeManifest(this.folder);if(JSON.stringify(actual)!==JSON.stringify(marker.files))return null;return path.join(this.folder,'ollama.exe');}catch{return null;}}
   async prepare({allowInstall=false}={}){
     if(this.stopping)return {state:'closed'};
     if(this.installing)return this.installing;
@@ -76,7 +103,7 @@ export class ManagedOllama {
         this.state='downloading';await downloadVerifiedRelease(archive,{release:this.release,fetcher:this.fetcher,signal:this.abort.signal});
         if(this.stopping)throw Error('closed');this.state='extracting';await fs.promises.mkdir(unpack);await this.extract(archive,unpack);
         const exe=path.join(unpack,'ollama.exe');if(!(await fs.promises.lstat(exe)).isFile())throw Error('Executável ausente');
-        await fs.promises.writeFile(path.join(unpack,'verified.json'),JSON.stringify({release:this.release.sha256,exe:await fileHash(exe)}),{flag:'wx',mode:0o600});
+        await fs.promises.writeFile(path.join(unpack,'verified.json'),JSON.stringify({schema:2,release:this.release.sha256,files:await runtimeManifest(unpack)}),{flag:'wx',mode:0o600});
         if(this.stopping)throw Error('closed');await fs.promises.rename(unpack,this.folder);
       }catch{this.state='runtime_install_failed';return this.status();}
       finally{await fs.promises.rm(stage,{recursive:true,force:true}).catch(()=>{});}
@@ -93,7 +120,7 @@ export class ManagedOllama {
     this.attempts.push(this.clock());this.state='starting';
     const models=path.join(this.root,'models');await fs.promises.mkdir(models,{recursive:true});
     if(this.stopping)return false;
-    const child=this.spawnProcess(exe,['serve'],{cwd:this.folder,windowsHide:true,stdio:'ignore',env:{...process.env,OLLAMA_HOST:'127.0.0.1:11434',OLLAMA_MODELS:models,OLLAMA_NO_CLOUD:'1',OLLAMA_NUM_PARALLEL:'1',OLLAMA_MAX_LOADED_MODELS:'1',OLLAMA_KEEP_ALIVE:'2m'}});
+    const child=this.spawnProcess(exe,['serve'],{cwd:this.folder,windowsHide:true,stdio:'ignore',env:runtimeEnvironment(models)});
     this.child=child;const gone=()=>{if(this.child===child){this.child=null;this.state=this.stopping?'closed':'runtime_exited';}};child.once('exit',gone);child.once('error',gone);
     for(let i=0;i<30&&!this.stopping&&this.child===child;i++){if(await this.probeRuntime()){this.state='ready';this.misses=0;this.monitor();return true;}await this.sleep(1000);}
     if(this.child===child){child.kill();this.state='runtime_start_failed';}return false;

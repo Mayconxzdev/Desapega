@@ -73,7 +73,8 @@ export function isAllowedUrl(platformId, address) {
     return (
       url.protocol === 'http:' &&
       platform.allowedHosts.includes(url.hostname) &&
-      (url.port === labPort || url.port === '')
+      !url.username && !url.password &&
+      (url.port || '80') === labPort
     );
   }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
