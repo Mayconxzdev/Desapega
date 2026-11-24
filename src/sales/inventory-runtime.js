@@ -44,7 +44,7 @@ export function confirmProductSale(store,productId,{soldPlatform=null}={}){
   if(!old)store.setSetting(saleRecordKey(productId),{soldPlatform,confirmedAt:new Date().toISOString()});
   store.setSetting(saleKey(productId),true);
   for(const approval of store.listApprovals({status:'pending'}))if(approval.productId===productId)store.resolveApproval(approval.id,{status:'expired',decisionNote:'Venda confirmada.'});
-  for(const job of store.listJobs({status:'queued'}))if(job.productId===productId&&['prepare-listing','publish-listing','reply-buyer'].includes(job.kind))store.setJobStatus(job.id,'cancelled','Venda confirmada.');
+  for(const job of store.listJobs({status:'queued'}))if(job.productId===productId&&['prepare-listing','publish-listing','reply-buyer','edit-listing'].includes(job.kind))store.setJobStatus(job.id,'cancelled','Venda confirmada.');
   const listings=store.listListings().filter(l=>l.productId===productId).map(l=>requestAvailability(store,l.id,l.platform===soldPlatform?'sold':'paused',{reason:'confirmed-sale'}));
   store.audit('product.sold',{productId,soldPlatform,listingsUpdated:listings.length});
   return {product,listings,duplicate:Boolean(old)};

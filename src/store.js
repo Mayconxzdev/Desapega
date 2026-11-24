@@ -711,7 +711,7 @@ export class Store {
 
   addJob({ productId = null, platform, kind, idempotencyKey = null, payload = {} }) {
     getPlatform(platform);
-    const allowedKinds = ['prepare-listing', 'publish-listing', 'sync-inbox', 'reply-buyer', 'update-listing'];
+    const allowedKinds = ['prepare-listing', 'publish-listing', 'sync-inbox', 'reply-buyer', 'update-listing', 'edit-listing'];
     if (!allowedKinds.includes(kind)) {
       throw new Error(`Tipo de tarefa inválido: ${kind}`);
     }
@@ -802,7 +802,7 @@ export class Store {
       const stuck = this.db.prepare("SELECT * FROM jobs WHERE status = 'running'").all();
       const recovered = [];
       for (const job of stuck) {
-        const externalMutation = ['publish-listing', 'reply-buyer', 'update-listing'].includes(job.kind);
+        const externalMutation = ['publish-listing', 'reply-buyer', 'update-listing','edit-listing'].includes(job.kind);
         const nextStatus = externalMutation ? 'awaiting_verification' : job.attempts >= maxAttempts ? 'failed' : 'queued';
         const errorMsg =
           nextStatus === 'failed'

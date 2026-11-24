@@ -2,6 +2,7 @@ import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
 import {reconcileLatePublication,availabilityJobCurrent} from './sales/inventory-runtime.js';
+import {editJobCurrent,applyVerifiedEdit} from './sales/edit-requests.js';
 
 const SUPPORTED_KINDS = new Set([
   'prepare-listing',
@@ -9,6 +10,7 @@ const SUPPORTED_KINDS = new Set([
   'sync-inbox',
   'reply-buyer',
   'update-listing',
+  'edit-listing',
 ]);
 
 /**
@@ -161,6 +163,7 @@ export class WorkerQueue {
           if(draft){const listing=this.store.updateListingStatus(draft.id,'published',externalUrl);reconcileLatePublication(this.store,listing);}
           this.store.setJobStatus(job.id, 'published');
         } else {
+          if(job.kind==='edit-listing')applyVerifiedEdit(this.store,job);
           if(job.kind==='update-listing'){
             const listing=this.store.getListing(job.payload?.listingId);
             const target=job.payload?.availability==='active'?'published':job.payload?.availability;
@@ -281,6 +284,10 @@ export class WorkerQueue {
         outcome = await this._handleReplyBuyer(job);
       } else if (job.kind === 'update-listing') {
         outcome = await this._handleUpdateListing(job);
+      }else if(job.kind==='edit-listing'){
+        if(!editJobCurrent(this.store,job)){this.store.setJobStatus(job.id,'cancelled','Edição substituída ou produto vendido.');outcome={job:this.store.getJob(job.id),skipped:true};}
+        else if(typeof this.handlers.editListing!=='function')outcome=this._finishExternal(job,{status:'assisted_required',reason:'Executor de edição indisponível.'},false);
+        else {const result=await this.handlers.editListing(job);const verified=result?.status==='listing_edited'&&result?.verified===true;if(verified)applyVerifiedEdit(this.store,job);outcome=this._finishExternal(job,result,verified);}
       }
       this.resetCircuit(job.platform, job.kind);
       return outcome;
@@ -295,7 +302,7 @@ export class WorkerQueue {
 
       let nextStatus = 'failed';
       // Uma exceção após início de operação externa não prova que ela não ocorreu.
-      if (['publish-listing', 'reply-buyer', 'update-listing'].includes(job.kind)) {
+      if (['publish-listing', 'reply-buyer', 'update-listing','edit-listing'].includes(job.kind)) {
         nextStatus = 'awaiting_verification';
       } else if (cause === 'auth_challenge') {
         nextStatus = 'needs_attention';

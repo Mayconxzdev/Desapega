@@ -8,6 +8,7 @@ import { replaySteps } from '../browser/replay.js';
 import {validatePublishProcedure} from '../browser/publish-procedure.js';
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
+import {updateVerifiedEdit,inspectVerifiedEdit} from './edit-runtime.js';
 import { listingIdentity, verifyListingCard } from './listing-evidence.js';
 
 export const CONNECT_STATES = Object.freeze({
@@ -545,7 +546,7 @@ export class MarketplaceAdapter {
   // Strictly read-only: positive evidence may resolve uncertainty, never absence or retry.
   async verifyExternalOperation(operation, opts = {}) {
     const allowed=opts.authorization;
-    if(!['publish','sendMessage','updateAvailability'].includes(operation)||
+    if(!['publish','sendMessage','updateAvailability','editListing'].includes(operation)||
       !allowed?.livePublishingEnabled||!allowed?.homologatedOperations?.includes(operation))return {verified:false};
     const statePath=opts.storageStatePath ?? path.join(this.dataDir,'sessions',this.platform.id+'.state.enc');
     if(!fs.existsSync(statePath))return {verified:false};
@@ -558,6 +559,7 @@ export class MarketplaceAdapter {
         return confirmed?{verified:true,externalUrl:confirmed.url}:{verified:false};
       }
       if(operation==='sendMessage')return inspectVerifiedReply({page,platform:this.platform.id,...opts});
+      if(operation==='editListing')return inspectVerifiedEdit({page,platform:this.platform.id,...opts});
       return inspectVerifiedAvailability({page,platform:this.platform.id,...opts});
     },{headless:false,owner:'reconcile',storageState:state,privateSession:true});
     return result||{verified:false};
@@ -581,7 +583,7 @@ export class MarketplaceAdapter {
     if (this.platform.id !== 'lab' && operation === 'sendMessage' && (!opts.threadId||!opts.listingUrl||!opts.sourceMessageId)) {
       return { status: 'assisted_required', reason: 'A identificação e navegação verificadas de conversas reais ainda precisam de homologação.' };
     }
-    if (this.platform.id !== 'lab' && (operation==='editListing'||(operation==='updateAvailability'&&!opts.listingUrl))) {
+    if (this.platform.id !== 'lab' && (['editListing','updateAvailability'].includes(operation)&&!opts.listingUrl)) {
       return { status: 'assisted_required', reason: 'Alteração de anúncio requer identificação e confirmação independentes ainda não homologadas.' };
     }
     if (this.platform.id !== 'lab' && operation === 'publish' && !opts.skill?.steps?.length) {
@@ -601,6 +603,7 @@ export class MarketplaceAdapter {
       }
       if(this.platform.id!=='lab' && operation==='readInbox') return readSellerInbox({page,platform:this.platform.id,listings:this.store?.listListings({platform:this.platform.id})||[]});
       if(this.platform.id!=='lab' && operation==='sendMessage') return sendVerifiedReply({page,platform:this.platform.id,...opts});
+      if(this.platform.id!=='lab' && operation==='editListing')return updateVerifiedEdit({page,platform:this.platform.id,...opts});
       if(this.platform.id!=='lab' && operation==='updateAvailability') return updateVerifiedAvailability({page,platform:this.platform.id,...opts});
       return await this[operation]({...opts,...approved,page,fallbackToAssisted:true});
     },{headless:false,owner:`operation:${operation}`,storageState:state});

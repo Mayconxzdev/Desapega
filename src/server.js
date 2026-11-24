@@ -30,6 +30,7 @@ import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer} from './sales/approval-runtime.js';
 import {requestAvailability,availabilityJobCurrent} from './sales/inventory-runtime.js';
+import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
 
@@ -163,7 +164,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const workerHandlers = {
     async verifyOperation(job) {
       if(job.platform==='lab')return {verified:false};
-      const operation={'publish-listing':'publish','reply-buyer':'sendMessage','update-listing':'updateAvailability'}[job.kind];
+      const operation={'publish-listing':'publish','reply-buyer':'sendMessage','update-listing':'updateAvailability','edit-listing':'editListing'}[job.kind];
       if(!operation)return {verified:false};
       const ops=store.getSetting('homologation.platforms',{})?.[job.platform]?.homologatedOperations;
       if(!config.livePublishingEnabled||!ops?.includes(operation)||store.getAccount(job.platform)?.status!=='connected')return {verified:false};
@@ -183,7 +184,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       }else{
         const listing=store.getListing(job.payload?.listingId);
         if(!listing||listing.platform!==job.platform||listing.productId!==job.productId)return {verified:false};
-        Object.assign(opts,{listingUrl:listing.externalUrl,availability:job.payload?.availability});
+        Object.assign(opts,{listingUrl:listing.externalUrl,availability:job.payload?.availability,patch:job.payload?.patch});
       }
       const adapter=getAdapter(job.platform);
       return typeof adapter.verifyExternalOperation==='function'?adapter.verifyExternalOperation(operation,opts):{verified:false};
@@ -229,6 +230,11 @@ export function createApplication(config = appConfig(), deps = {}) {
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,
         listingUrl:listing?.externalUrl,sourceMessageId,text:job.payload?.body ?? job.payload?.text ?? '',
         beforeCommit:async()=>{if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,conversationId:conv?.id}});}});
+    },
+    async editListing(job){
+      const listing=store.getListing(job.payload?.listingId);
+      if(!listing?.externalUrl||!editJobCurrent(store,job))return {status:'assisted_required',reason:'Edição não corresponde à solicitação atual.'};
+      return runOperation(job,'editListing',{listingId:listing.id,listingUrl:listing.externalUrl,patch:job.payload.patch,beforeCommit:async()=>{if(!editJobCurrent(store,job))throw Error('Edição substituída.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{listingId:listing.id}});}});
     },
     async updateListing(job) {
       const listing=store.getListing(job.payload?.listingId);
@@ -803,6 +809,8 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // Anúncios (pause / sold)
+        const listEdit=route.match(/^\/api\/listings\/([^/]+)\/edit$/);
+        if(listEdit)return json(res,200,requestListingEdit(store,listEdit[1],b.patch??b));
         const listAvailability=route.match(/^\/api\/listings\/([^/]+)\/(pause|resume)$/);
         if(listAvailability){
           const listing=store.getListing(listAvailability[1]);if(!listing)throw new HttpError('Anúncio não encontrado',404);
