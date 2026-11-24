@@ -1,5 +1,6 @@
 import { now } from '../utils.js';
 import {createHash} from 'node:crypto';
+import {decideOffer,matchOffer} from './approval-runtime.js';
 
 /**
  * Converte valores monetários em pt-BR para centavos.
@@ -124,11 +125,11 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   if (/^(retoma|retomar|reativa|reativar)\b.*an[úu]ncio/i.test(lower)) {
     return { intent: 'resume_listings' };
   }
-  if (/^(?:aprova|aprovado|pode\s+fechar|fecha\s+esse|sim)\b/i.test(lower) || /(?:pode\s+)?aceit(?:ar|a|o)\b/i.test(lower)) {
-    return { intent: 'accept_offer', amountCents: parsePriceCents(src) };
+  if (/^(?:rejeita|rejeitado|recusa|recusar|n[ãa]o\s+(?:aceit[ao]r?|aprova|fecha)|pode\s+recusar)\b/i.test(lower)) {
+    return { intent: 'reject_offer', amountCents: parsePriceCents(src.replace(/\bproposta\s+#[a-f0-9-]+/gi,'')) };
   }
-  if (/^(?:rejeita|rejeitado|recusa)\b/i.test(lower) || /(?:recus(?:ar|a|o)|n[ãa]o\s+aceit(?:ar|o))/i.test(lower)) {
-    return { intent: 'reject_offer', amountCents: parsePriceCents(src) };
+  if (/^(?:aprova|aprovado|pode\s+fechar|fecha\s+esse|pode\s+aceitar|aceito|aceitar)\b/i.test(lower) && !/\b(?:n[ãa]o|talvez|ser[áa]|se|acho)\b|\?/.test(lower)) {
+    return { intent: 'accept_offer', amountCents: parsePriceCents(src.replace(/\bproposta\s+#[a-f0-9-]+/gi,'')) };
   }
   if (/quanto\s+est[ãa]o\s+oferecendo|qual\s+(?:a\s+)?oferta|ofertas?\s+(?:no|do|da|para)/i.test(lower)) {
     return { intent: 'check_offers' };
@@ -346,7 +347,7 @@ export class SalesNlpProcessor {
           reply: `Ainda não há ofertas pendentes para ${matches.map((m) => m.title).join(', ')}.`,
         };
       }
-      const lines = relevant.map((a) => `- ${a.summary || 'Proposta pendente'}`);
+      const lines = relevant.map((a) => `- #${a.id.slice(0,8)} ${a.summary || 'Proposta pendente'}`);
       return {
         ok: true,
         action: 'offers_checked',
@@ -360,7 +361,7 @@ export class SalesNlpProcessor {
       if (pending.length === 0) {
         return { ok: true, action: 'proposals_checked', proposals: [], reply: 'No momento não há propostas pendentes aguardando sua decisão.' };
       }
-      const lines = pending.slice(0, 5).map((p, idx) => `${idx + 1}. ${p.summary || 'Proposta pendente'}`);
+      const lines = pending.slice(0, 5).map((p, idx) => `${idx + 1}. #${p.id.slice(0,8)} ${p.summary || 'Proposta pendente'}`);
       return {
         ok: true,
         action: 'proposals_checked',
@@ -418,51 +419,14 @@ export class SalesNlpProcessor {
       if (pending.length === 0) {
         return { ok: false, action: 'no_pending_approval', reply: 'Não há nenhuma proposta pendente para responder no momento.' };
       }
-      let target = null;
-      if (amountCents) {
-        const matches = pending.filter((a) => {
-          const payload = typeof a.payload_json === 'string' ? JSON.parse(a.payload_json || '{}') : (a.payload || {});
-          return payload.offeredCents === amountCents;
-        });
-        if (matches.length === 1) target=matches[0];
-      }
-      if (!amountCents && !target && pending.length === 1) {
-        target = pending[0];
-      }
-      if (!target) {
-        return {
-          ok: false,
-          action: 'clarification_needed',
-          reply: `Há ${pending.length} propostas pendentes. Informe o aparelho ou valor exato (ex.: "Pode aceitar 1.800 no iPhone").`,
-        };
-      }
-      const decision = intent === 'accept_offer' ? 'approved' : 'rejected';
-      const resolved = this._resolveApproval(target.id, decision, `Via WhatsApp: ${cleanText}`);
-
-      // Enfileira resposta ao comprador e atualização pós-venda quando aplicável
-      const convId = target.conversationId || target.conversation_id;
-      const prodId = target.productId || target.product_id;
-      const payloadObj = typeof target.payload_json === 'string'
-        ? JSON.parse(target.payload_json || '{}')
-        : (target.payload || {});
-      const conv = convId && typeof this.store?.getConversation === 'function' ? this.store.getConversation(convId) : null;
-      const targetPlatform = payloadObj.platform || conv?.platform;
-
-      const queuedJobs = [];
-      if (convId && targetPlatform && typeof this.store?.addJob === 'function') {
-        const replyText = decision === 'approved'
-          ? 'Proposta aceita! Podemos combinar a entrega em local público com pagamento via Pix ou dinheiro.'
-          : 'Agradeço a proposta, mas o vendedor não conseguiu aprovar esse valor no momento.';
-        queuedJobs.push(this.store.addJob({
-          productId: prodId || null,
-          platform: targetPlatform,
-          kind: 'reply-buyer',
-          idempotencyKey: `approval-reply:${target.id}`,
-          payload: { conversationId: convId, body: replyText, approvalId: target.id, sourceMessageId: payloadObj.sourceMessageId },
-        }));
-      }
-
-      this.store.audit('nlp.approval.resolved', { approvalId: target.id, decision, queuedJobs: queuedJobs.length });
+      const reference=cleanText.match(/\bproposta\s+#([a-f0-9-]{8,36})\b/i)?.[1]??null;
+      const target=matchOffer(pending,{amountCents:amountCents??null,reference,products:this.store.listProducts(),query:cleanText});
+      if(!target)return {ok:false,action:'clarification_needed',reply:'Não identifiquei uma proposta única. Consulte as propostas e use "Pode aceitar proposta #código" ou informe o valor exato.'};
+      const decision=intent==='accept_offer'?'approved':'rejected';
+      let resolved,queuedJobs;
+      try{
+        ({approval:resolved,queuedJobs}=decideOffer(this.store,target.id,{status:decision,note:cleanText,channel:senderKey.startsWith('tg:')?'telegram':'whatsapp'}));
+      }catch(err){return {ok:false,action:'clarification_needed',reply:err.message};}
       return {
         ok: true,
         action: `offer_${decision}`,

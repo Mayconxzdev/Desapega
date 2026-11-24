@@ -291,7 +291,7 @@ export class NegotiationEngine {
           summary,
           payload: { offeredCents, buyerName, platform, sourceMessageId: messageExternalId, reason: offerAssessment.reason },
         });
-        const notice='Nova proposta: '+summary+'. Responda "Pode aceitar '+Math.round(offeredCents / 100)+'" para aprovar.';
+        const notice='Nova proposta: '+summary+'. Para aprovar, responda "Pode aceitar proposta #'+approval.id.slice(0,8)+'". Aprovar não confirma a venda.';
         if(this.notifications){
           this.notifications.enqueue(notice,'approval:'+approval.id);
         }else if(this.whatsapp?.status==='connected'){

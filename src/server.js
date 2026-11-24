@@ -28,6 +28,7 @@ import { createProvisioner } from './provisioner.js';
 import { AiRouter } from './ai/router.js';
 import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
+import {decideOffer} from './sales/approval-runtime.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
 
@@ -791,11 +792,8 @@ export function createApplication(config = appConfig(), deps = {}) {
           const status =
             b.status ??
             (b.decision === 'approved' || b.approved === true ? 'approved' : 'rejected');
-          const resolved = store.resolveApproval(approvalId, {
-            status,
-            decisionNote: b.decisionNote ?? b.note ?? null,
-          });
-          return json(res, 200, resolved);
+          const outcome=decideOffer(store,approvalId,{status,note:b.decisionNote??b.note??null,channel:'ui'});
+          return json(res,200,{...outcome.approval,queuedJobs:outcome.queuedJobs,duplicate:outcome.duplicate===true});
         }
 
         // Anúncios (pause / sold)
