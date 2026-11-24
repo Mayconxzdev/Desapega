@@ -37,6 +37,8 @@ export const CAPABILITIES = Object.freeze({
   nativeFileChooser: 'integrated-browser-filechooser',
   stagehand: 'optional-lab-sdk',
   midscene: 'optional-lab-sdk',
+  browseruse: 'optional-lab-sdk',
+  skyvern: 'optional-lab-sdk',
   human: 'ready-manual-intervention',
 });
 
@@ -473,7 +475,7 @@ export class HybridAutomationEngine {
       );
     }
 
-    const visualMatch=await this.recoveryCoordinator.resolve([...['stagehand','midscene'].map(id=>({id,tier:2,timeoutMs:21000,eligible:()=>this.optionalObservers.eligible(id,platform,step),resolve:()=>verified(()=>this.optionalObservers.locate(id,page,step,platform))})),{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
+    const visualMatch=await this.recoveryCoordinator.resolve([...['stagehand','midscene','browseruse','skyvern'].map(id=>({id,tier:2,timeoutMs:21000,eligible:()=>this.optionalObservers.eligible(id,platform,step),resolve:()=>verified(()=>this.optionalObservers.locate(id,page,step,platform))})),{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
       const snapshot=await this.#captureAccessibilitySnapshot(page);
       const screenshotBuf=typeof page.screenshot==='function'?await page.screenshot({fullPage:false}).catch(()=>null):null;
       const suggestion=await this.aiRouter.suggestSelector({platform,problemType:problem.type,step,snapshot,screenshotBase64:screenshotBuf?Buffer.from(screenshotBuf).toString('base64'):null,url:typeof page.url==='function'?page.url():''});

@@ -1,0 +1,26 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { resolveDataDir } from '../src/config.js';
+import { pythonObserverExecutable } from '../src/automation/optional-observers.js';
+
+const versions={browseruse:{pkg:'browser-use',spec:'browser-use==0.13.11',version:'0.13.11'},skyvern:{pkg:'skyvern',spec:'skyvern[local]==1.0.58',version:'1.0.58'}};
+const arg=name=>process.argv.find(value=>value.startsWith('--'+name+'='))?.slice(name.length+3);
+const provider=arg('provider'),python=arg('python');
+if(!process.argv.includes('--consent')||!Object.hasOwn(versions,provider)||!python||!path.isAbsolute(python)||!fs.statSync(python,{throwIfNoEntry:false})?.isFile())throw Error('Use --consent --provider=browseruse|skyvern --python=<caminho absoluto do Python 3.11/3.12>.');
+const selected=versions[provider],root=path.resolve(resolveDataDir(),'external-observers'),venv=path.join(root,provider+'-venv'),marker=path.join(root,provider+'-installed.json');
+fs.mkdirSync(root,{recursive:true,mode:0o700});fs.rmSync(marker,{force:true});
+const env={...process.env,PIP_CONFIG_FILE:os.devNull,PIP_DISABLE_PIP_VERSION_CHECK:'1',PIP_NO_INPUT:'1',PLAYWRIGHT_BROWSERS_PATH:path.join(root,'browsers',provider)};
+for(const key of Object.keys(env))if(/^(PIP_EXTRA_INDEX_URL|PIP_INDEX_URL|PYTHONPATH|PYTHONHOME)$/.test(key))delete env[key];
+const run=(exe,args,{capture=false}={})=>{const result=spawnSync(exe,args,{cwd:root,env,shell:false,windowsHide:true,timeout:900000,encoding:'utf8',stdio:capture?'pipe':'inherit'});if(result.error||result.status!==0)throw Error('Instalação/auditoria do SDK não aprovada.');return result.stdout?.trim();};
+const pyVersion=run(python,['-I','-c','import sys; print(str(sys.version_info.major)+"."+str(sys.version_info.minor))'],{capture:true});
+if(!['3.11','3.12'].includes(pyVersion))throw Error('Runtime Python 3.11 ou 3.12 necessário.');
+run(python,['-I','-m','venv',venv]);const exe=pythonObserverExecutable(root,provider);
+run(exe,['-I','-m','pip','install','--index-url','https://pypi.org/simple',selected.spec,'pip-audit==2.9.0']);
+run(exe,['-I','-m','pip','check']);run(exe,['-I','-m','pip_audit','--local','--strict']);
+const installed=run(exe,['-I','-c','import importlib.metadata,sys; print(importlib.metadata.version(sys.argv[1]))',selected.pkg],{capture:true});
+if(installed!==selected.version)throw Error('Versão do pacote diverge da fixada.');
+run(exe,['-I','-m','playwright','install','chromium']);
+fs.writeFileSync(marker,JSON.stringify({provider,version:installed,installedAt:new Date().toISOString()}),{mode:0o600});
+console.log('SDK instalado e dependências auditadas. A homologação funcional ainda exige modelo local e teste real no laboratório.');

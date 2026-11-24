@@ -7,34 +7,45 @@ import { isAllowedUrl } from '../platforms/registry.js';
 import { inspectFields, chooseObservedField } from './form-observer.js';
 
 const packages={stagehand:'@browserbasehq/stagehand',midscene:'@midscene/web'};
-const versions={stagehand:'3.7.4',midscene:'1.18.2'};
+const versions={stagehand:'3.7.4',midscene:'1.18.2',browseruse:'0.13.11',skyvern:'1.0.58'};
+const pythonProviders=new Set(['browseruse','skyvern']);
+export function pythonObserverExecutable(root,provider,platform=process.platform){
+ if(!pythonProviders.has(provider))throw Error('SDK Python desconhecido.');
+ return path.join(path.resolve(root),provider+'-venv',...(platform==='win32'?['Scripts','python.exe']:['bin','python']));
+}
 const supportedTargets=new Set(['title','price','description','location','condition','photos','category','brand']);
 const safeLabel=/^[-_\p{L}\s]{1,100}$/u;
 const sensitive=/senha|password|token|cpf|cart[aã]o|pix|pagamento|email|telefone|endereço|address|payment|phone/i;
 const workerPath=fileURLToPath(new URL('./optional-observer-worker.mjs',import.meta.url));
+const pythonWorkerPath=fileURLToPath(new URL('./optional-observer-worker.py',import.meta.url));
 export function buildMirror(fields){
  if(!Array.isArray(fields)||fields.length>40)return null;
  const mirror=[];
  for(const field of fields){const label=(field.human||[]).find(s=>typeof s==='string'&&safeLabel.test(s)&&!sensitive.test(s));if(!label)continue;mirror.push({ref:'F'+(mirror.length+1),label,field});}
  return mirror.length?mirror:null;
 }
-export function launchObserver(input,{timeoutMs=20000,spawnProcess=spawn,script=workerPath}={}){
+export function launchObserver(input,{timeoutMs=20000,spawnProcess=spawn,script=workerPath,pythonScript=pythonWorkerPath}={}){
  return new Promise((resolve,reject)=>{
-  const env={OLLAMA_BASE_URL:'http://127.0.0.1:11434/api',NO_PROXY:'127.0.0.1,localhost',DO_NOT_TRACK:'1'};
-  for(const key of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','HOME','USERPROFILE','LOCALAPPDATA','APPDATA','PLAYWRIGHT_BROWSERS_PATH'])if(process.env[key])env[key]=process.env[key];
-  let child;try{child=spawnProcess(process.execPath,[script],{env,stdio:['pipe','pipe','ignore'],cwd:input.root,windowsHide:true,shell:false});}catch(error){reject(error);return;}
+  if(!Object.hasOwn(versions,input.provider)){reject(Error('SDK desconhecido.'));return;}
+  const root=path.resolve(input.root),python=pythonProviders.has(input.provider);
+  const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-observer-'));
+  const clean=()=>{try{fs.rmSync(scratch,{recursive:true,force:true,maxRetries:2});}catch{}};
+  const env={OLLAMA_BASE_URL:'http://127.0.0.1:11434/api',NO_PROXY:'127.0.0.1,localhost',DO_NOT_TRACK:'1',ANONYMIZED_TELEMETRY:'false',BROWSER_USE_CLOUD_SYNC:'false',BROWSER_USE_AUTO_LOGIN:'false',HOME:scratch,USERPROFILE:scratch,APPDATA:scratch,LOCALAPPDATA:scratch,TEMP:scratch,TMP:scratch,TMPDIR:scratch,PLAYWRIGHT_BROWSERS_PATH:path.join(root,'browsers',python?input.provider:'node')};
+  for(const key of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT'])if(process.env[key])env[key]=process.env[key];
+  let child;try{child=spawnProcess(python?pythonObserverExecutable(root,input.provider):process.execPath,python?['-I',pythonScript]:[script],{env,stdio:['pipe','pipe','ignore'],cwd:scratch,windowsHide:true,shell:false,detached:process.platform!=='win32'});}catch(error){clean();reject(error);return;}
   let data='',settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);error?reject(error):resolve(value);};
-  const timer=setTimeout(()=>{child.kill();finish(Error('SDK excedeu o prazo de observação.'));},timeoutMs);
-  child.on('error',error=>finish(error));child.stdin.on('error',error=>finish(error));
-  child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{data+=chunk;if(data.length>65536){child.kill();finish(Error('Resposta do SDK acima do limite.'));}});
-  child.on('close',code=>{if(code!==0)return finish(Error('SDK não concluiu a observação.'));try{const lines=data.split(/\r?\n/).filter(l=>l.startsWith('DESAPEGA_OBSERVER_RESULT='));if(lines.length!==1)throw Error('Resposta ambígua do SDK.');const result=JSON.parse(lines[0].slice('DESAPEGA_OBSERVER_RESULT='.length));finish(null,result);}catch(error){finish(error);}});
-  child.stdin.end(JSON.stringify(input));
+  const kill=()=>{try{if(process.platform!=='win32'&&spawnProcess===spawn&&child.pid)process.kill(-child.pid,'SIGKILL');else if(process.platform==='win32'&&spawnProcess===spawn&&child.pid){const killer=spawn(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/F','/T','/PID',String(child.pid)],{stdio:'ignore',windowsHide:true,shell:false});killer.on('error',()=>child.kill());}else child.kill();}catch{try{child.kill();}catch{}}};
+  const timer=setTimeout(()=>{kill();finish(Error('SDK excedeu o prazo de observação.'));},timeoutMs);
+  child.on('error',error=>{clean();finish(error);});child.stdin.on('error',error=>{kill();finish(error);});
+  child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{data+=chunk;if(data.length>65536){kill();finish(Error('Resposta do SDK acima do limite.'));}});
+  child.on('close',code=>{clean();if(code!==0)return finish(Error('SDK não concluiu a observação.'));try{const lines=data.split(/\r?\n/).filter(l=>l.startsWith('DESAPEGA_OBSERVER_RESULT='));if(lines.length!==1)throw Error('Resposta ambígua do SDK.');const result=JSON.parse(lines[0].slice('DESAPEGA_OBSERVER_RESULT='.length));finish(null,result);}catch(error){finish(error);}});
+  child.stdin.end(JSON.stringify({...input,root}));
  });
 }
 export class OptionalObservers {
- constructor({dataDir,enabled=false,registry=null,inventory=null,runner=launchObserver,freeMemoryMb=()=>Math.floor(os.freemem()/1048576)}={}){this.root=path.join(dataDir||'.','external-observers');this.enabled=enabled;this.registry=registry;this.inventory=inventory;this.runner=runner;this.freeMemoryMb=freeMemoryMb;this.active=false;}
- installed(provider){try{return Object.hasOwn(packages,provider)&&JSON.parse(fs.readFileSync(path.join(this.root,'node_modules',packages[provider],'package.json'),'utf8')).version===versions[provider];}catch{return false;}}
- status(){return Object.fromEntries(Object.keys(packages).map(id=>[id,{installed:this.installed(id),enabled:this.enabled,scope:'lab-only',version:versions[id]}]));}
+ constructor({dataDir,enabled=false,registry=null,inventory=null,runner=launchObserver,freeMemoryMb=()=>Math.floor(os.freemem()/1048576)}={}){this.root=path.resolve(dataDir||'.','external-observers');this.enabled=enabled;this.registry=registry;this.inventory=inventory;this.runner=runner;this.freeMemoryMb=freeMemoryMb;this.active=false;}
+ installed(provider){try{if(pythonProviders.has(provider))return fs.statSync(pythonObserverExecutable(this.root,provider)).isFile()&&JSON.parse(fs.readFileSync(path.join(this.root,provider+'-installed.json'),'utf8')).version===versions[provider];return Object.hasOwn(packages,provider)&&JSON.parse(fs.readFileSync(path.join(this.root,'node_modules',packages[provider],'package.json'),'utf8')).version===versions[provider];}catch{return false;}}
+ status(){return Object.fromEntries(Object.keys(versions).map(id=>[id,{installed:this.installed(id),enabled:this.enabled,scope:'lab-only',version:versions[id]}]));}
  eligible(provider,platform,step){return this.enabled&&platform==='lab'&&!this.active&&!step?.critical&&['fill','select','upload'].includes(step?.kind)&&supportedTargets.has(step.input)&&this.freeMemoryMb()>=4000&&this.installed(provider);}
  async locate(provider,page,step,platform){
   if(!this.eligible(provider,platform,step))return null;

@@ -23,3 +23,11 @@ test('optional providers are lab-only and independently verify the live target',
  const page={url:()=> 'http://127.0.0.1:4177/lab',locator:css=>css.startsWith('input,')?{evaluateAll:async()=>fields}:{count:async()=>1}};const step={kind:'fill',input:'price'};
  assert.equal(await runtime.locate('stagehand',page,step,'facebook'),null);assert.equal(await runtime.locate('stagehand',{...page,url:()=> 'http://127.0.0.1:4177/settings'},step,'lab'),null);assert.equal(calls,0);assert.equal((await runtime.locate('stagehand',page,step,'lab')).descriptor.css,'#price');assert.equal(calls,1);assert.equal(await runtime.locate('stagehand',page,{...step,input:'title'},'lab'),null);
 });
+
+test('Python SDKs are advertised as optional lab-only and require independent field verification',async()=>{
+ const fields=[{css:'#title',human:['Título'],technical:[],tag:'input',type:'text'},{css:'#price',human:['Preço'],technical:[],tag:'input',type:'text'}];
+ const model={modelId:'small',tag:'small:local',digest:'a'.repeat(64)};
+ const runtime=new OptionalObservers({enabled:true,registry:{getVerifiedModel:()=>model,getActiveModelId:()=>model.modelId},inventory:async()=>({available:true,models:[{tag:model.tag,digest:model.digest}]}),freeMemoryMb:()=>5000,runner:async req=>({provider:req.provider,reference:'F2'})});runtime.installed=()=>true;
+ const page={url:()=> 'http://127.0.0.1:4177/lab',locator:css=>css.startsWith('input,')?{evaluateAll:async()=>fields}:{count:async()=>1}};
+ for(const provider of ['browseruse','skyvern']){assert.equal(runtime.status()[provider].scope,'lab-only');assert.equal(await runtime.locate(provider,page,{kind:'fill',input:'price'},'facebook'),null);assert.equal((await runtime.locate(provider,page,{kind:'fill',input:'price'},'lab')).descriptor.css,'#price');assert.equal(await runtime.locate(provider,page,{kind:'fill',input:'title'},'lab'),null);}
+});
