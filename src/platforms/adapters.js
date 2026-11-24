@@ -686,8 +686,8 @@ export class MarketplaceAdapter {
     }
 
     const fileInput = page.locator(selector);
-    if ((await fileInput.count()) < 1) {
-      throw new Error('Campo de upload de fotos não localizado.');
+    if ((await fileInput.count()) !== 1) {
+      throw new Error('Campo de upload de fotos ausente ou ambíguo.');
     }
     await fileInput.setInputFiles(photos, { timeout: 10000 });
     return { status: 'uploaded', count: photos.length };

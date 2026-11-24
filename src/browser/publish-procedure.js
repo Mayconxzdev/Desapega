@@ -1,3 +1,4 @@
+import { safeChooserDescriptor } from './upload-executor.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isAllowedUrl} from '../platforms/registry.js';
@@ -19,6 +20,7 @@ export function validatePublishProcedure({platform,skill,params,authorization,up
    const s=step.selector||{};
    const words=[s.name,s.label,s.placeholder,s.css].filter(Boolean).join(' ');
    if(forbidden.test(words)) return false;
+   if(step.chooserSelector&&(step.kind!=='upload'||!safeChooserDescriptor(step.chooserSelector)))return false;
    if(step.critical&&i!==steps.length-1) return false;
    if(step.kind==='click'&&i!==steps.length-1&&commitLabel.test(String(s.name||s.label||'').trim())) return false;
    if((step.kind==='fill'&&['title','price','description'].includes(step.input))||(step.kind==='upload'&&step.input==='photos')) required.delete(step.input);

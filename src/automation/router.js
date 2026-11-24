@@ -27,6 +27,7 @@ export const CAPABILITIES = Object.freeze({
   tracing: 'ready-playwright-trace',
   extension: 'planned-browser-extension',
   desktop: 'planned-native-rpa',
+  nativeFileChooser: 'integrated-browser-filechooser',
   human: 'ready-manual-intervention',
 });
 

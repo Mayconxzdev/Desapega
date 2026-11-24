@@ -1,3 +1,4 @@
+import { combineChooserSteps, safeChooserDescriptor, uploadWithChooser } from './upload-executor.js';
 import { isAllowedUrl } from '../platforms/registry.js';
 import { buildLocatorCandidates, detectSecurityChallenge } from '../automation/router.js';
 import {verifyCommitTarget} from './publish-procedure.js';
@@ -91,7 +92,7 @@ export function parameterizeSteps(steps = []) {
 
   // Coalescência de eventos consecutivos `fill` no mesmo campo
   const coalesced = [];
-  for (const step of filtered) {
+  for (const step of combineChooserSteps(filtered)) {
     const prev = coalesced[coalesced.length - 1];
     if (
       prev &&
@@ -136,6 +137,7 @@ export function parameterizeSteps(steps = []) {
         css: cleanSelector.css,
       },
       ...(step.healedSelector ? { healedSelector: step.healedSelector } : {}),
+      ...(safeChooserDescriptor(step.chooserSelector)?{chooserSelector:safeChooserDescriptor(step.chooserSelector)}:{}),
       input,
       template,
       params: input ? { key: input, template } : null,
@@ -192,17 +194,29 @@ export async function replaySteps(
       };
     }
 
-    let locator;
-    if (engine && typeof engine.resolveWithRecovery === 'function') {
-      const resolved = await engine.resolveWithRecovery(page, step, {
-        platform,
-        expectedUrl: expectedUrl ?? step.url ?? null,
-        onSkillHealed,
-      });
-      locator = resolved.locator;
-      if (resolved.healed) healedSteps += 1;
-    } else {
-      locator = await resolveLocator(page, step);
+    if(step.kind==='upload'){
+      if(!Array.isArray(params.photos)||!params.photos.length)throw new Error('Fotos não informadas');
+      if(platform!=='lab'&&!dryRun&&!authorizedPublish)return {status:'needs_human_approval',stoppedAt:index,reason:'Upload real precisa validação'};
+    }
+    let locator,resolved;
+    const workingStep={...step};
+    try {
+      if (engine && typeof engine.resolveWithRecovery === 'function') {
+        resolved = await engine.resolveWithRecovery(page, workingStep, {
+          platform,
+          expectedUrl: expectedUrl ?? step.url ?? null,
+        });
+        locator = resolved.locator;
+      } else {
+        locator = await resolveLocator(page, workingStep);
+      }
+    } catch(error) {
+      // Only recover a locator failure before any upload attempt; never retry an uncertain upload.
+      if(step.kind!=='upload'||!step.chooserSelector||error?.code==='SECURITY_CHALLENGE'||error?.code==='PERMISSION_DENIED')throw error;
+      if(!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected)throw error;
+      await uploadWithChooser(page,step.chooserSelector,params.photos,{dryRun});
+      onStep({index,kind:'upload',dryRun,executor:'browser-filechooser'});
+      continue;
     }
 
     if (dryRun) {
@@ -241,6 +255,12 @@ export async function replaySteps(
         };
       }
       await locator.setInputFiles(params.photos, { timeout: 10000 });
+    }
+    // Persist healed selectors only after the action completed, never on failed actions or dry-run.
+    if(resolved?.healed && workingStep.healedSelector && !step.critical){
+      step.healedSelector=workingStep.healedSelector;
+      healedSteps++;
+      if(typeof onSkillHealed==='function')await onSkillHealed(step,step.healedSelector);
     }
     onStep({ index, kind: step.kind });
   }
