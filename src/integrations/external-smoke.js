@@ -24,3 +24,10 @@ export async function smokeExternalIntegrations({dataDir,registry,inventory,runn
  for(const provider of ['marketplace','browserlearn']){try{const result=await connectors.probe(provider);report.push({provider,ok:result?.provider===provider&&result.ok===true,scope:result?.scope});}catch{report.push({provider,ok:false,reason:'mcp_probe_failed'});}}
  return {scope:'synthetic-sdk-smoke-only',model:model?.tag??null,ok:report.length===6&&report.every(r=>r.ok),report};
 }
+
+/** A failed lease must never open or modify the production database. */
+export async function withSmokeLease(dataDir,acquire,run){
+ const lease=acquire(dataDir);
+ if(lease?.acquired!==true)throw Error('Desapega em execução ou pasta de dados bloqueada. Encerre a outra instância.');
+ try{return await run();}finally{lease.release();}
+}
