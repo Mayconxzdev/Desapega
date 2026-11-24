@@ -137,6 +137,14 @@ export const api = {
   restoreBackup: (filePath) =>
     request('/api/backups/restore', { method: 'POST', body: JSON.stringify({ filePath }) }),
 
+  integrationStatus: () => request('/api/integrations/status'),
+  integrationConfig: (payload) => request('/api/integrations/config', {method:'POST',body:JSON.stringify(payload)}),
+  integrationProbe: (provider) => request('/api/integrations/mcp/probe', {method:'POST',body:JSON.stringify({provider})}),
+  createLabSkill: () => request('/api/integrations/lab-skill', {method:'POST',body:'{}'}),
+  compileBrowserLearn: (skillId) => request('/api/integrations/browserlearn/compile', {method:'POST',body:JSON.stringify({skillId})}),
+  importBrowserLearn: (workflow) => request('/api/integrations/browserlearn/import', {method:'POST',body:JSON.stringify({workflow})}),
+  exportUiVision: (skillId) => request('/api/integrations/uivision/export', {method:'POST',body:JSON.stringify({skillId})}),
+
   // Ferramentas Avançadas (Teach Studio)
   listSkills: () => request('/api/skills'),
   teachActive: () => request('/api/teach/active'),

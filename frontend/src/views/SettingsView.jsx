@@ -14,6 +14,7 @@ export function SettingsView({ data, onRefresh }) {
   const [aiInfo, setAiInfo] = useState(null);
   const [aiModels, setAiModels] = useState(null);
   const [provisionConsent,setProvisionConsent]=useState(false);
+  const [provisionVision,setProvisionVision]=useState(false);
   const [provisionBusy,setProvisionBusy]=useState(false);
   const [provisionResult,setProvisionResult]=useState(null);
 
@@ -71,7 +72,7 @@ export function SettingsView({ data, onRefresh }) {
     if (provisionBusy) return;
     setProvisionBusy(true);setErr('');setMsg('');
     try{
-      const result=await api.aiProvision({allowDownload:provisionConsent,allowRuntimeInstall:provisionConsent,requireVision:false});
+      const result=await api.aiProvision({allowDownload:provisionConsent,allowRuntimeInstall:provisionConsent,requireVision:provisionVision});
       setProvisionResult(result);
       if(result.state==='ready'){setMsg('Modelo verificado e aprovado no benchmark.');setAiInfo(await api.aiStatus());setAiModels(await api.aiModels());}
     }catch(error){setErr(error.message);}
@@ -235,6 +236,10 @@ export function SettingsView({ data, onRefresh }) {
             <label className="row" style={{fontSize:12}}>
               <input type="checkbox" checked={provisionConsent} onChange={e=>setProvisionConsent(e.target.checked)} disabled={provisionBusy}/>
               Autorizar instalação portátil do Ollama (se ausente), consulta ao registro e download de um modelo. Pode usar vários GB; requer espaço livre.
+            </label>
+            <label className="row" style={{fontSize:12}}>
+              <input type="checkbox" checked={provisionVision} onChange={e=>setProvisionVision(e.target.checked)} disabled={provisionBusy}/>
+              Preparar modelo com visão e exigir benchmark visual (necessário para homologar os observadores externos).
             </label>
             <button type="button" className="btn btn-sm" disabled={provisionBusy} onClick={prepareLocalModel}>{provisionBusy?'Verificando e preparando…':'Preparar modelo local'}</button>
             {provisionResult && <div role="status" className="muted" style={{fontSize:12}}>{provisionResult.state==='ready'?'Modelo preparado: '+provisionResult.tag:(provisioningMessages[provisionResult.reason]||'Preparação não concluída.')}</div>}

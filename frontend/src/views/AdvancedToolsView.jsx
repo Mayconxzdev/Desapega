@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Play, Square, CheckCircle, RotateCcw, Wrench, Cpu } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
+import { LabIntegrationsPanel } from '../components/LabIntegrationsPanel.jsx';
 
 export function AdvancedToolsView({ data, onRefresh }) {
   const [platform, setPlatform] = useState('lab');
@@ -103,6 +104,8 @@ export function AdvancedToolsView({ data, onRefresh }) {
           </div>
         )}
       </div>
+
+      <LabIntegrationsPanel skills={skills} onRefresh={onRefresh}/>
 
       <div className="card stack">
         <h3 className="card-title">Procedimentos Aprendidos ({skills.length})</h3>

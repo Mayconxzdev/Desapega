@@ -10,6 +10,8 @@ import { appConfig, acquireInstanceLock } from './config.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
 import { LocalMcpIntegrations } from './integrations/local-mcp.js';
+import { loadLabControls, updateLabControls, createSyntheticLabSkill } from './integrations/lab-controls.js';
+import { verifiedFlaUiHelper } from './automation/native-file-dialog.js';
 import { exportUiVisionLabMacro } from './integrations/uivision.js';
 import { compileBrowserLearnSkill, importBrowserLearnWorkflow } from './integrations/browserlearn.js';
 import { WorkerQueue, workAll } from './worker.js';
@@ -111,6 +113,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const bootSecret = takeBootSecret();
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
+  loadLabControls(config,store);
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
   const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter, store });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
@@ -382,6 +385,11 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/jobs') return json(res, 200, store.listJobs());
         if (route === '/api/skills') return json(res, 200, store.listSkills());
         if (route === '/api/integrations/mcp') return json(res, 200, localMcp.status());
+        if (route === '/api/integrations/status') {
+          const registry=aiRouter.registry;
+          const model=registry?.getVerifiedModel?.();
+          return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:engine.optionalObservers?.status?.()??{},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
+        }
         if (route === '/api/teach/active') return json(res, 200, teach.active());
 
         // Diagnósticos e Provisionamento automático
@@ -530,6 +538,10 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
           return json(res,200,result.value);
         }
+        if (route === '/api/integrations/config') {
+          return json(res,200,updateLabControls({config,store,engine,localMcp},b));
+        }
+        if (route === '/api/integrations/lab-skill') return json(res,201,createSyntheticLabSkill(store,config.port));
         if (route === '/api/integrations/browserlearn/compile') {
           if(config.localMcpEnabled!==true) throw new Error('Integração BrowserLearn desativada.');
           const skill=store.getSkill(b.skillId);
