@@ -26,6 +26,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Registrar ambiente
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force qa-ci | Out-Null
+          @("OS=$env:RUNNER_OS", "SHA=$env:GITHUB_SHA", "ARCH=$env:RUNNER_ARCH") | Set-Content qa-ci/environment.log
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -33,16 +38,28 @@ jobs:
           cache: 'npm'
 
       - name: Instalar dependências raiz
-        run: npm ci
+        shell: pwsh
+        run: |
+          npm ci 2>&1 | Tee-Object -FilePath qa-ci/npm-root.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Instalar dependências frontend
-        run: npm --prefix frontend ci
+        shell: pwsh
+        run: |
+          npm --prefix frontend ci 2>&1 | Tee-Object -FilePath qa-ci/npm-frontend.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Auditoria de dependências raiz (alta severidade)
-        run: npm audit --audit-level=high
+        shell: pwsh
+        run: |
+          npm audit --audit-level=high 2>&1 | Tee-Object -FilePath qa-ci/audit-root.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Auditoria de dependências frontend (alta severidade)
-        run: npm --prefix frontend audit --audit-level=high
+        shell: pwsh
+        run: |
+          npm --prefix frontend audit --audit-level=high 2>&1 | Tee-Object -FilePath qa-ci/audit-frontend.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verificação de segredos no repositório
         shell: pwsh
@@ -62,10 +79,16 @@ jobs:
           }
 
       - name: Instalar Chromium
-        run: npx playwright install chromium
+        shell: pwsh
+        run: |
+          npx playwright install chromium 2>&1 | Tee-Object -FilePath qa-ci/chromium.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compilar frontend
-        run: npm --prefix frontend run build
+        shell: pwsh
+        run: |
+          npm --prefix frontend run build 2>&1 | Tee-Object -FilePath qa-ci/frontend-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Executar suíte de testes completa
         shell: pwsh
@@ -75,14 +98,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compilar sidecar
-        run: node scripts/build-sidecar.mjs
+        shell: pwsh
+        run: |
+          node scripts/build-sidecar.mjs 2>&1 | Tee-Object -FilePath qa-ci/sidecar.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Preservar relatório de testes
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qa-test-report-${{ github.run_attempt }}
-          path: qa-ci/tests.log
+          path: qa-ci/
           if-no-files-found: ignore
 
   tauri-windows-build:
@@ -123,3 +149,28 @@ jobs:
           name: desapega-windows-candidate
           path: src-tauri/target/**/bundle/nsis/*.exe
           if-no-files-found: error
+
+  core-linux:
+    name: Core Linux (sem contas externas)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Inicializar logs
+        run: mkdir -p qa-ci
+      - name: Instalar dependências
+        run: npm ci 2>&1 | tee qa-ci/npm.log
+        shell: bash
+      - name: Testar núcleo portátil de resiliência
+        run: node --test tests/phase1-supervisor.test.js 2>&1 | tee qa-ci/core.log
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-core-linux
+          path: qa-ci/
+          if-no-files-found: warn

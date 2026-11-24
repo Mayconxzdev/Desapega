@@ -1,3 +1,4 @@
+import { RuntimeSupervisor } from './runtime/supervisor.js';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -254,7 +255,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   let lastDiagnostics = null;
   let workerTimer = null;
   let syncTimer = null;
-  let workerBusy = false;
+  const supervisor = new RuntimeSupervisor({ audit: (event, details) => store.audit(event, details) });
   let nextReconciliationAt=0;
 
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
@@ -380,6 +381,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             whatsapp: whatsapp.getStatus(),
             telegram: telegram.getStatus(),
             worker: worker.getStatus(),
+            supervisor: supervisor.status(),
             ai: await aiRouter.getStatus({ skipProbes: true }),
             setup: {
               completed: store.getSetting('setup_completed') === true || store.getSetting('setup_completed') === 'true',
@@ -531,9 +533,9 @@ export function createApplication(config = appConfig(), deps = {}) {
           );
         }
         if (route === '/api/jobs/run') {
-          if(workerBusy) throw new HttpError('Fila já está em processamento.',409);
-          workerBusy=true;
-          try {return json(res,200,await worker.processAll());} finally {workerBusy=false;}
+          const result = await supervisor.run('manual-worker', () => worker.processAll());
+          if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
+          return json(res,200,result.value);
         }
         if (route === '/api/teach/start') return json(res, 201, await teach.start(b.platform, b.operation));
         if (route === '/api/teach/stop') return json(res, 200, await teach.stop(b.runId));
@@ -957,9 +959,9 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!config.disableBackgroundWorker && !workerTimer) {
             const workerIntervalMs = Number(config.workerIntervalMs || 3000);
             workerTimer = setInterval(async () => {
-              if (workerBusy) return;
-              workerBusy = true;
+              supervisor.status();
               try {
+                await supervisor.run('background-worker', async () => {
                 await notifications.flush();
                 if(!worker.isPaused()) {
                   worker.promotePendingPublications?.();
@@ -969,10 +971,9 @@ export function createApplication(config = appConfig(), deps = {}) {
                     await worker.reconcileAwaitingVerification?.({limit:2});
                   }
                 }
+                });
               } catch {
-                // erro já registrado no job/store
-              } finally {
-                workerBusy = false;
+                // Supervisor registra a falha sem reexecutar mutações incertas.
               }
             }, workerIntervalMs);
             workerTimer.unref?.();
@@ -1017,6 +1018,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         clearInterval(syncTimer);
         syncTimer = null;
       }
+      await supervisor.close();
       telegram.stop();
       await whatsapp.disconnect().catch(() => {});
       return new Promise((resolve) =>
