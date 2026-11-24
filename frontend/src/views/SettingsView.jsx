@@ -10,6 +10,9 @@ export function SettingsView({ data, onRefresh }) {
   const [cloudOptIn, setCloudOptIn] = useState(false);
   const [aiInfo, setAiInfo] = useState(null);
   const [aiModels, setAiModels] = useState(null);
+  const [provisionConsent,setProvisionConsent]=useState(false);
+  const [provisionBusy,setProvisionBusy]=useState(false);
+  const [provisionResult,setProvisionResult]=useState(null);
 
   const [backups, setBackups] = useState([]);
   const [autostart, setAutostart] = useState(false);
@@ -25,6 +28,7 @@ export function SettingsView({ data, onRefresh }) {
       if (typeof res?.cloudOptIn === 'boolean') setCloudOptIn(res.cloudOptIn);
     }).catch((error) => setErr(error.message || 'Não foi possível carregar as configurações de IA.'));
     api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
+    api.aiProvisionStatus().then(res=>setProvisionResult(res.last)).catch(()=>{});
     api.listBackups().then((res) => setBackups(Array.isArray(res) ? res : res?.backups || [])).catch(() => {});
 
     const tauriInvoke = window.__TAURI__?.core?.invoke;
@@ -54,6 +58,30 @@ export function SettingsView({ data, onRefresh }) {
       setErr(error.message);
     }
   }
+
+  async function prepareLocalModel() {
+    if (provisionBusy) return;
+    setProvisionBusy(true);setErr('');setMsg('');
+    try{
+      const result=await api.aiProvision({allowDownload:provisionConsent,requireVision:false});
+      setProvisionResult(result);
+      if(result.state==='ready'){setMsg('Modelo verificado e aprovado no benchmark.');setAiInfo(await api.aiStatus());setAiModels(await api.aiModels());}
+    }catch(error){setErr(error.message);}
+    finally{setProvisionBusy(false);}
+  }
+  const provisioningMessages={
+    no_compatible_pinned_model:'Autorize a consulta ao registro e o download para preparar um modelo compatível.',
+    runtime_missing:'Ollama local não detectado. Instale ou inicie o Ollama; o modo determinístico continua disponível.',
+    official_manifest_unavailable:'Registro oficial indisponível. Nenhum modelo não verificado foi ativado.',
+    official_manifest_invalid:'Manifesto inválido; nenhum modelo foi ativado.',
+    digest_mismatch:'Identidade do modelo não confere. Não foi ativado.',
+    digest_changed:'O modelo mudou durante a avaliação. Não foi ativado.',
+    insufficient_disk:'Espaço insuficiente para o download.',
+    benchmark_failed:'O modelo não passou na avaliação. O modo anterior foi preservado.',
+    active_negotiation:'Há atendimento em andamento. Tente novamente após sua conclusão.',
+    runtime_or_benchmark_error:'Falha na preparação. O modo anterior foi preservado.',
+    download_consent_required:'Autorize o download para continuar.'
+  };
 
   async function handleCreateBackup() {
     setErr('');
@@ -173,6 +201,16 @@ export function SettingsView({ data, onRefresh }) {
             </>
           )}
           <button className="btn btn-primary" type="submit"><Save size={14} /> Salvar IA</button>
+          <div className="stack">
+            <strong>Preparar IA local automaticamente</strong>
+            <p className="muted" style={{fontSize:12,margin:0}}>Detecta o Ollama, seleciona um modelo leve compatível, verifica sua identidade e testa antes de ativar. O modo atual continua disponível.</p>
+            <label className="row" style={{fontSize:12}}>
+              <input type="checkbox" checked={provisionConsent} onChange={e=>setProvisionConsent(e.target.checked)} disabled={provisionBusy}/>
+              Autorizar consulta ao registro oficial e eventual download de modelo (pode ocupar alguns GB).
+            </label>
+            <button type="button" className="btn btn-sm" disabled={provisionBusy} onClick={prepareLocalModel}>{provisionBusy?'Verificando e preparando…':'Preparar modelo local'}</button>
+            {provisionResult && <div role="status" className="muted" style={{fontSize:12}}>{provisionResult.state==='ready'?'Modelo ativo: '+provisionResult.tag:(provisioningMessages[provisionResult.reason]||'Preparação não concluída.')}</div>}
+          </div>
         </form>
       </div>
 

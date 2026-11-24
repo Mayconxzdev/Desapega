@@ -125,6 +125,8 @@ export const api = {
 
   // IA & Backups
   aiStatus: () => request('/api/ai/status'),
+  aiProvisionStatus: () => request('/api/ai/provision/status'),
+  aiProvision: (payload = {}) => request('/api/ai/provision', {method:'POST',body:JSON.stringify(payload)}),
   aiConfig: (payload) =>
     request('/api/ai/config', { method: 'POST', body: JSON.stringify(payload) }),
   aiModels: () => request('/api/ai/models').catch(() => null),

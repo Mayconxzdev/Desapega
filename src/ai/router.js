@@ -1,3 +1,5 @@
+import { resolveOfficialManifest } from './official-manifest.js';
+import { runVisionBenchmark } from './visual-eval.js';
 import { LocalModelProvisioner } from './model-provisioner.js';
 import os from 'node:os';
 import { encryptSecret, decryptSecret } from '../security.js';
@@ -216,7 +218,7 @@ export class AiRouter {
     this.dataDir = dataDir || store?.dataDir || null;
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
-    this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._loadConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts)});
+    this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._loadConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest});
   }
 
   async provisionModel(opts = {}) { return this.modelProvisioner.provision(opts); }
@@ -466,7 +468,7 @@ export class AiRouter {
 
   // A benchmark is bound to one runtime/model. Fallback is recorded as a failed case,
   // never as evidence that the requested model passed.
-  async runBenchmark({ provider, modelId } = {}) {
+  async runBenchmark({ provider, modelId, requireVision = false } = {}) {
     const status = await this.getStatus();
     const chosen = provider || status.activeProvider;
     if (!['ollama','lmstudio','deterministic'].includes(chosen)) throw new Error('Benchmark automático restrito a runtime local ou determinístico.');
@@ -485,7 +487,8 @@ export class AiRouter {
       }
       return {...out,runtimeMismatch:out.provider!==chosen || out.model!==model};
     },{modelId:model});
-    return {...report,provider:chosen,scope:'text-benchmark',realRuntime:chosen!=='deterministic' && report.results.every(r=>!r.runtimeMismatch)};
+    const vision=requireVision?await runVisionBenchmark(messages=>this.chat(messages,opts),{provider:chosen,modelId:model}):null;
+    return {...report,passed:report.passed && (!requireVision || (chosen!=='deterministic' && vision?.passed===true)),provider:chosen,scope:requireVision?'text-and-basic-vision-benchmark':'text-benchmark',vision,visionPassed:vision?.passed??null,realRuntime:chosen!=='deterministic' && report.results.every(r=>!r.runtimeMismatch)};
   }
 
   async extractJson(prompt, schemaHint = {}, opts = {}) {
