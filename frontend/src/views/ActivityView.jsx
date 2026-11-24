@@ -24,7 +24,7 @@ export function ActivityView({ audit }) {
             ) : (
               rows.map((row) => (
                 <tr key={row.id}>
-                  <td className="muted">{formatDateTime(row.created_at)}</td>
+                  <td className="muted">{formatDateTime(row.createdAt ?? row.created_at)}</td>
                   <td><strong>{row.action}</strong></td>
                   <td className="muted">{row.entity_type || 'sistema'} {row.entity_id ? `(${String(row.entity_id).slice(0, 8)})` : ''}</td>
                   <td style={{ maxWidth: 460, wordBreak: 'break-word', fontSize: 12 }}>

@@ -1485,11 +1485,11 @@ export class Store {
     return inflateOutbox(this.db.prepare('SELECT * FROM outbox WHERE idempotency_key = ?').get(key));
   }
 
-  claimPendingOutbox(limit = 10) {
+  claimPendingOutbox(limit = 10, topic = null) {
     return this.transaction(() => {
       const rows = this.db
-        .prepare("SELECT id FROM outbox WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?")
-        .all(limit);
+        .prepare("SELECT id FROM outbox WHERE status = 'pending' AND (? IS NULL OR topic = ?) ORDER BY created_at ASC LIMIT ?")
+        .all(topic,topic,limit);
       const claimed = [];
       for (const r of rows) {
         const res = this.db

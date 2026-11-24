@@ -458,7 +458,7 @@ test('WhatsApp Baileys 6.7.24: fromMe anti-loop, @lid normalization, debounce de
     assert.equal(resApprove.ok, true);
     assert.equal(resApprove.action, 'offer_approved');
     assert.ok(resApprove.queuedJobs.some((j) => j.kind === 'reply-buyer'));
-    assert.ok(resApprove.queuedJobs.some((j) => j.kind === 'update-listing'));
+    assert.ok(!resApprove.queuedJobs.some((j) => j.kind === 'update-listing'));
 
     await wa.disconnect();
     assert.equal(sentMessages.length, 1);

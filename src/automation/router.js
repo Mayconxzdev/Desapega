@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserCapabilityManager, classifyBrowserFailure } from './browser-manager.js';
+import {locateWithTestingLibrary} from './semantic-library.js';
 
 /**
  * Capacidades reais do motor de automação híbrido.
@@ -547,7 +548,7 @@ export class HybridAutomationEngine {
     }
 
     // Camada 2: Observação semântica (sem chamar IA) usando árvore/atributos do DOM vivo
-    const semanticMatch = await this.#semanticObserveLocator(page, step);
+    const semanticMatch = await this.#semanticObserveLocator(page, step) || await locateWithTestingLibrary(page,step,platform);
     if (semanticMatch) {
       step.healedSelector = semanticMatch.descriptor;
       if (typeof onSkillHealed === 'function') {
@@ -557,7 +558,7 @@ export class HybridAutomationEngine {
         locator: semanticMatch.locator,
         usedAi: false,
         healed: true,
-        source: 'semantic_observation',
+        source: semanticMatch.source || 'semantic_observation',
         tier: 'semantic',
         problemType: problem.type,
       };

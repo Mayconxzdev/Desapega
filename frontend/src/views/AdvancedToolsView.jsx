@@ -224,7 +224,7 @@ export function AdvancedToolsView({ data, onRefresh }) {
           ? capabilities.persisted
           : capabilities?.platforms && typeof capabilities.platforms === 'object'
           ? Object.entries(capabilities.platforms).flatMap(([platformName, ops]) =>
-              Object.entries(ops || {}).map(([actionName, info]) => ({
+              Object.entries(ops || {}).filter(([actionName])=>!['id','name','homepage'].includes(actionName)).map(([actionName, info]) => ({
                 platform: platformName,
                 action: actionName,
                 available: Boolean(info?.available ?? info?.enabled ?? info === true),

@@ -8,10 +8,10 @@ export function ProductsView({ products, onRefresh }) {
     title: '',
     brand: '',
     model: '',
-    storage: '128 GB',
+    storage: '',
     ram: '',
     batteryHealth: '',
-    condition: 'Usado - ótimo estado',
+    condition: '',
     price: '',
     minPrice: '',
     neighborhood: '',
@@ -58,10 +58,10 @@ export function ProductsView({ products, onRefresh }) {
         title: '',
         brand: '',
         model: '',
-        storage: '128 GB',
+        storage: '',
         ram: '',
         batteryHealth: '',
-        condition: 'Usado - ótimo estado',
+        condition: '',
         price: '',
         minPrice: '',
         neighborhood: '',
@@ -163,7 +163,7 @@ export function ProductsView({ products, onRefresh }) {
           {form.photos.length > 0 && (
             <div className="thumb-grid" style={{ marginTop: 6 }}>
               {form.photos.map((id) => (
-                <img key={id} className="thumb" src={`/api/media/${id}`} alt="Foto" />
+                <img key={id} className="thumb" src={typeof id==='string'&&id.startsWith('/api/media/')?id:`/api/media/${id}`} alt="Foto" />
               ))}
             </div>
           )}
@@ -194,7 +194,7 @@ export function ProductsView({ products, onRefresh }) {
               {Array.isArray(p.photos) && p.photos.length > 0 && (
                 <div className="thumb-grid">
                   {p.photos.map((id) => (
-                    <img key={id} className="thumb" src={`/api/media/${id}`} alt={p.title} />
+                    <img key={id} className="thumb" src={typeof id==='string'&&id.startsWith('/api/media/')?id:`/api/media/${id}`} alt={p.title} />
                   ))}
                 </div>
               )}

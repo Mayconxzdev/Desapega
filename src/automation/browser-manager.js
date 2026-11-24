@@ -291,6 +291,7 @@ export class BrowserCapabilityManager {
       viewport: options.viewport ?? { width: 1280, height: 860 },
       acceptDownloads: options.acceptDownloads ?? false,
       ...options.launchOptions,
+      chromiumSandbox: true,
     };
 
     const installed=this.browserLoader ? {} : detectInstalledBrowsers();

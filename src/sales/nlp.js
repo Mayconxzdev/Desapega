@@ -80,7 +80,7 @@ export function extractProductFields(text) {
     /\b(redmi\s*(?:note\s*)?\d{1,2}(?:\s*(?:pro|plus|5g|s|c))?)\b/i,
     /\b(poco\s*[a-z]\d{1,2}(?:\s*(?:pro|gt|5g))?)\b/i,
     /\b(xiaomi\s*\d{1,2}(?:\s*(?:pro|ultra|t|lite))?)\b/i,
-    /\b(samsung\s*[a-z0-9\s]{2,20})\b/i,
+    /\b(samsung\s*[a-z]?\d{1,3}(?:\s*(?:ultra|plus|fe|5g))?)\b/i,
     /\b(notebook\s*[a-z0-9\s]{2,25})\b/i,
     /\b(playstation\s*\d|ps[45]|xbox\s*(?:series\s*[xs]|one))\b/i,
   ];
@@ -88,7 +88,7 @@ export function extractProductFields(text) {
   for (const re of modelPatterns) {
     const m = src.match(re);
     if (m) {
-      fields.model = m[1].replace(/\s+/g, ' ').trim();
+      fields.model = m[1].replace(/\s+/g, ' ').trim().replace(/^samsung\s+([a-z]?\d+)/i,(_,model)=>'Samsung '+model.toUpperCase());
       break;
     }
   }
@@ -98,9 +98,11 @@ export function extractProductFields(text) {
   else if (/moto|motorola/i.test(fields.model)) fields.brand = 'Motorola';
   else if (/redmi|poco|xiaomi/i.test(fields.model)) fields.brand = 'Xiaomi';
 
+  const color=src.match(/\bcor\s+(preta?|branca?|azul|verde|rosa|roxa?|cinza|prata|dourad[oa])\b/i)?.[1]?.toLowerCase();
   if (fields.model) {
-    fields.title = [fields.model, fields.storage].filter(Boolean).join(' ');
+    fields.title = [fields.model, fields.storage].filter(Boolean).join(' ') + (color?' - '+color:'');
   }
+  if(color) fields.descriptionParts.push('Cor: '+color);
 
   if (fields.storage) fields.descriptionParts.push(`Armazenamento: ${fields.storage}`);
   if (fields.batteryHealth) fields.descriptionParts.push(`Saúde da bateria: ${fields.batteryHealth}`);
@@ -111,7 +113,7 @@ export function extractProductFields(text) {
 /**
  * Classifica a intenção do comando em português do vendedor.
  */
-export function detectSellerIntent(text) {
+export function detectSellerIntent(text, {hasMedia=false}={}) {
   const src = String(text || '').trim();
   const lower = src.toLowerCase();
 
@@ -139,6 +141,10 @@ export function detectSellerIntent(text) {
   }
   if (/^(?:publica|anuncia|cadastra|vende|bota\s+pra\s+vender)\b/i.test(lower)) {
     return { intent: 'publish_product' };
+  }
+  if(hasMedia && /(?:\bpor\s+|r\$\s*|\bpreço\s+)/i.test(src)) {
+    const f=extractProductFields(src);
+    if(f.brand && f.model && f.priceCents) return {intent:'publish_product'};
   }
   return { intent: 'unknown' };
 }
@@ -236,7 +242,7 @@ export class SalesNlpProcessor {
       if (hasPrefix) {
         cleanText = cleanText.replace(/^desapega[\s,:;-]+/i, '').trim();
       } else {
-        const intentProbe = detectSellerIntent(cleanText);
+        const intentProbe = detectSellerIntent(cleanText,{hasMedia:media.length>0});
         const hasExplicitMediaCommand = media.length > 0 && intentProbe.intent !== 'unknown';
         const isMediaOnly = !cleanText && media.length > 0;
         if (!hasExplicitMediaCommand && !isMediaOnly) {
@@ -260,7 +266,7 @@ export class SalesNlpProcessor {
       };
     }
 
-    const { intent, amountCents } = detectSellerIntent(cleanText);
+    const { intent, amountCents } = detectSellerIntent(cleanText,{hasMedia:media.length>0});
 
     if (intent === 'publish_product') {
       const photos = this._consumePhotos(senderKey, media);
@@ -321,7 +327,7 @@ export class SalesNlpProcessor {
         action: 'product_queued',
         product,
         jobs,
-        reply: `Produto cadastrado: ${product.title} por ${formatBRL(product.priceCents)} (${photos.length} foto(s)). Rascunhos enfileirados para OLX e Facebook Marketplace.`,
+        reply: `Produto cadastrado: ${product.title} por ${formatBRL(product.priceCents)} (${photos.length} foto(s)). Pedido de publicação recebido para OLX e Facebook Marketplace. Ainda não publicado; a disponibilidade de cada plataforma será verificada.`,
       };
     }
 
@@ -388,7 +394,7 @@ export class SalesNlpProcessor {
       const listings = this.store.listListings();
       let pausedCount = 0;
       for (const l of listings) {
-        if (l.status !== 'paused' && l.status !== 'sold') {
+        if (l.status !== 'paused' && l.status !== 'sold' && !l.externalUrl) {
           if (typeof this.store?.updateListingStatus === 'function') {
             this.store.updateListingStatus(l.id, 'paused');
           } else if (this.store?.db) {
@@ -403,7 +409,7 @@ export class SalesNlpProcessor {
         ok: true,
         action: 'listings_paused',
         pausedCount,
-        reply: pausedCount > 0 ? `${pausedCount} anúncio(s) pausado(s) com sucesso.` : 'Nenhum anúncio ativo para pausar.',
+        reply: 'Automação pausada. ' + pausedCount + ' rascunho(s) local(is) pausado(s). Anúncios externos não foram alterados.',
       };
     }
 
@@ -452,21 +458,8 @@ export class SalesNlpProcessor {
           platform: targetPlatform,
           kind: 'reply-buyer',
           idempotencyKey: `approval-reply:${target.id}`,
-          payload: { conversationId: convId, body: replyText, approvalId: target.id },
+          payload: { conversationId: convId, body: replyText, approvalId: target.id, sourceMessageId: payloadObj.sourceMessageId },
         }));
-      }
-
-      if (decision === 'approved' && target.type === 'closing' && prodId && typeof this.store?.addJob === 'function') {
-        const listings = this.store.listListings().filter((l) => l.productId === prodId);
-        for (const l of listings) {
-          queuedJobs.push(this.store.addJob({
-            productId: prodId,
-            platform: l.platform,
-            kind: 'update-listing',
-            idempotencyKey: `approval-close:${target.id}:${l.id}`,
-            payload: { listingId: l.id, availability: l.platform === targetPlatform ? 'sold' : 'paused' },
-          }));
-        }
       }
 
       this.store.audit('nlp.approval.resolved', { approvalId: target.id, decision, queuedJobs: queuedJobs.length });

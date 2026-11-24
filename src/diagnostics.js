@@ -372,6 +372,7 @@ export async function testBrowserLaunch({ dataDir, browsers, force = false } = {
         context = await chromium.launchPersistentContext(probeProfileDir, {
           ...(['brave','opera','vivaldi'].includes(channel) ? {executablePath:browsers[channel]} : channel ? {channel} : {}),
           headless: true,
+          chromiumSandbox: true,
           timeout: 8000,
         });
         const page = context.pages()[0] || (await context.newPage());

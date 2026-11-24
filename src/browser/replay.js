@@ -1,5 +1,6 @@
 import { isAllowedUrl } from '../platforms/registry.js';
-import { buildLocatorCandidates } from '../automation/router.js';
+import { buildLocatorCandidates, detectSecurityChallenge } from '../automation/router.js';
+import {verifyCommitTarget} from './publish-procedure.js';
 
 const PII_PATTERN = /(senha|password|token|c[oó]digo|otp|verification|cpf|rg|cnh|cvv|cart[aã]o)/i;
 
@@ -167,6 +168,8 @@ export async function replaySteps(
     expectedUrl = null,
     onStep = () => {},
     onSkillHealed = null,
+    authorizedPublish = false,
+    beforeCommit = null,
   }
 ) {
   if (!Array.isArray(steps) || !steps.length) throw new Error('Procedimento vazio');
@@ -180,7 +183,8 @@ export async function replaySteps(
     if (!['click', 'fill', 'select', 'upload'].includes(step.kind)) {
       throw new Error('Ação desconhecida no procedimento');
     }
-    if (step.critical && platform !== 'lab' && !dryRun) {
+    if(platform!=='lab' && authorizedPublish && (await detectSecurityChallenge(page)).detected) return {status:'assisted_required',reason:'Verificação de segurança necessária.'};
+    if (step.critical && platform !== 'lab' && !dryRun && !authorizedPublish) {
       return {
         status: 'needs_human_approval',
         stoppedAt: index,
@@ -213,6 +217,10 @@ export async function replaySteps(
     }
 
     if (step.kind === 'click') {
+      if(platform!=='lab' && authorizedPublish && step.critical){
+        if(index!==steps.length-1 || typeof beforeCommit!=='function' || !await verifyCommitTarget(locator)) return {status:'assisted_required',reason:'Botão final não confirmado.'};
+        await beforeCommit();
+      }
       await locator.click({ timeout: 10000 });
     }
     if (step.kind === 'fill') {
@@ -225,7 +233,7 @@ export async function replaySteps(
       if (!Array.isArray(params.photos) || !params.photos.length) {
         throw new Error('Fotos não informadas');
       }
-      if (platform !== 'lab') {
+      if (platform !== 'lab' && !authorizedPublish) {
         return {
           status: 'needs_human_approval',
           stoppedAt: index,

@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {readSellerInbox,sendVerifiedReply} from '../src/platforms/conversation-runtime.js';
+test('OLX e Facebook: inbox e resposta com ID, vínculo, ledger e eco em navegador real (rotas locais interceptadas)',async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try {
+ for(const [platform,inbox,thread,listing] of [
+ ['facebook','https://www.facebook.com/marketplace/inbox','https://www.facebook.com/marketplace/t/thread123','https://www.facebook.com/marketplace/item/123456789'],
+ ['olx','https://chat.olx.com.br/','https://chat.olx.com.br/conversations/thread123','https://www.olx.com.br/d/celular-123456789']]){
+  const page=await browser.newPage();
+  let ledger=0,wrong=0;
+  await page.route('**/*',route=>{
+   const url=route.request().url();
+   const body=url===inbox?'<a href="'+thread+'">Conversa</a>':url===thread?'<a href="'+listing+'">Anuncio</a><div id="msgs"><div data-message-id="msg0001" data-sender="buyer">Disponível?</div></div><textarea placeholder="Mensagem" onkeydown="if(event.key===\'Enter\'){event.preventDefault();const el=document.createElement(\'div\');el.setAttribute(\'data-message-id\',\'msg0002\');el.setAttribute(\'data-sender\',\'seller\');el.textContent=this.value;document.querySelector(\'#msgs\').append(el);this.value=\'\';}"></textarea>':null;
+   return body===null?route.abort():route.fulfill({contentType:'text/html; charset=utf-8',body});
+  });
+  await page.goto(inbox);
+  const read=await readSellerInbox({page,platform,listings:[{id:'local1',productId:'p1',status:'published',platform,externalUrl:listing}]});
+  assert.equal(read.verified,true);assert.equal(read.threads[0].messageExternalId,'msg0001');
+  const rejected=await sendVerifiedReply({page,platform,threadId:thread,listingUrl:listing,sourceMessageId:'wrong123',text:'Sim.',beforeCommit:()=>wrong++});
+  assert.equal(rejected.status,'assisted_required');assert.equal(wrong,0);
+  const sent=await sendVerifiedReply({page,platform,threadId:thread,listingUrl:listing,sourceMessageId:'msg0001',text:'Sim.',beforeCommit:()=>ledger++});
+  assert.equal(sent.status,'sent');assert.equal(sent.messageExternalId,'msg0002');assert.equal(ledger,1);
+  await page.close();
+ }
+ } finally{await browser.close();}
+});

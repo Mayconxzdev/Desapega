@@ -56,6 +56,7 @@ export class WorkerQueue {
     policy = null,
     negotiation = null,
     whatsapp = null,
+    notifications = null,
     teachService = null,
     getPage = null,
     circuitBreakerThreshold = 3,
@@ -69,6 +70,7 @@ export class WorkerQueue {
     this.policy = policy;
     this.negotiation = negotiation;
     this.whatsapp = whatsapp;
+    this.notifications=notifications;
     this.teachService = teachService;
     this.getPage = getPage;
     this.circuitBreakerThreshold = circuitBreakerThreshold;
@@ -192,7 +194,7 @@ export class WorkerQueue {
 
   getStatus() {
     const jobs = this.store.listJobs();
-    const counts = { queued: 0, running: 0, prepared: 0, completed: 0, published: 0, failed: 0, needs_attention: 0 };
+    const counts = { queued: 0, running: 0, prepared: 0, completed: 0, published: 0, failed: 0, needs_attention: 0, awaiting_verification:0,needs_teaching:0 };
     for (const j of jobs) {
       if (j.status in counts) counts[j.status] += 1;
     }
@@ -204,6 +206,7 @@ export class WorkerQueue {
   }
 
   async _notifySeller(text) {
+    if(this.notifications){this.notifications.enqueue(text);return;}
     if (this.whatsapp && this.whatsapp.status === 'connected' && this.whatsapp.authorizedSellerPhone) {
       try {
         await this.whatsapp.sendMessage(this.whatsapp.authorizedSellerPhone, text);
@@ -340,6 +343,13 @@ export class WorkerQueue {
       publicationJob=this.store.addJob({productId:product.id,platform:job.platform,kind:'publish-listing',
         idempotencyKey:`publish-intent:${product.id}:${job.platform}`,payload:{approved:true}});
     }
+    if(job.payload?.publishRequested===true && !publicationJob){
+      const reason=this.store.getAccount(job.platform)?.status!=='connected'?'Conta não conectada.':
+        !this._isOperationAllowed(job.platform,'publish',{})?'Publicação automática ainda não habilitada/homologada.':
+        !product.photos.length?'Fotos necessárias.':'Procedimento de publicação ainda não validado.';
+      this.store.recordEvidence({entityType:'listing',entityId:listing.id,action:'publish-pending',status:'needs_attention',details:{platform:job.platform,reason}});
+      await this._notifySeller(job.platform.toUpperCase()+': '+product.title+' — rascunho salvo, não publicado. '+reason);
+    }
     return { job: this.store.getJob(job.id), listing, publicationJob };
   }
 
@@ -464,7 +474,7 @@ export class WorkerQueue {
     this.store.setJobStatus(job.id, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
     this.store.recordEvidence({
       entityType: 'job', entityId: job.id, action: job.kind, status,
-      details: { platform: job.platform, resultStatus: result?.status ?? 'unknown', verified: status === 'completed' },
+      details: { platform: job.platform, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,messageExternalId:result?.messageExternalId||null },
     });
     return { job: this.store.getJob(job.id), result };
   }
@@ -593,7 +603,11 @@ export class WorkerQueue {
   async _handleUpdateListing(job) {
     if (typeof this.handlers.updateListing === 'function') {
       const result = await this.handlers.updateListing(job, { store: this.store, config: this.config });
-      return this._finishExternal(job, result, result?.status === 'availability_updated' && result?.verified === true);
+      const verified=result?.status === 'availability_updated' && result?.verified === true;
+      if(verified&&job.payload?.listingId&&['active','paused','sold'].includes(job.payload?.availability)){
+        this.store.updateListingStatus(job.payload.listingId,job.payload.availability==='active'?'published':job.payload.availability);
+      }
+      return this._finishExternal(job,result,verified);
     }
 
     const adapter = this.adapters?.[job.platform];

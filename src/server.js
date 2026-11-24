@@ -12,6 +12,7 @@ import { MarketplaceAdapter } from './platforms/adapters.js';
 import { SALES_POLICY } from './policy.js';
 import { CAPABILITIES, HybridAutomationEngine } from './automation/router.js';
 import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
+import {NotificationRuntime} from './sales/notification-runtime.js';
 import * as security from './security.js';
 import { runDiagnostics } from './diagnostics.js';
 import { createBackup, restoreBackup } from './backup.js';
@@ -174,7 +175,8 @@ export function createApplication(config = appConfig(), deps = {}) {
       if (skill && (skill.platform !== job.platform || skill.operation !== 'publish' || skill.status !== 'reviewed')) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
-      return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill});
+      return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,
+        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id}});}});
     },
     async syncInbox(job) {
       const result = await runOperation(job,'readInbox');
@@ -193,22 +195,31 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (outcome && !outcome.duplicated && !outcome.approval && outcome.reply) {
           store.addJob({productId:msg.productId,platform:job.platform,kind:'reply-buyer',
             idempotencyKey:`auto-reply:${outcome.conversation.id}:${msg.messageExternalId}`,
-            payload:{conversationId:outcome.conversation.id,body:outcome.reply}});
+            payload:{conversationId:outcome.conversation.id,body:outcome.reply,sourceMessageId:msg.messageExternalId}});
         }
       }
-      return job.platform==='lab'?{synced}:{synced,verified:true};
+      return job.platform==='lab'?{synced}:{synced,verified:true,verifiedThreads:result.verifiedThreads,unverifiedThreads:result.unverifiedThreads};
     },
     async replyBuyer(job) {
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
+      const listing=conv?.listingId?store.getListing(conv.listingId):null;
+      if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
+      const sourceMessageId=job.payload?.sourceMessageId;
+      if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,
-        text:job.payload?.body ?? job.payload?.text ?? ''});
+        listingUrl:listing?.externalUrl,sourceMessageId,text:job.payload?.body ?? job.payload?.text ?? '',
+        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,conversationId:conv?.id}});}});
     },
     async updateListing(job) {
-      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,availability:job.payload?.availability});
+      const listing=store.getListing(job.payload?.listingId);
+      if(job.platform!=='lab'&&(!listing||listing.platform!==job.platform||listing.productId!==job.productId||!listing.externalUrl))return {status:'assisted_required',reason:'Anúncio externo não identificado.'};
+      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,
+        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:listing?.id}});}});
     },
   };
 
-  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp });
+  const notifications=new NotificationRuntime({store,whatsapp});
+  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications });
   const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker });
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
 
@@ -442,6 +453,11 @@ export function createApplication(config = appConfig(), deps = {}) {
               lab: getAdapter('lab').capabilities(),
             },
             persisted,
+            items:['olx','facebook'].flatMap(platform=>getAdapter(platform).detailedCapabilities?.().map(c=>({
+              ...c,action:c.operation,
+              permitted:c.permitted&&(config.livePublishingEnabled||['createLocalDraft','inspectCurrentPage','connectAccount','checkSession'].includes(c.operation)),
+              blockedReason:c.blockedReason||(!config.livePublishingEnabled&&!['createLocalDraft','inspectCurrentPage','connectAccount','checkSession'].includes(c.operation)?'Modo comercial real desabilitado.':null)
+            }))||[]),
           });
         }
         if (route === '/api/operations') {
@@ -693,6 +709,8 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!conv) throw new HttpError('Conversa não encontrada', 404);
           const text = String(b.text ?? b.body ?? '').trim();
           if (!text) throw new Error('Mensagem de resposta não pode ser vazia.');
+          const source=store.listMessages(conversationId,500).filter(m=>m.direction==='inbound').at(-1);
+          if(conv.platform!=='lab'&&!source)throw new HttpError('Mensagem original não identificada',409);
           const externalId = `manual:${Date.now()}:${randomBytes(4).toString('hex')}`;
           const added = store.addMessage({
             conversationId,
@@ -708,7 +726,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             platform: conv.platform,
             kind: 'reply-buyer',
             idempotencyKey: `manual-reply:${conversationId}:${externalId}`,
-            payload: { conversationId, body: text, messageId: added.message?.id || null },
+            payload: { conversationId, body: text, messageId: added.message?.id || null,sourceMessageId:source?.externalId },
           });
           return json(res, 201, { ...added.message, job });
         }
@@ -729,6 +747,14 @@ export function createApplication(config = appConfig(), deps = {}) {
         // Anúncios (pause / sold)
         const listPause = route.match(/^\/api\/listings\/([^/]+)\/pause$/);
         if (listPause) {
+          const listing = store.getListing(listPause[1]);
+          if (!listing) throw new HttpError('Anúncio não encontrado', 404);
+          if (listing.externalUrl && listing.platform !== 'lab') {
+            const job = store.addJob({ productId: listing.productId, platform: listing.platform,
+              kind: 'update-listing', idempotencyKey: 'requested-pause:' + listing.id,
+              payload: { listingId: listing.id, availability: 'paused' } });
+            return json(res, 200, { ...listing, requestedStatus: 'paused', jobId: job.id });
+          }
           const updated = store.updateListingStatus(listPause[1], 'paused');
           return json(res, 200, updated);
         }
@@ -890,6 +916,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           // Recupera tarefas interrompidas e inicia loop de execução em segundo plano
           try {
             worker.recoverOnStartup();
+            notifications.recover();
           } catch {
             // ignora erro de recuperação inicial
           }
@@ -897,10 +924,11 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (!config.disableBackgroundWorker && !workerTimer) {
             const workerIntervalMs = Number(config.workerIntervalMs || 3000);
             workerTimer = setInterval(async () => {
-              if (workerBusy || worker.isPaused()) return;
+              if (workerBusy) return;
               workerBusy = true;
               try {
-                await worker.processAll(5);
+                await notifications.flush();
+                if(!worker.isPaused()) await worker.processAll(5);
               } catch {
                 // erro já registrado no job/store
               } finally {

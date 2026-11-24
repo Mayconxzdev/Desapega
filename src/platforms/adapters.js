@@ -5,6 +5,9 @@ import { canCommitLiveAction, prepareListingCopy } from '../policy.js';
 import { HybridAutomationEngine, detectSecurityChallenge } from '../automation/router.js';
 import { classifyBrowserFailure } from '../automation/browser-manager.js';
 import { replaySteps } from '../browser/replay.js';
+import {validatePublishProcedure} from '../browser/publish-procedure.js';
+import {readSellerInbox,sendVerifiedReply} from './conversation-runtime.js';
+import {updateVerifiedAvailability} from './availability-runtime.js';
 import { listingIdentity, verifyListingCard } from './listing-evidence.js';
 
 export const CONNECT_STATES = Object.freeze({
@@ -375,6 +378,11 @@ export class MarketplaceAdapter {
         () => windowClosedManually
       );
 
+      if (authOutcome === 'identity_provider_rejected') {
+        const reason='O provedor de login recusou esta sessão. Use o navegador convencional para acessar sua conta ou procure o suporte da plataforma. Não repetiremos automaticamente.';
+        emitState(CONNECT_STATES.NEEDS_INTERVENTION, reason);
+        return {connected:false,platform:this.platform.id,status:'assisted_required',state:CONNECT_STATES.NEEDS_INTERVENTION,reasonCode:'identity_provider_rejected',blocked:true,recoverable:true,reason};
+      }
       if (windowClosedManually || authOutcome === 'window_closed') {
         const msg = 'Janela do navegador fechada manualmente antes da confirmação de login.';
         emitState(CONNECT_STATES.RECOVERABLE_FAILURE, msg);
@@ -549,10 +557,10 @@ export class MarketplaceAdapter {
     }
     const state = fs.existsSync(statePath) ? await this.#loadEncryptedStorageState(statePath) : null;
     // Uma conversa precisa ser identificada antes de navegar; nunca responder à aba que estiver aberta.
-    if (this.platform.id !== 'lab' && operation === 'sendMessage') {
+    if (this.platform.id !== 'lab' && operation === 'sendMessage' && (!opts.threadId||!opts.listingUrl||!opts.sourceMessageId)) {
       return { status: 'assisted_required', reason: 'A identificação e navegação verificadas de conversas reais ainda precisam de homologação.' };
     }
-    if (this.platform.id !== 'lab' && ['updateAvailability', 'editListing'].includes(operation)) {
+    if (this.platform.id !== 'lab' && (operation==='editListing'||(operation==='updateAvailability'&&!opts.listingUrl))) {
       return { status: 'assisted_required', reason: 'Alteração de anúncio requer identificação e confirmação independentes ainda não homologadas.' };
     }
     if (this.platform.id !== 'lab' && operation === 'publish' && !opts.skill?.steps?.length) {
@@ -570,6 +578,9 @@ export class MarketplaceAdapter {
       if (!isAllowedUrl(this.platform.id,page.url()) || (await detectSecurityChallenge(page)).detected) {
         return {status:'assisted_required',reason:'Página não autorizada ou verificação de segurança necessária.'};
       }
+      if(this.platform.id!=='lab' && operation==='readInbox') return readSellerInbox({page,platform:this.platform.id,listings:this.store?.listListings({platform:this.platform.id})||[]});
+      if(this.platform.id!=='lab' && operation==='sendMessage') return sendVerifiedReply({page,platform:this.platform.id,...opts});
+      if(this.platform.id!=='lab' && operation==='updateAvailability') return updateVerifiedAvailability({page,platform:this.platform.id,...opts});
       return await this[operation]({...opts,...approved,page,fallbackToAssisted:true});
     },{headless:false,owner:`operation:${operation}`,storageState:state});
     return result;
@@ -679,6 +690,7 @@ export class MarketplaceAdapter {
     homologatedOperations = null,
     fallbackToAssisted = false,
     retryAfterFailure = false,
+    beforeCommit = null,
   } = {}) {
     if (
       !this.isOperationHomologated('publish', {
@@ -737,6 +749,11 @@ export class MarketplaceAdapter {
     }
 
     if (skill?.steps?.length) {
+      const params={title:resolvedDraft?.title,price:resolvedDraft?.priceCents/100,description:resolvedDraft?.description,location:resolvedDraft?.location,photos:resolvedDraft?.photos};
+      const authorizedPublish=this.platform.id!=='lab' && validatePublishProcedure({platform:this.platform.id,skill,params,
+        authorization:{approved,validatedAdapter,complianceApproved,livePublishingEnabled,homologatedOperations},
+        uploadsDir:path.join(this.dataDir,'uploads')});
+      if(this.platform.id!=='lab' && (!authorizedPublish||typeof beforeCommit!=='function')) return {status:'assisted_required',reason:'Procedimento de publicação/upload não validado ou sem registro de commit.'};
       const replayResult = await replaySteps(page, {
         platform: this.platform.id,
         steps: skill.steps,
@@ -748,6 +765,7 @@ export class MarketplaceAdapter {
           photos: resolvedDraft?.photos ?? [],
         },
         engine: this.engine,
+        authorizedPublish,beforeCommit,
       });
       if (replayResult.status !== 'replayed') return replayResult;
     } else {
@@ -788,8 +806,7 @@ export class MarketplaceAdapter {
     const expected=new URL(this.platform.sellingUrl);
     const actual=new URL(page.url());
     if (actual.hostname!==expected.hostname || actual.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'')) return [];
-    return page.locator(this.selectors.listingItem).evaluateAll(els=>els.map(el=>{
-      const card=el.closest('[data-ad-id],[data-listing-id],[data-testid="listing-item"],[data-testid="marketplace-listing-item"],.olx-ad-card') || el;
+    return page.locator(this.selectors.listingItem).evaluateAll(els=>[...new Set(els.map(el=>el.closest('[data-ad-id],[data-listing-id],[data-testid="listing-item"],[data-testid="marketplace-listing-item"],.olx-ad-card') || el))].map(card=>{
       const links=[...(card.matches('a[href]')?[card]:[]),...card.querySelectorAll('a[href]')];
       const title=card.querySelector('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3')?.innerText || '';
       const status=card.getAttribute('data-status') || card.querySelector('[data-testid="listing-status"],[data-testid="ad-status"]')?.innerText || '';
@@ -1105,6 +1122,8 @@ export class MarketplaceAdapter {
     if (!this.store) return null;
     try {
       if (typeof this.store.getSetting === 'function') {
+        const current=this.store.getSetting('homologation.platforms',{})?.[this.platform.id]?.homologatedOperations;
+        if(Array.isArray(current))return current;
         const setting = this.store.getSetting('homologated_operations');
         if (setting && typeof setting === 'object' && setting[this.platform.id]) {
           return setting[this.platform.id];
@@ -1167,6 +1186,12 @@ export class MarketplaceAdapter {
       if (isWindowClosed()) {
         this._resolveFinishLogin = null;
         return 'window_closed';
+      }
+      // Rejeição OAuth em popup: nunca tentar outro motor para contornar o provedor.
+      const openPages=page.context?.()?.pages?.() || [page];
+      if(openPages.some(p=>{try{const u=new URL(p.url());return u.hostname==='accounts.google.com' && /\/signin\/rejected(?:\/|$)/.test(u.pathname);}catch{return false;}})){
+        this._resolveFinishLogin=null;
+        return 'identity_provider_rejected';
       }
       if (finishTriggered || (await this.#hasAuthIndicator(page))) {
         this._resolveFinishLogin = null;
