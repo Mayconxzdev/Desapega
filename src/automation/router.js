@@ -210,6 +210,7 @@ export class HybridAutomationEngine {
     this.activePageLeases = new Map();
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
+    this.launchingPlatforms = new Set();
     const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? 16);
     this.lowMemoryProfile = ramGb <= 8;
     this.hardwareProfile = {
@@ -233,9 +234,14 @@ export class HybridAutomationEngine {
    * Abre contexto persistente tentando Chrome do sistema, depois Edge, e por fim Chromium embutido.
    */
   async launchPersistentContext(platform, options = {}) {
-    const res = await this.browserManager.launchPersistentContext(platform, options);
-    this.lastChannelUsed = res.channel;
-    return res;
+    if (this.launchingPlatforms.has(platform) || this.browserManager.activeBrowsers?.has(platform)) throw new Error('Já existe um navegador ativo para a conta/plataforma: ' + platform);
+    if ((this.browserManager.activeBrowsers?.size ?? 0) + this.launchingPlatforms.size >= this.hardwareProfile.maxConcurrentBrowsers) throw new Error('Limite de navegadores atingido; aguarde a sessão ativa.');
+    this.launchingPlatforms.add(platform);
+    try {
+      const res = await this.browserManager.launchPersistentContext(platform, options);
+      this.lastChannelUsed = res.channel;
+      return res;
+    } finally { this.launchingPlatforms.delete(platform); }
   }
 
   /**
@@ -245,7 +251,7 @@ export class HybridAutomationEngine {
     const entry = this.openInteractiveSessions.get(platform);
     if (!entry) return false;
     this.openInteractiveSessions.delete(platform);
-    await entry.context?.close?.().catch(() => {});
+    try { await entry.context?.close?.(); } catch (err) { this.openInteractiveSessions.set(platform, entry); throw err; }
     this.browserManager.releaseActive(platform);
     return true;
   }
@@ -312,6 +318,7 @@ export class HybridAutomationEngine {
    */
   async withSession(platform, taskFn, options = {}) {
     this.ensureEvidenceDir();
+    if (this.lock.busy(platform)) throw new Error('Sessão já está sendo controlada: ' + platform);
     let ownedContext = null;
     let context = options.context ?? null;
     let channel = options.channel ?? null;
@@ -394,8 +401,13 @@ export class HybridAutomationEngine {
         } else {
           this.openInteractiveSessions.delete(platform);
           if (options.closeOnFinish !== false) {
-            await ownedContext.close().catch(() => {});
-            this.browserManager.releaseActive(platform);
+            try {
+              await ownedContext.close();
+              this.browserManager.releaseActive(platform);
+            } catch {
+              // Never release a profile whose browser may still be alive.
+              this.openInteractiveSessions.set(platform, { context: ownedContext, channel });
+            }
           }
         }
       }

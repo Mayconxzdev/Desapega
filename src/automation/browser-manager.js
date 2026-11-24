@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
@@ -201,37 +202,40 @@ export class BrowserCapabilityManager {
    */
   acquireProfileLock(platform, profileDir) {
     const lockPath = path.join(profileDir, '.desapega.lock');
-    if (fs.existsSync(lockPath)) {
-      try {
-        const existing = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        if (existing?.pid && existing.pid !== process.pid) {
-          let alive = false;
-          try {
-            process.kill(existing.pid, 0);
-            alive = true;
-          } catch {
-            alive = false;
-          }
-          if (alive) {
-            throw new Error(
-              `Perfil ${platform} bloqueado por outro processo ativo (PID ${existing.pid}, token ${existing.fencingToken}).`
-            );
-          }
-        }
-      } catch (err) {
-        if (err.message.includes('bloqueado por outro processo')) throw err;
-      }
-    }
-
-    this.fencingCounter += 1;
-    const lockData = {
-      platform,
-      pid: process.pid,
-      fencingToken: this.fencingCounter,
-      acquiredAt: new Date().toISOString(),
+    const claim = lockPath + '.reclaim';
+    const fencingToken = randomInt(1, 2 ** 47 - 1);
+    const data = JSON.stringify({ platform, pid: process.pid, fencingToken, acquiredAt: new Date().toISOString() });
+    const create = () => {
+      fs.writeFileSync(lockPath, data, { mode: 0o600, flag: 'wx' });
+      return { lockPath, fencingToken };
     };
-    fs.writeFileSync(lockPath, JSON.stringify(lockData), { mode: 0o600 });
-    return { lockPath, fencingToken: lockData.fencingToken };
+    try { return create(); } catch (err) { if (err.code !== 'EEXIST') throw err; }
+    // Only one contender may reclaim a dead process's lock; ambiguous locks fail closed.
+    let fd;
+    try { fd = fs.openSync(claim, 'wx', 0o600); }
+    catch (err) { if (err.code !== 'EEXIST') throw err; throw new Error('Perfil bloqueado: recuperação concorrente.'); }
+    try {
+      let existing;
+      try { existing = JSON.parse(fs.readFileSync(lockPath, 'utf8')); }
+      catch (err) {
+        if (err.code === 'ENOENT') return create();
+        throw new Error('Perfil bloqueado: lock ilegível; verifique processos ativos antes de reparar.');
+      }
+      if (!Number.isSafeInteger(existing.pid) || existing.pid <= 0 || !existing.fencingToken)
+        throw new Error('Perfil bloqueado: lock inválido.');
+      try { process.kill(existing.pid, 0); }
+      catch (err) {
+        if (err.code === 'ESRCH') {
+          fs.unlinkSync(lockPath);
+          return create();
+        }
+        throw new Error('Perfil bloqueado: não foi possível confirmar encerramento do processo.');
+      }
+      throw new Error('Perfil bloqueado por outro processo ativo (PID ' + existing.pid + ').');
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(claim);
+    }
   }
 
   releaseProfileLock(profileDir, fencingToken = null) {
@@ -240,7 +244,7 @@ export class BrowserCapabilityManager {
     try {
       if (fencingToken !== null) {
         const current = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        if (current?.fencingToken && current.fencingToken !== fencingToken) {
+        if (current?.fencingToken !== fencingToken || current?.pid !== process.pid) {
           return false;
         }
       }
@@ -343,7 +347,7 @@ export class BrowserCapabilityManager {
         const cleanup = () => {
           if (cleaned) return;
           cleaned = true;
-          this.activeBrowsers.delete(platform);
+          if (this.activeBrowsers.get(platform)?.fencingToken === fencingToken) this.activeBrowsers.delete(platform);
           this.releaseProfileLock(profileDir, fencingToken);
           if (typeof options.onContextClosed === 'function') {
             try {
@@ -361,8 +365,9 @@ export class BrowserCapabilityManager {
         const origClose = typeof context.close === 'function' ? context.close.bind(context) : null;
         if (origClose) {
           context.close = async () => {
+            const result = await origClose();
             cleanup();
-            return origClose();
+            return result;
           };
         }
 
