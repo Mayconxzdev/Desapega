@@ -42,3 +42,15 @@ test('production hybrid router stops for security challenge and missing critical
  await assert.rejects(engine.resolveWithRecovery(page,{kind:'fill',input:'title',selector:{css:'#title'}},{platform:'unknown'}),{code:'SECURITY_CHALLENGE'});
  assert.equal(calls,0);
 });
+
+test('real browser: stale cached and recorded IDs cannot redirect a price into an unrelated or minimum-price field',{skip:!executable,timeout:30000},async t=>{
+ const {chromium}=require(process.env.DESAPEGA_PLAYWRIGHT_MODULE||'playwright');const browser=await chromium.launch({executablePath:executable,headless:true});t.after(()=>browser.close());const page=await browser.newPage();
+ await page.setContent('<label for="oldPrice">Valor mínimo</label><input id="oldPrice"><label for="cachedPrice">Descrição</label><input id="cachedPrice"><label for="newPrice">Preço de venda</label><input id="newPrice">');
+ const engine=new HybridAutomationEngine({aiRouter:{suggestSelector:async()=>({css:'#cachedPrice'})}});
+ const step={kind:'fill',input:'price',selector:{css:'#oldPrice'},healedSelector:{css:'#cachedPrice'}};
+ assert.equal(await verifyReplayTarget(page.locator('#oldPrice'),step),false);assert.equal(await verifyReplayTarget(page.locator('#cachedPrice'),step),false);
+ const resolved=await engine.resolveWithRecovery(page,step,{platform:'unknown'});assert.equal(await resolved.locator.getAttribute('id'),'newPrice');
+ await page.locator('#newPrice').evaluate(el=>el.remove());
+ await assert.rejects(engine.resolveWithRecovery(page,{...step,healedSelector:{css:'#cachedPrice'}},{platform:'unknown'}),/não localizado/);
+ assert.equal(await page.locator('#oldPrice').inputValue(),'');assert.equal(await page.locator('#cachedPrice').inputValue(),'');
+});

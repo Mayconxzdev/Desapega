@@ -3,11 +3,11 @@ const normalize=value=>String(value||'').replace(/([a-z])([A-Z])/g,'$1 $2').norm
 const sensitive=/\b(senha|password|token|otp|cpf|rg|cnh|cvv|cartao|card|pix|payment|pagamento|email|telefone|phone|endereco residencial)\b/i;
 const aliases=Object.freeze({
  title:['titulo','title','nome do produto','nome do aparelho','nome do anuncio','titulo do anuncio'],
- price:['preco','price','valor','valor do anuncio','preco do produto','preco de venda','valor de venda'],
+ price:['preco','price','valor','valor do anuncio','preco do produto','preco de venda','valor de venda','preco em reais','preco r'],
  description:['descricao','description','detalhes','detalhes do produto','descricao do anuncio','sobre o produto'],
  location:['localizacao','location','cidade','bairro','cidade do anuncio'],
  condition:['condicao','condition','estado do aparelho','estado do produto','estado de conservacao'],
- photos:['fotos','photos','imagens','adicionar fotos','imagens do produto'],
+ photos:['fotos','photos','imagens','adicionar fotos','imagens do produto','foto','imagem','arquivo de imagem','photo','image file'],
  category:['categoria','category','categoria do produto'],
  brand:['marca','brand','marca do aparelho'],
 });
@@ -15,6 +15,8 @@ const negative={price:/\b(minimo|maximo|minimum|maximum|frete|shipping|desconto|
 
 // Executed in the browser; no field values, options, buyer messages or cookies are collected.
 export function inspectFields(elements,kind){
+ const allowNoCss=typeof kind==='object'&&kind?.allowNoCss===true;
+ if(typeof kind==='object')kind=kind.kind;
  const fields=[];
  const safeId=v=>typeof v==='string'&&/^[a-zA-Z_][\w-]{0,80}$/.test(v);
  for(const el of elements.slice(0,300)){
@@ -37,7 +39,7 @@ export function inspectFields(elements,kind){
   if(safeId(el.id))css='#'+el.id;
   else if(safeId(el.getAttribute('data-testid')))css='[data-testid='+JSON.stringify(el.getAttribute('data-testid'))+']';
   else if(safeId(el.getAttribute('name')))css=tag+'[name='+JSON.stringify(el.getAttribute('name'))+']';
-  if(css)fields.push({css,human,technical,tag,type});
+  if(css||allowNoCss)fields.push({css:css||'__identity__',human,technical,tag,type});
  }
  return fields;
 }
@@ -75,4 +77,19 @@ export async function locateWithFormObserver(page,step){
   if(current.length!==1||JSON.stringify(current[0])!==JSON.stringify(field))return null;
   return {locator,descriptor:{css:field.css},source:'bounded_form_observer'};
  }catch{return null;}
+}
+
+// A reused ID is not identity. Prefer the visible/accessible label over stale technical metadata.
+export async function verifyFieldIdentity(locator,step){
+ if(!['fill','select','upload'].includes(step?.kind)||!Object.hasOwn(aliases,step?.input))return true;
+ try{
+  if(typeof locator?.evaluateAll!=='function'||await locator.count()!==1)return false;
+  const fields=await locator.evaluateAll(inspectFields,{kind:step.kind,allowNoCss:true});
+  if(fields.length!==1)return false;
+  const field=fields[0];
+  if(!chooseObservedField([field],step))return false;
+  if(!field.human?.length)return true;
+  const human=field.human.map(label=>label.replace(/\(\s*(?:R\$|BRL|obrigat[oó]rio|opcional)\s*\)/giu,'').trim());
+  return Boolean(chooseObservedField([{...field,human,technical:[]}],step));
+ }catch{return false;}
 }

@@ -3,7 +3,7 @@ export { SessionLock };
 import {OptionalObservers} from './optional-observers.js';
 import {NativeFileDialog} from './native-file-dialog.js';
 import {locateWithExtensionObserver} from './extension-observer.js';
-import { locateWithFormObserver } from './form-observer.js';
+import { locateWithFormObserver, verifyFieldIdentity } from './form-observer.js';
 import { locateWithCdp } from './cdp-recovery.js';
 import os from 'node:os';
 import { RecoveryCoordinator } from './recovery-coordinator.js';
@@ -389,7 +389,7 @@ export class HybridAutomationEngine {
     // Camada 1A: Seletor curado em cache
     if (step.healedSelector && !step.critical) {
       for (const { locator } of buildLocatorCandidates(page, step.healedSelector)) {
-        if ((await locator.count()) === 1) {
+        if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
           return { locator, usedAi: false, healed: false, source: 'cached_healed', tier: 'deterministic' };
         }
       }
@@ -397,7 +397,7 @@ export class HybridAutomationEngine {
 
     // Camada 1B: Seletores determinísticos originais
     for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
-      if ((await locator.count()) === 1) {
+      if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
         return { locator, usedAi: false, healed: false, source: kind, tier: 'deterministic' };
       }
     }
@@ -415,7 +415,7 @@ export class HybridAutomationEngine {
       const dismissed = await this.dismissSafeModal(page);
       if (dismissed) {
         for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
-          if ((await locator.count()) === 1) {
+          if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
             return { locator, usedAi: false, healed: false, source: kind, tier: 'modal_recovered' };
           }
         }
@@ -427,7 +427,7 @@ export class HybridAutomationEngine {
       await this.recoverNavigation(page, expectedUrl);
       if (['olx','facebook','lab'].includes(platform) && !isAllowedUrl(platform,page.url())) throw new Error('Redirecionamento fora do domínio permitido');
       for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
-        if ((await locator.count()) === 1) {
+        if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
           return { locator, usedAi: false, healed: false, source: kind, tier: 'navigation_recovered' };
         }
       }
@@ -441,12 +441,13 @@ export class HybridAutomationEngine {
       const check=await detectSecurityChallenge(page);
       if(check.detected)throw Object.assign(Error(check.reason),{code:'SECURITY_CHALLENGE',problemType:PROBLEM_TYPES.AUTH_CHALLENGE});
     };
+    const verified=async task=>{const candidate=await task();return candidate&&await verifyFieldIdentity(candidate.locator,step)?candidate:null;};
     const semanticMatch = await this.recoveryCoordinator.resolve([
-      {id:'playwright-accessibility',tier:1,resolve:()=>this.#semanticObserveLocator(page,step)},
-      {id:'testing-library-dom',tier:1,resolve:()=>locateWithTestingLibrary(page,step,platform)},
-      {id:'chromium-cdp',tier:1,resolve:()=>locateWithCdp(page,step)},
-      {id:'extension-observer',tier:1,eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>locateWithExtensionObserver(page,step)},
-      {id:'bounded-form-observer',tier:1,resolve:()=>locateWithFormObserver(page,step)},
+      {id:'playwright-accessibility',tier:1,resolve:()=>verified(()=>this.#semanticObserveLocator(page,step))},
+      {id:'testing-library-dom',tier:1,resolve:()=>verified(()=>locateWithTestingLibrary(page,step,platform))},
+      {id:'chromium-cdp',tier:1,resolve:()=>verified(()=>locateWithCdp(page,step))},
+      {id:'extension-observer',tier:1,eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>verified(()=>locateWithExtensionObserver(page,step))},
+      {id:'bounded-form-observer',tier:1,resolve:()=>verified(()=>locateWithFormObserver(page,step))},
     ],{platform,kind:step.kind,beforeAttempt:guard});
     if (semanticMatch) {
       await guard();
@@ -472,13 +473,13 @@ export class HybridAutomationEngine {
       );
     }
 
-    const visualMatch=await this.recoveryCoordinator.resolve([...['stagehand','midscene'].map(id=>({id,tier:2,timeoutMs:21000,eligible:()=>this.optionalObservers.eligible(id,platform,step),resolve:()=>this.optionalObservers.locate(id,page,step,platform)})),{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
+    const visualMatch=await this.recoveryCoordinator.resolve([...['stagehand','midscene'].map(id=>({id,tier:2,timeoutMs:21000,eligible:()=>this.optionalObservers.eligible(id,platform,step),resolve:()=>verified(()=>this.optionalObservers.locate(id,page,step,platform))})),{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
       const snapshot=await this.#captureAccessibilitySnapshot(page);
       const screenshotBuf=typeof page.screenshot==='function'?await page.screenshot({fullPage:false}).catch(()=>null):null;
       const suggestion=await this.aiRouter.suggestSelector({platform,problemType:problem.type,step,snapshot,screenshotBase64:screenshotBuf?Buffer.from(screenshotBuf).toString('base64'):null,url:typeof page.url==='function'?page.url():''});
       const descriptor=suggestion?.selector??suggestion;
       if(!descriptor||typeof descriptor!=='object')return null;
-      for(const {locator} of buildLocatorCandidates(page,descriptor))if(await locator.count()===1)return {locator,descriptor};
+      for(const {locator} of buildLocatorCandidates(page,descriptor))if(await locator.count()===1&&await verifyFieldIdentity(locator,step))return {locator,descriptor};
       return null;
     }}],{platform,kind:step.kind,beforeAttempt:guard,budgetMs:this.config.externalObserversEnabled===true&&platform==='lab'?45000:18000});
     if(!visualMatch)throw new Error('Elemento não localizado com segurança após recuperação visual.');

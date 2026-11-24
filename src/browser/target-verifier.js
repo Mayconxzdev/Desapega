@@ -1,6 +1,7 @@
+import { verifyFieldIdentity } from '../automation/form-observer.js';
 // Production replay must independently verify the type and sensitivity of a target before mutation.
 export async function verifyReplayTarget(locator,step){
- if(typeof locator?.evaluate!=='function'||await locator.count()!==1)return false;
+ if(typeof locator?.evaluate!=='function'||await locator.count()!==1||!await verifyFieldIdentity(locator,step))return false;
  try{return await locator.evaluate((el,{kind,critical})=>{
   const tag=el.tagName.toLowerCase(),type=String(el.type||'').toLowerCase();
   const label=(el.getAttribute('aria-label')||el.innerText||el.value||'').trim();
