@@ -11,6 +11,7 @@ import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
 import { LocalMcpIntegrations } from './integrations/local-mcp.js';
 import { exportUiVisionLabMacro } from './integrations/uivision.js';
+import { compileBrowserLearnSkill, importBrowserLearnWorkflow } from './integrations/browserlearn.js';
 import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
@@ -528,6 +529,18 @@ export function createApplication(config = appConfig(), deps = {}) {
           const result = await supervisor.run('manual-worker', () => worker.processAll(30,{onProgress:()=>supervisor.progress()}));
           if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
           return json(res,200,result.value);
+        }
+        if (route === '/api/integrations/browserlearn/compile') {
+          if(config.localMcpEnabled!==true) throw new Error('Integração BrowserLearn desativada.');
+          const skill=store.getSkill(b.skillId);
+          const result=await compileBrowserLearnSkill({dataDir:config.dataDir,skill,port:config.port});
+          return json(res,200,result);
+        }
+        if (route === '/api/integrations/browserlearn/import') {
+          if(config.localMcpEnabled!==true) throw new Error('Integração BrowserLearn desativada.');
+          const steps=importBrowserLearnWorkflow(b.workflow,config.port);
+          const skill=store.transaction(()=>{const run=store.createTeachRun('lab','publish');return store.finishTeachRun(run.id,steps);});
+          return json(res,201,skill);
         }
         if (route === '/api/integrations/uivision/export') return json(res, 200, exportUiVisionLabMacro(store.getSkill(b.skillId),config.port));
         if (route === '/api/integrations/mcp/probe') return json(res, 200, await localMcp.probe(b.provider));

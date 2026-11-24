@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-export const MCP_PACKAGES=Object.freeze({marketplace:{name:'marketplace-lister-mcp',version:'0.1.0',spec:'marketplace-lister-mcp@0.1.0',tools:['scan_items']},browserlearn:{name:'browserlearn',version:'0.1.0',spec:'browserlearn@0.1.0',tools:['list_workflows']}});
+export const MCP_PACKAGES=Object.freeze({marketplace:{name:'marketplace-lister-mcp',version:'0.1.0',spec:'https://github.com/noobsplzwin/marketplace-lister-mcp.git',revision:'e24dd2630653d16dd5cd7f1ac5f0942fede98f87',tools:['scan_items']},browserlearn:{name:'browserlearn',version:'0.1.0',spec:'browserlearn@0.1.0',tools:['list_workflows']}});
 const MAX=1024*1024;
 export function packageEntry(root,provider){
  const def=MCP_PACKAGES[provider];if(!def||!Object.hasOwn(MCP_PACKAGES,provider))throw Error('MCP desconhecido.');
