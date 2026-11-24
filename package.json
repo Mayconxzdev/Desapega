@@ -10,6 +10,8 @@
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test tests/*.test.js",
+    "test:phase1": "node scripts/test-phase1.mjs",
+    "test:homologation": "node scripts/test-phase1.mjs --full",
     "doctor": "node src/cli.js doctor",
     "demo": "node src/cli.js demo",
     "teach": "node src/cli.js teach",

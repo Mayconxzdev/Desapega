@@ -96,7 +96,7 @@ jobs:
           New-Item -ItemType Directory -Force qa-ci | Out-Null
           $env:DESAPEGA_CHROMIUM_PATH = node -p "require('playwright').chromium.executablePath()"
           if (!(Test-Path $env:DESAPEGA_CHROMIUM_PATH)) { throw 'Chromium executable missing' }
-          node --test --test-concurrency=1 tests/*.test.js 2>&1 | Tee-Object -FilePath qa-ci/tests.log
+          node scripts/test-phase1.mjs --full 2>&1 | Tee-Object -FilePath qa-ci/tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compilar sidecar
@@ -148,6 +148,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\sidecar-health-test.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testar biblioteca nativa e prova de inicialização
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
       - name: Gerar instalador Tauri
         run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci
 
@@ -185,7 +187,7 @@ jobs:
           set -euo pipefail
           export DESAPEGA_CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
           test -x "$DESAPEGA_CHROMIUM_PATH"
-          node --test --test-concurrency=1 tests/phase1-*.test.js tests/hybrid3-ai.test.js 2>&1 | tee qa-ci/integration.log
+          node scripts/test-phase1.mjs 2>&1 | tee qa-ci/integration.log
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
