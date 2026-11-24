@@ -112,6 +112,7 @@ export function createConfig(overrides = {}) {
     dataDir,
     paths,
     browser: overrides.browser ?? process.env.DESAPEGA_BROWSER ?? 'chromium',
+    extensionObserverEnabled: parseBoolFlag(overrides.extensionObserverEnabled ?? process.env.DESAPEGA_EXTENSION_OBSERVER, true),
     packaged: isPackagedApp(),
     livePublishingEnabled,
   };

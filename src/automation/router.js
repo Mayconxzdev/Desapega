@@ -1,5 +1,6 @@
 import { SessionLock, acquireSessionPage, closeInteractiveSession, runOwnedSession } from './session-runtime.js';
 export { SessionLock };
+import {locateWithExtensionObserver} from './extension-observer.js';
 import { locateWithFormObserver } from './form-observer.js';
 import { locateWithCdp } from './cdp-recovery.js';
 import os from 'node:os';
@@ -29,7 +30,7 @@ export const CAPABILITIES = Object.freeze({
   visual: 'conditional-local-vision-model',
   reasoning: 'ready-ai-recovery-optional',
   tracing: 'ready-playwright-trace',
-  extension: 'planned-browser-extension',
+  extension: 'conditional-managed-chromium-observer',
   desktop: 'planned-native-rpa',
   nativeFileChooser: 'integrated-browser-filechooser',
   human: 'ready-manual-intervention',
@@ -196,7 +197,7 @@ export class HybridAutomationEngine {
     this.browserLoader = browserLoader;
     this.browserManager =
       browserManager ??
-      new BrowserCapabilityManager({ dataDir: this.dataDir, browserLoader, dnsLookup });
+      new BrowserCapabilityManager({ dataDir: this.dataDir, browserLoader, dnsLookup, extensionObserverEnabled:config.extensionObserverEnabled===true });
     this.lock = lock ?? new SessionLock();
     this.activePageLeases = new Map();
     this.openInteractiveSessions = new Map();
@@ -429,6 +430,7 @@ export class HybridAutomationEngine {
       {id:'playwright-accessibility',tier:1,resolve:()=>this.#semanticObserveLocator(page,step)},
       {id:'testing-library-dom',tier:1,resolve:()=>locateWithTestingLibrary(page,step,platform)},
       {id:'chromium-cdp',tier:1,resolve:()=>locateWithCdp(page,step)},
+      {id:'extension-observer',tier:1,eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>locateWithExtensionObserver(page,step)},
       {id:'bounded-form-observer',tier:1,resolve:()=>locateWithFormObserver(page,step)},
     ],{platform,kind:step.kind,beforeAttempt:guard});
     if (semanticMatch) {

@@ -1,3 +1,4 @@
+import {ensureObserverExtension} from './extension-observer.js';
 import { acquireProcessLease } from '../runtime/instance-lease.js';
 import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
@@ -78,8 +79,9 @@ export class BrowserCapabilityManager {
    * @param {Function} [opts.browserLoader]
    * @param {Function} [opts.dnsLookup]
    */
-  constructor({ dataDir = path.resolve('./data'), browserLoader = null, dnsLookup = null } = {}) {
+  constructor({ dataDir = path.resolve('./data'), browserLoader = null, dnsLookup = null, extensionObserverEnabled = false } = {}) {
     this.dataDir = dataDir;
+    this.extensionObserverEnabled=extensionObserverEnabled===true;
     this.browserLoader = browserLoader;
     this.dnsLookup = dnsLookup ?? ((host) => dns.lookup(host));
     this.validatedChannel = null;
@@ -108,6 +110,7 @@ export class BrowserCapabilityManager {
     const base = [...preferredChannels];
     if (this.validatedChannel !== null && this.validatedChannel !== undefined) {
       const val = this.validatedChannel === 'chromium' ? null : this.validatedChannel;
+      if (!base.includes(val)) return base;
       const filtered = base.filter((c) => c !== val);
       return [val, ...filtered];
     }
@@ -291,6 +294,10 @@ export class BrowserCapabilityManager {
       const custom=['brave','opera','vivaldi'].includes(channel);
       if(custom && !installed[channel]) continue;
       const attemptOpts=custom ? {...baseOpts,executablePath:installed[channel]} : channel ? {...baseOpts,channel} : {...baseOpts};
+      let extensionObserverRequested=false;
+      if(channel===null && !baseOpts.headless && this.extensionObserverEnabled){
+        try{const extension=ensureObserverExtension(this.dataDir);attemptOpts.args=[...(attemptOpts.args||[]),'--disable-extensions-except='+extension,'--load-extension='+extension];extensionObserverRequested=true;}catch{/* The primary browser does not depend on optional extension assets. */}
+      }
       try {
         // Custom engines receive their own dedicated directory; the platform lock remains shared.
         const launchDir=custom ? path.join(profileDir,'browser-'+channel) : profileDir;
@@ -302,6 +309,7 @@ export class BrowserCapabilityManager {
         this.validatedChannel = label;
         this.activeBrowsers.set(platform, {
           channel: label,
+          extensionObserverRequested,
           fencingToken,
           profileDir,
           startedAt: new Date().toISOString(),
@@ -335,7 +343,7 @@ export class BrowserCapabilityManager {
           };
         }
 
-        return { context, channel: label, fencingToken, profileDir, attempts };
+        return { context, channel: label, fencingToken, profileDir, attempts, extensionObserverRequested };
       } catch (err) {
         const classified = classifyBrowserFailure(err);
         attempts.push({ channel: label, error: classified.messagePtBr, code: classified.code });
