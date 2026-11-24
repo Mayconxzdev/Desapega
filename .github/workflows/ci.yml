@@ -208,6 +208,7 @@ jobs:
           export DESAPEGA_CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
           test -x "$DESAPEGA_CHROMIUM_PATH"
           node scripts/test-phase1.mjs 2>&1 | tee qa-ci/integration.log
+          npm run test:phase2 2>&1 | tee qa-ci/phase2.log
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()

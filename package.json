@@ -11,6 +11,7 @@
     "start": "node src/server.js",
     "test": "node --test tests/*.test.js",
     "test:phase1": "node scripts/test-phase1.mjs",
+    "test:phase2": "node --test --test-concurrency=1 tests/phase2-*.test.js",
     "test:homologation": "node scripts/test-phase1.mjs --full",
     "test:extension": "node --test tests/extension-live.test.js",
     "test:native-dialog": "node --test tests/native-dialog-live.test.js",
