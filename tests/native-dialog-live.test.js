@@ -9,7 +9,7 @@ import {NativeFileDialog,verifiedFlaUiHelper} from '../src/automation/native-fil
 import {verifyReplayResult} from '../src/browser/target-verifier.js';
 
 for(const useFlaUi of [false,true]){
- test('real managed Windows browser file dialog: '+(useFlaUi?'FlaUI':'UI Automation'),{skip:process.platform!=='win32',timeout:60000},async t=>{
+ test('real managed Windows browser file dialog: '+(useFlaUi?'FlaUI hybrid with verified Win32 fallback':'UI Automation with verified Win32 fallback'),{skip:process.platform!=='win32',timeout:60000},async t=>{
   const require=createRequire(import.meta.url),playwright=require('playwright');
   const executable=process.env.DESAPEGA_CHROMIUM_PATH||playwright.chromium.executablePath();
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-native-real-'));
@@ -32,7 +32,14 @@ for(const useFlaUi of [false,true]){
   // Deliberately do not register a Playwright filechooser listener: this is an OS dialog test.
   await page.locator('#pick').click({timeout:10000});
   await new Promise(r=>setTimeout(r,1000));
+  // A valid-looking but nonexistent profile must not touch the actual open dialog.
+  const other={...browser,launchDir:path.join(root,'profiles','unrelated')};
+  assert.equal(await native.select({browser:other,photos:files,useFlaUi}),false);
+  assert.equal(native.lastDiagnostic,'browser_not_unique');
+  assert.equal(await page.locator('#photos').evaluate(el=>el.files.length),0);
   assert.equal(await native.select({browser,photos:files,useFlaUi}),true,'Owned Windows dialog was not confirmed: '+native.lastDiagnostic);
+  assert.ok((useFlaUi?['flaui','flaui-win32-exact-controls']:['windows-uia','win32-exact-controls']).includes(native.lastExecutor));
+  t.diagnostic('Actual executor: '+native.lastExecutor);
   await page.waitForFunction(()=>document.getElementById('photos').files.length===2,null,{timeout:10000});
   assert.equal(await verifyReplayResult(page.locator('#photos'),{kind:'upload'},files),true);
   await session.context.close();session=null;assert.equal(manager.activeBrowsers.size,0);

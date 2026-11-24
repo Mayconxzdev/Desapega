@@ -47,11 +47,15 @@ export async function uploadWithChooser(page, descriptor, photos,{dryRun=false,n
   const [event,click]=await Promise.allSettled([page.waitForEvent('filechooser',{timeout:10000}),trigger.click({timeout:10000})]);
   if(click.status==='rejected')throw click.reason;
   if(event.status==='rejected'){
-    if(event.reason?.name!=='TimeoutError'||typeof nativeFallback!=='function'||!await nativeFallback())throw event.reason;
+    if(event.reason?.name!=='TimeoutError'||typeof nativeFallback!=='function')throw event.reason;
+    const native=await nativeFallback();
+    if(!native)throw event.reason;
+    const allowed=['windows-uia','win32-exact-controls','flaui','flaui-win32-exact-controls'];
+    if(native!==true&&!allowed.includes(native.executor))throw new Error('Executor nativo não confirmado.');
     const input=page.locator('input[type="file"]');
     if(await input.count()!==1)throw new Error('Resultado do upload incerto; não repetir automaticamente.');
     await verifyFiles(input,photos);
-    return {status:'verified',executor:'windows-uia-file-dialog',count:photos.length};
+    return {status:'verified',executor:native===true?'windows-native-file-dialog':native.executor,count:photos.length};
   }
   const chooser=event.value;
   if(photos.length>1 && !chooser.isMultiple())throw new Error('Diálogo não aceita múltiplas fotos.');

@@ -33,7 +33,7 @@ export const CAPABILITIES = Object.freeze({
   reasoning: 'ready-ai-recovery-optional',
   tracing: 'ready-playwright-trace',
   extension: 'conditional-managed-chromium-observer',
-  desktop: 'conditional-windows-uia-file-dialog',
+  desktop: 'conditional-windows-verified-native-file-dialog',
   nativeFileChooser: 'integrated-browser-filechooser',
   stagehand: 'optional-lab-sdk',
   midscene: 'optional-lab-sdk',
@@ -263,7 +263,8 @@ export class HybridAutomationEngine {
     const lease=this.getActiveLease(platform);
     if(!lease||lease.page!==page||lease.contextClosed||!this.lock.busy(platform)||!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected)return false;
     const pages=page.context?.().pages?.()||[];if(pages.length!==1||pages[0]!==page)return false;
-    return this.nativeFileDialog.select({browser:this.browserManager.activeBrowsers?.get(platform),photos,useFlaUi:platform==='lab'&&this.config.flauiEnabled===true});
+    const selected=await this.nativeFileDialog.select({browser:this.browserManager.activeBrowsers?.get(platform),photos,useFlaUi:platform==='lab'&&this.config.flauiEnabled===true});
+    return selected&&this.nativeFileDialog.lastExecutor ? {executor:this.nativeFileDialog.lastExecutor} : false;
   }
 
   getActiveLease(platform) {

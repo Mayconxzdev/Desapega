@@ -12,5 +12,5 @@ const arch=process.arch==='arm64'?'win-arm64':'win-x64';
 const r=spawnSync('dotnet',['publish',project,'-c','Release','-r',arch,'--self-contained','true','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-o',dir],{stdio:'inherit',shell:false,windowsHide:true});
 if(r.status!==0)throw Error('Compilação/auditoria FlaUI não aprovada.');
 const exe=path.join(dir,'Desapega.FlaUI.exe');const sha256=createHash('sha256').update(fs.readFileSync(exe)).digest('hex');
-fs.writeFileSync(marker,JSON.stringify({version:'5.0.0',sha256,scope:'lab-only',builtAt:new Date().toISOString()}));
+fs.writeFileSync(marker,JSON.stringify({version:'5.0.0',protocol:2,sha256,scope:'lab-only',builtAt:new Date().toISOString()}));
 console.log('FlaUI compilado; ainda exige homologação do diálogo nativo em laboratório.');

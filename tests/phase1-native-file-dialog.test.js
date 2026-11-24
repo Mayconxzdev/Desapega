@@ -32,7 +32,7 @@ function browserFixture({clickError=false,chooserError=true,uploadError=false,wr
  return {page,calls,native:async()=>{calls.push('native');return true;}};
 }
 test('native file selection is only attempted after a successful picker click and a browser-event timeout',async()=>{
- const f=browserFixture();assert.equal((await uploadWithChooser(f.page,{role:'button',name:'Adicionar fotos'},['/tmp/a.png'],{nativeFallback:f.native})).executor,'windows-uia-file-dialog');assert.deepEqual(f.calls,['armed','click','native']);
+ const f=browserFixture();assert.equal((await uploadWithChooser(f.page,{role:'button',name:'Adicionar fotos'},['/tmp/a.png'],{nativeFallback:f.native})).executor,'windows-native-file-dialog');assert.deepEqual(f.calls,['armed','click','native']);
  const broken=browserFixture({clickError:true});await assert.rejects(uploadWithChooser(broken.page,{role:'button',name:'Adicionar fotos'},['/tmp/a.png'],{nativeFallback:broken.native}),/click failed/);assert.deepEqual(broken.calls,['armed','click']);
  const uncertain=browserFixture({chooserError:false,uploadError:true});await assert.rejects(uploadWithChooser(uncertain.page,{role:'button',name:'Adicionar fotos'},['/tmp/a.png'],{nativeFallback:uncertain.native}),/upload uncertain/);assert.deepEqual(uncertain.calls,['armed','click','setFiles']);
  const wrong=browserFixture({wrong:true});await assert.rejects(uploadWithChooser(wrong.page,{role:'button',name:'Adicionar fotos'},['/tmp/a.png'],{nativeFallback:wrong.native}),/incerto/);assert.deepEqual(wrong.calls,['armed','click','native']);
@@ -41,7 +41,7 @@ test('native file selection is only attempted after a successful picker click an
 test('FlaUI is explicitly selected and only a hash-verified helper is passed to the owner-checking script',async t=>{
  const f=fixture(t),calls=[];const native=new NativeFileDialog({dataDir:f.dir,platform:'win32',runner:async req=>{calls.push(req);return {state:'invoked'};}});
  const args={browser:f.browser,photos:[f.file],useFlaUi:true};assert.equal(await native.select(args),false);
- const root=path.join(f.dir,'external-flaui');fs.mkdirSync(root);const exe=path.join(root,'Desapega.FlaUI.exe');fs.writeFileSync(exe,'fixture');const {createHash}=await import('node:crypto');fs.writeFileSync(path.join(root,'verified.json'),JSON.stringify({version:'5.0.0',sha256:createHash('sha256').update('fixture').digest('hex')}));
+ const root=path.join(f.dir,'external-flaui');fs.mkdirSync(root);const exe=path.join(root,'Desapega.FlaUI.exe');fs.writeFileSync(exe,'fixture');const {createHash}=await import('node:crypto');fs.writeFileSync(path.join(root,'verified.json'),JSON.stringify({version:'5.0.0',protocol:2,sha256:createHash('sha256').update('fixture').digest('hex')}));
  assert.equal(await native.select(args),true);assert.equal(calls[0].flauiHelper,exe);fs.appendFileSync(exe,'tampered');assert.equal(await native.select(args),false);assert.equal(calls.length,1);
 });
 
