@@ -6,8 +6,8 @@ const clean=(value={})=>{
  return {attempts,successes:Math.floor(clamp(value.successes,0,attempts,0)),failures:Math.floor(clamp(value.failures,0,attempts,0)),timeouts:Math.floor(clamp(value.timeouts,0,attempts,0)),meanMs:clamp(value.meanMs,0,120000,0),consecutiveFailures:Math.floor(clamp(value.consecutiveFailures,0,100,0)),retryAt:clamp(value.retryAt,0,Number.MAX_SAFE_INTEGER,0),lastAt:clamp(value.lastAt,0,Number.MAX_SAFE_INTEGER,0)};
 };
 async function bounded(task,ms){
- let timer;const error=Object.assign(Error('Executor excedeu o tempo limite.'),{code:'EXECUTOR_TIMEOUT'});
- try{return await Promise.race([Promise.resolve().then(task),new Promise((_,reject)=>{timer=setTimeout(()=>reject(error),ms);})]);}finally{clearTimeout(timer);}
+ const controller=new AbortController();let timer;const error=Object.assign(Error('Executor excedeu o tempo limite.'),{code:'EXECUTOR_TIMEOUT'});
+ try{return await Promise.race([Promise.resolve().then(()=>task(controller.signal)),new Promise((_,reject)=>{timer=setTimeout(()=>{reject(error);controller.abort(error);},ms);})]);}finally{clearTimeout(timer);}
 }
 export class RecoveryCoordinator {
  constructor({clock=Date.now,load=()=>[],save=()=>{},budgetMs=15000,strategyTimeoutMs=3000}={}){
@@ -33,7 +33,7 @@ export class RecoveryCoordinator {
     const ms=Math.min(clamp(strategy.timeoutMs??this.strategyTimeoutMs,1,60000,3000),Math.floor(deadline-performance.now()));if(ms<1)break;
     const started=this.clock();let result=null;
     try{
-     result=await bounded(async()=>{const candidate=await strategy.resolve(context);return candidate&&typeof candidate.locator?.count==='function'&&await candidate.locator.count()===1?candidate:null;},ms);
+     result=await bounded(async signal=>{const candidate=await strategy.resolve({...context,signal});if(signal.aborted)return null;return candidate&&typeof candidate.locator?.count==='function'&&await candidate.locator.count()===1&&!signal.aborted?candidate:null;},ms);
      stats.consecutiveFailures=0;stats.retryAt=0;
     }catch(error){
      if(['SECURITY_CHALLENGE','PERMISSION_DENIED'].includes(error?.code))throw error;

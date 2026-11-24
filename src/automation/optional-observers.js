@@ -24,8 +24,9 @@ export function buildMirror(fields){
  for(const field of fields){const label=(field.human||[]).find(s=>typeof s==='string'&&safeLabel.test(s)&&!sensitive.test(s));if(!label)continue;mirror.push({ref:'F'+(mirror.length+1),label,field});}
  return mirror.length?mirror:null;
 }
-export function launchObserver(input,{timeoutMs=20000,spawnProcess=spawn,script=workerPath,pythonScript=pythonWorkerPath}={}){
+export function launchObserver(input,{timeoutMs=20000,spawnProcess=spawn,script=workerPath,pythonScript=pythonWorkerPath,signal=null}={}){
  return new Promise((resolve,reject)=>{
+  if(signal?.aborted){reject(signal.reason||Error('Observação cancelada.'));return;}
   if(!Object.hasOwn(versions,input.provider)){reject(Error('SDK desconhecido.'));return;}
   const root=path.resolve(input.root),python=pythonProviders.has(input.provider);
   const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-observer-'));
@@ -33,9 +34,11 @@ export function launchObserver(input,{timeoutMs=20000,spawnProcess=spawn,script=
   const env={OLLAMA_BASE_URL:'http://127.0.0.1:11434/api',NO_PROXY:'127.0.0.1,localhost',DO_NOT_TRACK:'1',ANONYMIZED_TELEMETRY:'false',BROWSER_USE_CLOUD_SYNC:'false',BROWSER_USE_AUTO_LOGIN:'false',HOME:scratch,USERPROFILE:scratch,APPDATA:scratch,LOCALAPPDATA:scratch,TEMP:scratch,TMP:scratch,TMPDIR:scratch,PLAYWRIGHT_BROWSERS_PATH:path.join(root,'browsers',python?input.provider:'node')};
   for(const key of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT'])if(process.env[key])env[key]=process.env[key];
   let child;try{child=spawnProcess(python?pythonObserverExecutable(root,input.provider):process.execPath,python?['-I',pythonScript]:[script],{env,stdio:['pipe','pipe','ignore'],cwd:scratch,windowsHide:true,shell:false,detached:process.platform!=='win32'});}catch(error){clean();reject(error);return;}
-  let data='',settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);error?reject(error):resolve(value);};
+  let data='',settled=false;const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
   const kill=()=>{try{if(process.platform!=='win32'&&spawnProcess===spawn&&child.pid)process.kill(-child.pid,'SIGKILL');else if(process.platform==='win32'&&spawnProcess===spawn&&child.pid){const killer=spawn(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/F','/T','/PID',String(child.pid)],{stdio:'ignore',windowsHide:true,shell:false});killer.on('error',()=>child.kill());}else child.kill();}catch{try{child.kill();}catch{}}};
+  const abort=()=>{kill();finish(signal?.reason||Error('Observação cancelada.'));};
   const timer=setTimeout(()=>{kill();finish(Error('SDK excedeu o prazo de observação.'));},timeoutMs);
+  signal?.addEventListener('abort',abort,{once:true});
   child.on('error',error=>{clean();finish(error);});child.stdin.on('error',error=>{kill();finish(error);});
   child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>{data+=chunk;if(data.length>65536){kill();finish(Error('Resposta do SDK acima do limite.'));}});
   child.on('close',code=>{clean();if(code!==0)return finish(Error('SDK não concluiu a observação.'));try{const lines=data.split(/\r?\n/).filter(l=>l.startsWith('DESAPEGA_OBSERVER_RESULT='));if(lines.length!==1)throw Error('Resposta ambígua do SDK.');const result=JSON.parse(lines[0].slice('DESAPEGA_OBSERVER_RESULT='.length));finish(null,result);}catch(error){finish(error);}});
@@ -47,17 +50,17 @@ export class OptionalObservers {
  installed(provider){try{if(pythonProviders.has(provider))return fs.statSync(pythonObserverExecutable(this.root,provider)).isFile()&&JSON.parse(fs.readFileSync(path.join(this.root,provider+'-installed.json'),'utf8')).version===versions[provider];return Object.hasOwn(packages,provider)&&JSON.parse(fs.readFileSync(path.join(this.root,'node_modules',packages[provider],'package.json'),'utf8')).version===versions[provider];}catch{return false;}}
  status(){return Object.fromEntries(Object.keys(versions).map(id=>[id,{installed:this.installed(id),enabled:this.enabled,scope:'lab-only',version:versions[id]}]));}
  eligible(provider,platform,step){return this.enabled&&platform==='lab'&&!this.active&&!step?.critical&&['fill','select','upload'].includes(step?.kind)&&supportedTargets.has(step.input)&&this.freeMemoryMb()>=4000&&this.installed(provider);}
- async locate(provider,page,step,platform){
-  if(!this.eligible(provider,platform,step))return null;
+ async locate(provider,page,step,platform,{signal=null}={}){
+  if(signal?.aborted||!this.eligible(provider,platform,step))return null;
   try{const url=new URL(page.url());if(!isAllowedUrl('lab',url.href)||url.pathname!=='/lab'||url.username||url.password)return null;}catch{return null;}
   this.active=true;
   try{
    const model=this.registry?.getVerifiedModel?.();if(!model||model.modelId!==this.registry.getActiveModelId()||provider==='midscene'&&model.visionPassed!==true||typeof this.inventory!=='function')return null;
-   const inventory=await this.inventory();if(!inventory?.available||!inventory.models.some(m=>m.tag===model.tag&&m.digest===model.digest))return null;
+   const inventory=await this.inventory();if(signal?.aborted||!inventory?.available||!inventory.models.some(m=>m.tag===model.tag&&m.digest===model.digest))return null;
    const collection=page.locator('input,textarea,select,[contenteditable="true"]');
-   const fields=await collection.evaluateAll(inspectFields,step.kind);const mirror=buildMirror(fields);if(!mirror)return null;
-   const result=await this.runner({provider,root:this.root,model:model.tag,target:step.input,fields:mirror.map(({ref,label})=>({ref,label}))});
-   if(result?.provider!==provider)return null;
+   const fields=await collection.evaluateAll(inspectFields,step.kind);const mirror=buildMirror(fields);if(signal?.aborted||!mirror)return null;
+   const result=await this.runner({provider,root:this.root,model:model.tag,target:step.input,fields:mirror.map(({ref,label})=>({ref,label}))},{signal});
+   if(signal?.aborted||result?.provider!==provider)return null;
    const selected=mirror.find(x=>x.ref===result.reference)?.field;
    const independent=chooseObservedField(await collection.evaluateAll(inspectFields,step.kind),step);
    if(!selected||!independent||JSON.stringify(selected)!==JSON.stringify(independent))return null;

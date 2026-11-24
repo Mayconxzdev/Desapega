@@ -17,9 +17,10 @@ const negative={price:/\b(minimo|maximo|minimum|maximum|frete|shipping|desconto|
 export function inspectFields(elements,kind){
  const allowNoCss=typeof kind==='object'&&kind?.allowNoCss===true;
  if(typeof kind==='object')kind=kind.kind;
+ if(elements.length>300)return [];
  const fields=[];
  const safeId=v=>typeof v==='string'&&/^[a-zA-Z_][\w-]{0,80}$/.test(v);
- for(const el of elements.slice(0,300)){
+ for(const el of elements){
   const tag=el.tagName.toLowerCase(),type=String(el.type||'').toLowerCase();
   if(el.disabled||el.readOnly||el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-readonly')==='true'||el.closest('[inert],[aria-hidden="true"]'))continue;
   if(kind==='fill'&&!(tag==='textarea'||tag==='input'&&['text','number','search',''].includes(type)||el.isContentEditable))continue;
