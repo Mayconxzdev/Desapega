@@ -187,6 +187,7 @@ export class HybridAutomationEngine {
     browserManager = null,
     dnsLookup = null,
     lock = null,
+    store = null,
   } = {}) {
     this.config = config;
     this.aiRouter = aiRouter;
@@ -201,7 +202,7 @@ export class HybridAutomationEngine {
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
-    this.recoveryCoordinator = new RecoveryCoordinator();
+    this.recoveryCoordinator = new RecoveryCoordinator({load:()=>store?.getSetting('automation.recovery.metrics.v1',[])??[],save:rows=>store?.setSetting('automation.recovery.metrics.v1',rows)});
     const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? os.totalmem()/1024**3);
     this.lowMemoryProfile = ramGb <= 8;
     this.hardwareProfile = {
@@ -226,7 +227,8 @@ export class HybridAutomationEngine {
    */
   async launchPersistentContext(platform, options = {}) {
     if (this.launchingPlatforms.has(platform) || this.browserManager.activeBrowsers?.has(platform)) throw new Error('Já existe um navegador ativo para a conta/plataforma: ' + platform);
-    if ((this.browserManager.activeBrowsers?.size ?? 0) + this.launchingPlatforms.size >= this.hardwareProfile.maxConcurrentBrowsers) throw new Error('Limite de navegadores atingido; aguarde a sessão ativa.');
+    const capacity=os.freemem()<2500*1024**2?1:this.hardwareProfile.maxConcurrentBrowsers;
+    if ((this.browserManager.activeBrowsers?.size ?? 0) + this.launchingPlatforms.size >= capacity) throw new Error('Limite de navegadores atingido; aguarde a sessão ativa.');
     this.launchingPlatforms.add(platform);
     try {
       const res = await this.browserManager.launchPersistentContext(platform, options);
@@ -241,6 +243,10 @@ export class HybridAutomationEngine {
   async closeSession(platform) { return closeInteractiveSession(this,platform); }
 
   async acquirePageLease(platform,context,options={}) { return acquireSessionPage(this,platform,context,options); }
+
+  getRuntimeStatus(){
+    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,recovery:this.recoveryCoordinator.snapshot()};
+  }
 
   getActiveLease(platform) {
     return this.activePageLeases.get(platform) ?? null;
@@ -414,12 +420,17 @@ export class HybridAutomationEngine {
     // Camada 2: Observação semântica (sem chamar IA) usando árvore/atributos do DOM vivo
     // Critical actions may use reviewed exact selectors, not inferred targets.
     if (step.critical) throw new Error('Elemento crítico não localizado com segurança; revisão necessária.');
+    const guard=async()=>{
+      if(['olx','facebook','lab'].includes(platform)&&typeof page?.url==='function'&&!isAllowedUrl(platform,page.url()))throw Object.assign(Error('Navegação fora do domínio permitido'),{code:'PERMISSION_DENIED'});
+      const check=await detectSecurityChallenge(page);
+      if(check.detected)throw Object.assign(Error(check.reason),{code:'SECURITY_CHALLENGE',problemType:PROBLEM_TYPES.AUTH_CHALLENGE});
+    };
     const semanticMatch = await this.recoveryCoordinator.resolve([
       {id:'playwright-accessibility',tier:1,resolve:()=>this.#semanticObserveLocator(page,step)},
       {id:'testing-library-dom',tier:1,resolve:()=>locateWithTestingLibrary(page,step,platform)},
       {id:'chromium-cdp',tier:1,resolve:()=>locateWithCdp(page,step)},
       {id:'bounded-form-observer',tier:1,resolve:()=>locateWithFormObserver(page,step)},
-    ],{platform});
+    ],{platform,kind:step.kind,beforeAttempt:guard});
     if (semanticMatch) {
       step.healedSelector = semanticMatch.descriptor;
       if (typeof onSkillHealed === 'function') {
@@ -443,45 +454,20 @@ export class HybridAutomationEngine {
       );
     }
 
-    const snapshot = await this.#captureAccessibilitySnapshot(page);
-    const screenshotBuf =
-      typeof page.screenshot === 'function'
-        ? await page.screenshot({ fullPage: false }).catch(() => null)
-        : null;
-    const screenshotBase64 = screenshotBuf ? Buffer.from(screenshotBuf).toString('base64') : null;
-
-    const suggestion = await this.aiRouter.suggestSelector({
-      platform,
-      problemType: problem.type,
-      step,
-      snapshot,
-      screenshotBase64,
-      url: typeof page.url === 'function' ? page.url() : '',
-    });
-
-    const suggestedDescriptor = suggestion?.selector ?? suggestion;
-    if (!suggestedDescriptor || typeof suggestedDescriptor !== 'object') {
-      throw new Error('Recuperação visual não retornou seletor válido.');
-    }
-
-    for (const { locator } of buildLocatorCandidates(page, suggestedDescriptor)) {
-      if ((await locator.count()) === 1) {
-        step.healedSelector = suggestedDescriptor;
-        if (typeof onSkillHealed === 'function') {
-          await onSkillHealed(step, suggestedDescriptor);
-        }
-        return {
-          locator,
-          usedAi: true,
-          healed: true,
-          source: 'ai_visual_healed',
-          tier: 'visual',
-          problemType: problem.type,
-        };
-      }
-    }
-
-    throw new Error('Seletor sugerido pela recuperação visual não localizou elemento único.');
+    const visualMatch=await this.recoveryCoordinator.resolve([{id:'local-vision',tier:2,timeoutMs:16000,resolve:async()=>{
+      const snapshot=await this.#captureAccessibilitySnapshot(page);
+      const screenshotBuf=typeof page.screenshot==='function'?await page.screenshot({fullPage:false}).catch(()=>null):null;
+      const suggestion=await this.aiRouter.suggestSelector({platform,problemType:problem.type,step,snapshot,screenshotBase64:screenshotBuf?Buffer.from(screenshotBuf).toString('base64'):null,url:typeof page.url==='function'?page.url():''});
+      const descriptor=suggestion?.selector??suggestion;
+      if(!descriptor||typeof descriptor!=='object')return null;
+      for(const {locator} of buildLocatorCandidates(page,descriptor))if(await locator.count()===1)return {locator,descriptor};
+      return null;
+    }}],{platform,kind:step.kind,beforeAttempt:guard,budgetMs:18000});
+    if(!visualMatch)throw new Error('Elemento não localizado com segurança após recuperação visual.');
+    await guard();
+    step.healedSelector=visualMatch.descriptor;
+    if(typeof onSkillHealed==='function')await onSkillHealed(step,visualMatch.descriptor);
+    return {locator:visualMatch.locator,usedAi:true,healed:true,source:'ai_visual_healed',tier:'visual',problemType:problem.type};
   }
 
   /**

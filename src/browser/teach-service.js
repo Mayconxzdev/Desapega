@@ -16,7 +16,7 @@ export class TeachService {
     this.config = config;
     this.sessions = new Map();
     this.lock = engine?.lock ?? new SessionLock();
-    this.engine = engine ?? new HybridAutomationEngine({ config, lock: this.lock });
+    this.engine = engine ?? new HybridAutomationEngine({ config, lock: this.lock, store });
     this.versionHistory = new Map();
   }
 

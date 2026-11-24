@@ -129,7 +129,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
-  const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter });
+  const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter, store });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
   const whatsapp =
     deps.whatsapp ??
@@ -482,6 +482,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           const persisted = typeof store.listCapabilities === 'function' ? store.listCapabilities() : [];
           return json(res, 200, {
             engine: CAPABILITIES,
+            runtime: engine.getRuntimeStatus?.()??null,
             platforms: {
               olx: getAdapter('olx').capabilities(),
               facebook: getAdapter('facebook').capabilities(),

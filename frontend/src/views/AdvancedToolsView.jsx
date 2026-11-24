@@ -217,6 +217,18 @@ export function AdvancedToolsView({ data, onRefresh }) {
         )}
       </div>
 
+      {capabilities?.runtime && <div className="card stack">
+        <div className="row" style={{justifyContent:'space-between'}}>
+          <h3 className="card-title">Motor híbrido — execução e aprendizado</h3>
+          <button className="btn btn-sm" onClick={async()=>setCapabilities(await api.capabilities())}>Atualizar</button>
+        </div>
+        <div className="muted" style={{fontSize:12}}>Navegadores ativos: {capabilities.runtime.activeBrowsers} • RAM livre: {capabilities.runtime.hardware?.freeMemoryMb ?? '—'} MB • Último navegador: {capabilities.runtime.lastChannel || '—'}</div>
+        {capabilities.runtime.recovery?.length>0 ? <div className="table-wrap"><table>
+          <thead><tr><th>Estratégia / operação</th><th>Tentativas</th><th>Acertos</th><th>Falhas</th><th>Tempo médio</th><th>Estado</th></tr></thead>
+          <tbody>{capabilities.runtime.recovery.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.attempts}</td><td>{r.successes}</td><td>{r.failures}</td><td>{Math.round(r.meanMs)} ms</td><td>{r.retryAt>Date.now()?'Pausa temporária':'Disponível'}</td></tr>)}</tbody>
+        </table></div>:<div className="muted">Nenhuma recuperação medida ainda. O histórico será preservado após o uso real.</div>}
+      </div>}
+
       {(() => {
         const capRows = Array.isArray(capabilities?.items || capabilities)
           ? capabilities?.items || capabilities
