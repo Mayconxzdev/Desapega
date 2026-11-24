@@ -1,5 +1,7 @@
 # Relatório de Testes Automatizados — Desapega Hybrid
 
+> **Snapshot histórico de 23/11/2026.** A suíte integral da candidata 0.2.1 passou 269/269 em 24/11/2026. Log e ambiente isolado: `quality/LOCAL_AGENT_HANDOFF.md`.
+
 **Data de execução:** 23/11/2026  
 **Ambiente:** Windows (`node v22.22.0`), Playwright `1.65.1` (Chrome headless)  
 **Comando executado:** `node --test --test-concurrency=1 tests/*.test.js`

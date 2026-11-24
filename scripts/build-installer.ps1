@@ -1,7 +1,11 @@
-﻿﻿<#
+﻿<#
 .SYNOPSIS
-  Gera o instalador Windows (releases/Desapega-Setup.exe) do Desapega Hybrid.
+  Gera um instalador candidato Windows x64 sem sobrescrever versões existentes.
 #>
+param(
+  [switch]$SkipSidecarBuild,
+  [string]$OutputPath
+)
 $ErrorActionPreference = 'Stop'
 
 $RootDir = Split-Path -Parent $PSScriptRoot
@@ -12,8 +16,12 @@ npm --prefix frontend run build
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar frontend.' }
 
 Write-Host '=== 2/4 Empacotando sidecar Node.js ===' -ForegroundColor Cyan
-node scripts/build-sidecar.mjs
-if ($LASTEXITCODE -ne 0) { throw 'Falha ao empacotar sidecar.' }
+if (-not $SkipSidecarBuild) {
+  node scripts/build-sidecar.mjs
+  if ($LASTEXITCODE -ne 0) { throw 'Falha ao empacotar sidecar.' }
+} elseif (-not (Test-Path -LiteralPath (Join-Path $RootDir 'src-tauri\sidecar\server.mjs'))) {
+  throw 'Sidecar atualizado ausente; sem --SkipSidecarBuild execute o empacotador primeiro.'
+}
 
 Write-Host '=== 3/4 Configurando ambiente MSVC, Windows SDK e NSIS ===' -ForegroundColor Cyan
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
@@ -36,14 +44,40 @@ if ($LASTEXITCODE -ne 0) { throw 'Falha no build Tauri/NSIS.' }
 $ReleasesDir = Join-Path $RootDir 'releases'
 New-Item -ItemType Directory -Force -Path $ReleasesDir | Out-Null
 
-$NsisInstaller = Get-ChildItem -Path (Join-Path $RootDir 'src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis') -Filter '*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $NsisInstaller) {
-  $NsisInstaller = Get-ChildItem -Path (Join-Path $RootDir 'src-tauri\target\release\bundle\nsis') -Filter '*-setup.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+$TauriConfig = Get-Content -LiteralPath (Join-Path $RootDir 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+$AppVersion = [string]$TauriConfig.version
+if ([string]::IsNullOrWhiteSpace($AppVersion)) { throw 'Versão do aplicativo ausente em tauri.conf.json.' }
+
+$NsisInstaller = $null
+$NsisDirs = @(
+  (Join-Path $RootDir 'src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis'),
+  (Join-Path $RootDir 'src-tauri\target\release\bundle\nsis')
+)
+foreach ($NsisDir in $NsisDirs) {
+  $ExpectedNsis = Join-Path $NsisDir "Desapega_${AppVersion}_x64-setup.exe"
+  if (Test-Path -LiteralPath $ExpectedNsis -PathType Leaf) {
+    $NsisInstaller = Get-Item -LiteralPath $ExpectedNsis
+    break
+  }
 }
 if (-not $NsisInstaller) {
-  throw 'Instalador NSIS não encontrado após tauri build.'
+  throw "Instalador NSIS da versão $AppVersion não encontrado após tauri build."
+}
+if ($NsisInstaller.VersionInfo.ProductVersion -ne $AppVersion) {
+  throw "Versão interna NSIS inesperada: $($NsisInstaller.VersionInfo.ProductVersion); esperada $AppVersion."
 }
 
-$OutputExe = Join-Path $ReleasesDir 'Desapega-Setup.exe'
-Copy-Item -Path $NsisInstaller.FullName -Destination $OutputExe -Force
-Write-Host "Instalador gerado com sucesso: $OutputExe" -ForegroundColor Green
+if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+  $OutputExe = Join-Path $ReleasesDir "Desapega-Setup-$stamp-$suffix-candidate.exe"
+} else {
+  $OutputExe = [System.IO.Path]::GetFullPath($OutputPath)
+}
+if (Test-Path -LiteralPath $OutputExe) { throw "Recusado sobrescrever artefato existente: $OutputExe" }
+Copy-Item -LiteralPath $NsisInstaller.FullName -Destination $OutputExe
+$sha256 = (Get-FileHash -LiteralPath $OutputExe -Algorithm SHA256).Hash
+$signature = Get-AuthenticodeSignature -LiteralPath $OutputExe
+Write-Host "Instalador candidato: $OutputExe" -ForegroundColor Green
+Write-Host "SHA-256: $sha256"
+Write-Host "Assinatura Authenticode: $($signature.Status)"

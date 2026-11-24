@@ -2,6 +2,8 @@
 
 Este guia explica, passo a passo, como instalar e configurar o **Desapega** no seu computador Windows, mesmo sem conhecimentos técnicos.
 
+> **Estado do pacote:** use apenas uma versão aprovada para distribuição. A candidata 0.2.1 de 24/11/2026 não tem assinatura digital e ainda não passou pelo ciclo completo de instalação no PC de destino. Não ignore alertas do Windows para executar um pacote de origem não confirmada.
+
 ---
 
 ## 1. Requisitos do computador
@@ -17,7 +19,7 @@ Este guia explica, passo a passo, como instalar e configurar o **Desapega** no s
 ## 2. Como instalar (`Desapega-Setup.exe`)
 
 1. Baixe ou abra o arquivo **`Desapega-Setup.exe`**.
-2. Se o Windows exibir a janela *"O Windows protegeu o computador"* (SmartScreen), clique em **Mais informações** e depois em **Executar assim mesmo**.
+2. Se o Windows exibir um alerta de segurança, confirme a origem e a assinatura do arquivo com quem forneceu o instalador. Não escolha **Executar assim mesmo** para um candidato não assinado ou de origem desconhecida.
 3. O instalador está em português e instala o aplicativo apenas para o seu usuário (não precisa de senha de administrador na maioria dos casos).
 4. Siga as telas clicando em **Avançar** e **Instalar**.
 5. Ao finalizar, o atalho **Desapega** aparecerá no **Menu Iniciar** e na **Área de Trabalho**.
@@ -33,9 +35,11 @@ O aplicativo verifica automaticamente se o computador está pronto:
 - Banco de dados local (SQLite)
 - Navegador disponível (Chrome ou Edge)
 - Cofre de proteção do Windows (DPAPI) para guardar suas sessões com segurança
-- Conexão com a internet e disponibilidade de IA (local ou na nuvem, ou modo padrão sem IA)
+- Conexão com a internet e disponibilidade opcional de IA local; o modo determinístico continua disponível
 
 Clique em **Avançar**.
+
+Se outro processo estiver usando a porta padrão do Ollama (11434), o Desapega não envia prompts/imagens nem solicita downloads de modelos para esse serviço sem confirmar que o listener pertence ao runtime iniciado pelo próprio aplicativo. O diagnóstico pode consultar o estado por uma requisição somente leitura. Se a posse não for confirmada, o modo determinístico continua disponível. Um serviço aparecer na tela de diagnóstico não comprova que a IA ou um modelo foi homologado no seu computador.
 
 ### Etapa B — Preparação
 Clique no botão para preparar o ambiente local. O Desapega confirma que o servidor interno (`127.0.0.1:4177`), a fila de tarefas, o motor de automação e os registros de auditoria estão funcionando.

@@ -4,6 +4,9 @@ frontend/dist/
 src-tauri/target/
 src-tauri/sidecar/
 src-tauri/gen/
+integrations/flaui/bin/
+integrations/flaui/obj/
+src/automation/__pycache__/
 data/*
 !data/.gitkeep
 releases/*.exe

@@ -1,6 +1,6 @@
 # Arquitetura Técnica — Desapega Hybrid
 
-Este documento descreve a arquitetura real implementada no repositório `desapega` (versão de empacotamento `0.2.0` em `src-tauri/tauri.conf.json` e núcleo `desapega-hybrid@0.1.0` em `package.json`).
+Este documento descreve a arquitetura implementada no repositório `desapega` (candidata de desenvolvimento `0.2.1`, registrada em `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `frontend/package.json` e `package.json`). A candidata não está publicada; consulte `quality/LOCAL_AGENT_HANDOFF.md` para seu estado de homologação.
 
 ---
 

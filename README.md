@@ -2,7 +2,11 @@
 
 Assistente desktop local-first para revenda de celulares e eletrônicos usados (OLX Brasil e Facebook Marketplace), controlado por interface própria e WhatsApp.
 
-> **Aviso de transparência:** Este projeto **não** está homologado para publicação automática em contas reais de OLX ou Facebook Marketplace. Ações ao vivo permanecem bloqueadas por padrão (`livePublishingEnabled: false` e `homologatedOperations`). Na verificação independente final (`node --test --test-concurrency=1 tests/*.test.js`), **77/77 testes passaram e 0 falharam** (incluindo **8/8 personas** em UI real no Chrome headless). Artefato Windows: `releases/Desapega-Setup.exe` (**37.437.143 bytes / 35,70 MiB**, SHA-256 `1AA7EBF76BE1DB5B5825289C7AAAC43D157927AD29BE20B81387B4910641485C`).
+> **Estado de homologação (24/11/2026):** a branch `hybrid-3-resilience` está em desenvolvimento na versão **0.2.1 candidata**; não é release estável. A suíte integral mais recente passou **269/269 testes**, sem falhas, cancelamentos ou ignorados, em 79 arquivos. Python passou 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib` passou 3/3; o build do frontend passou. Consulte `quality/LOCAL_AGENT_HANDOFF.md` para evidências e limites por ambiente.
+>
+> O instalador candidato mais recente, seu nome, versão interna, SHA-256 e resultado de extração estão registrados em `quality/LOCAL_AGENT_HANDOFF.md`. A candidata não tem assinatura Authenticode e não passou pelo ciclo completo de instalação, atualização e desinstalação nem foi inicializada; a inicialização observada foi de uma candidata anterior. Não distribua como release.
+>
+> Publicação em contas reais de OLX ou Facebook Marketplace continua não homologada e desabilitada por padrão. A IA local também não foi homologada no PC de destino. O Desapega não envia prompts/imagens nem solicita pulls ao Ollama padrão sem comprovar que o processo pertence ao runtime gerenciado. Diagnósticos podem fazer sondagens de status somente leitura, como GET de /v1/models ou /api/version. Existe uma janela TOCTOU residual documentada no handoff.
 
 ---
 
@@ -11,7 +15,7 @@ Assistente desktop local-first para revenda de celulares e eletrônicos usados (
 - **Usuário final (sem terminal):** [`docs/PRIMEIRO_USO_SEM_TERMINAL.md`](docs/PRIMEIRO_USO_SEM_TERMINAL.md) e [`docs/GUIA_INSTALACAO.md`](docs/GUIA_INSTALACAO.md)
 - **Arquitetura & Segurança:** [`ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/ARQUITETURA_TECNICA.md`](docs/ARQUITETURA_TECNICA.md) e [`SECURITY.md`](SECURITY.md)
 - **Estado, Capacidades & Mudanças:** [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md), [`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md), [`CHANGELOG.md`](CHANGELOG.md)
-- **Homologação & Qualidade:** [`docs/RELATORIO_DE_HOMOLOGACAO.md`](docs/RELATORIO_DE_HOMOLOGACAO.md), [`quality/TESTES_AUTOMATIZADOS.md`](quality/TESTES_AUTOMATIZADOS.md), [`quality/TESTES_WINDOWS.md`](quality/TESTES_WINDOWS.md), [`quality/HOMOLOGACAO_EXTERNA.md`](quality/HOMOLOGACAO_EXTERNA.md)
+- **Homologação & Qualidade:** relatório e evidências datados de 23/11 são snapshots históricos ([`docs/RELATORIO_DE_HOMOLOGACAO.md`](docs/RELATORIO_DE_HOMOLOGACAO.md), [`quality/TESTES_AUTOMATIZADOS.md`](quality/TESTES_AUTOMATIZADOS.md), [`quality/TESTES_WINDOWS.md`](quality/TESTES_WINDOWS.md)); estado corrente em [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) e [`quality/LOCAL_AGENT_HANDOFF.md`](quality/LOCAL_AGENT_HANDOFF.md). Restrições externas: [`quality/HOMOLOGACAO_EXTERNA.md`](quality/HOMOLOGACAO_EXTERNA.md).
 - **Contribuição & Licenças:** [`CONTRIBUTING.md`](CONTRIBUTING.md), [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)
 
 ---
@@ -26,7 +30,8 @@ Assistente desktop local-first para revenda de celulares e eletrônicos usados (
 - **WhatsApp (`src/channels/whatsapp.js`, `whatsapp-provider.js`):** `@whiskeysockets/baileys` (`6.7.24`) com `SingleActiveProviderLock`, `ExclusiveChannelFallback`, `@lid` self-chat (`"Desapega, ..."`), `fromMe` anti-loop, `515`/`428` tratados e `useSqliteAuthState` criptografado.
 - **Motor Híbrido & Teach Studio (`src/automation/`, `src/browser/`, `src/platforms/`):** Playwright determinístico primário, perfis isolados (`.desapega.lock` + `context.on('close')`), Teach Studio IR v2 com rollback em SQLite e adaptadores `olx`/`facebook`/`lab` com portões granulares.
 - **IA Adaptativa (`src/ai/`):** `ModelRegistry` (catálogo 2026 com proteção para < 8 GB RAM), `EvalEngine` (`GOLDEN_BENCHMARK_DATASET`) e modo determinístico sem IA.
-- **Instalador Windows (`releases/Desapega-Setup.exe`):** NSIS (`currentUser`, `PortugueseBR`, `embedBootstrapper` para WebView2), armazenando dados em `%LOCALAPPDATA%\Desapega`.
+- **Runtime local gerenciado:** a porta padrão do Ollama só é usada para provisionar modelos ou gerar respostas de comprador após comprovação do PID que mantém o listener, da identidade do modelo e do digest aprovado. Se não puder comprovar, o Desapega bloqueia essa inferência e conserva o modo determinístico.
+- **Instalador Windows:** NSIS (`currentUser`, `PortugueseBR`, `embedBootstrapper` para WebView2), armazenando dados em `%LOCALAPPDATA%\Desapega`. A candidata atual é experimental e não assinada; o ciclo completo de instalação ainda está pendente.
 
 ---
 

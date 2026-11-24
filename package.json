@@ -1,6 +1,6 @@
 {
   "name": "desapega-hybrid",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "Desapega Hybrid: local-first selling assistant core, teach-by-demonstration and guarded browser automation",

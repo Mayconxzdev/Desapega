@@ -1,5 +1,7 @@
 # Relatório de Testes no Windows — Desapega Hybrid
 
+> **Snapshot histórico de 23/11/2026.** O candidato corrente 0.2.1 é unsigned e ainda não passou pelo ciclo completo de instalação. Consulte `IMPLEMENTATION_STATUS.md` e `quality/LOCAL_AGENT_HANDOFF.md`.
+
 **Sistema operacional do host:** Windows 10/11 (build `10.0.26100`, x64)  
 **Node.js:** `v22.22.0`  
 **Artefato gerado:** `releases/Desapega-Setup.exe` (**37.437.143 bytes / 35,70 MiB**, SHA-256: `1AA7EBF76BE1DB5B5825289C7AAAC43D157927AD29BE20B81387B4910641485C`)

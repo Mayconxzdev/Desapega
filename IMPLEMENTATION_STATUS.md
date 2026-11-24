@@ -4,8 +4,8 @@ Este documento resume honestamente o estado atual de cada módulo, separando o q
 
 | Área | Implementado | Testado (Mocks) | Testado (Browser Real `/lab`) | Homologado em Conta Real | Estado Atual |
 |---|---|---|---|---|---|
-| **Tauri v2 Shell + NSIS (`Desapega-Setup.exe`)** | Sim | N/A | Sim (WebView2 local) | N/A | Compilado (`releases/Desapega-Setup.exe`, 37.437.143 bytes); sem VM Windows limpa separada e sem Code Signing |
-| **Frontend React 19 + `SetupWizard.jsx`** | Sim | Sim | Sim (`tests/persona-ux-e2e.test.js`) | Não | Implementado; 8/8 personas passaram na verificação final (`77/77` no total) |
+| **Tauri v2 Shell + NSIS** | Sim | N/A | Sim (WebView2 local em candidata anterior) | N/A | Versão candidata 0.2.1; pacote mais recente extraído com 7-Zip (2.491 arquivos), SHA-256 no handoff; sem assinatura, inicialização deste pacote ou ciclo de instalação/atualização/desinstalação |
+| **Frontend React 19 + `SetupWizard.jsx`** | Sim | Sim | Sim (`tests/persona-ux-e2e.test.js`) | Não | Build Vite aprovado; 10/10 verificações de persona e jornada na rodada atual |
 | **SQLite v3 + DPAPI + Backups SHA-256** | Sim | Sim | Sim (via E2E `/lab`) | N/A | Operacional localmente em `%LOCALAPPDATA%\Desapega` |
 | **WorkerQueue + Contratos + Reconciliação** | Sim | Sim | Sim (`tests/e2e-sales-flow.test.js`) | Não | Operacional para rascunhos e `/lab` |
 | **WhatsApp (`baileys` 6.7.24 + `@lid` + Self-Chat)** | Sim | Sim (`tests/gate-b-whatsapp.test.js`) | N/A | **Não** | Pronto para pareamento; aguarda celular físico real |
@@ -13,4 +13,12 @@ Este documento resume honestamente o estado atual de cada módulo, separando o q
 | **Motor Híbrido + Teach Studio IR v2** | Sim | Sim | Sim (`tests/teach-e2e.test.js`) | **Não** | Operacional no `/lab`; modo assistido em sites reais |
 | **Adaptador OLX Brasil** | Sim | Sim | Não | **Não** | Publicação e envio ao vivo **bloqueados** (`livePublishingEnabled: false`) |
 | **Adaptador Facebook Marketplace** | Sim | Sim | Não | **Não** | Publicação e envio ao vivo **bloqueados** (`livePublishingEnabled: false`) |
-| **IA Adaptativa (`ModelRegistry` + `EvalEngine`)** | Sim | Sim | N/A | **Não** | Modo determinístico ativo; modelos reais Ollama/LM Studio/Cloud não testados ao vivo |
+| **IA Adaptativa (`ModelRegistry` + `EvalEngine`)** | Sim | Sim | N/A | **Não** | Runtime Ollama padrão agora exige listener pertencente ao processo gerenciado; respostas de comprador exigem modelo ativo com identidade, digest e benchmark aprovados. Nenhum modelo foi homologado no PC de destino; modo determinístico permanece disponível |
+
+## Evidência da rodada de 24/11/2026
+
+- Suíte integral Node: **269/269 aprovados**, 0 falhas, 0 cancelados e 0 ignorados, em 79 arquivos; executores nativos observados: `win32-exact-controls` e `flaui-win32-exact-controls`.
+- Python: 3/3; Rust/Tauri: 3/3; build do frontend: aprovado; auditorias npm da raiz e frontend: 0 vulnerabilidades reportadas.
+- O instalador candidato 0.2.1 passou no teste e extração do 7-Zip. A inicialização física registrada pertence a uma candidata anterior. Não houve ciclo completo de instalação, atualização, preservação de dados ou desinstalação nesta candidata.
+- Não houve publicação, conversa ou venda real. A homologação de runtime/IA local e a instalação no PC de destino seguem pendentes.
+- Logs, hashes e limitações estão em `quality/LOCAL_AGENT_HANDOFF.md`.

@@ -2,12 +2,14 @@
 
 Este guia foi feito para qualquer pessoa usar o **Desapega** no Windows **sem abrir terminal, sem digitar comandos e sem instalar ferramentas de programação**.
 
+> **Estado do pacote:** use apenas uma versão aprovada para distribuição. A candidata 0.2.1 de 24/11/2026 não tem assinatura digital e ainda não passou pelo ciclo completo de instalação no PC de destino. Não ignore alertas do Windows para executar um pacote de origem não confirmada.
+
 ---
 
 ## 1. Instalar o programa (`Desapega-Setup.exe`)
 
 1. Dê um duplo clique no arquivo **`Desapega-Setup.exe`**.
-2. Se aparecer a tela azul do Windows (*"O Windows protegeu o computador"*), clique em **Mais informações** e depois em **Executar assim mesmo**.
+2. Se o Windows mostrar um alerta de segurança, confirme a origem e a assinatura do arquivo com quem forneceu o instalador. Não escolha **Executar assim mesmo** para um candidato não assinado ou de origem desconhecida.
 3. Clique em **Avançar** e **Instalar** até concluir.
 4. Ao terminar, abra o **Desapega** pelo atalho na **Área de Trabalho** ou no **Menu Iniciar**.
 
@@ -36,6 +38,10 @@ Ao abrir o Desapega pela primeira vez, você verá o assistente guiado com 7 eta
    - Confira as regras de segurança (pagamento por Pix/Dinheiro, encontro em local público, sem trocas, sem anúncios pagos automáticos e **sua aprovação obrigatória** antes de aceitar qualquer desconto ou fechar venda).
    - Marque a confirmação e avance.
 7. **Conclusão:** revise o resumo final e clique em **Concluir configuração**.
+
+### IA local (opcional)
+
+O modo determinístico continua funcionando quando a IA local não está disponível. Se outro processo já estiver usando a porta padrão do Ollama (11434), o Desapega não envia prompts ou imagens nem solicita downloads de modelos para esse serviço sem confirmar que o listener pertence ao runtime iniciado pelo próprio aplicativo. O diagnóstico ainda pode consultar estado por uma requisição somente leitura. Se a posse não for confirmada, use o modo determinístico e confira o aviso em Configurações. Essa verificação não significa que um modelo esteja homologado no seu computador.
 
 ---
 

@@ -1,5 +1,7 @@
 # Relatório de Homologação — Desapega Hybrid
 
+> **Snapshot histórico de 23/11/2026.** Para a versão candidata 0.2.1 e evidências atuais por ambiente, consulte `IMPLEMENTATION_STATUS.md` e `quality/LOCAL_AGENT_HANDOFF.md`.
+
 **Data de referência:** 23/11/2026  
 **Versão do núcleo:** `desapega-hybrid@0.1.0` (`package.json`)  
 **Versão do instalador Tauri:** `0.2.0` (`src-tauri/tauri.conf.json`)

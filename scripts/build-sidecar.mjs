@@ -10,7 +10,8 @@ import { build } from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const sidecarDir = path.join(rootDir, 'src-tauri', 'sidecar');
+const configuredSidecarDir = process.env.DESAPEGA_SIDECAR_OUTDIR?.trim() || null;
+const sidecarDir = configuredSidecarDir ? path.resolve(configuredSidecarDir) : path.join(rootDir, 'src-tauri', 'sidecar');
 
 function ensureCleanDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
@@ -50,7 +51,14 @@ function pruneNodeModules(dir) {
 
 async function main() {
   console.log('[sidecar] Preparando diretório:', sidecarDir);
-  ensureCleanDir(sidecarDir);
+  if (configuredSidecarDir) {
+    if (!path.isAbsolute(configuredSidecarDir) || fs.existsSync(sidecarDir)) {
+      throw new Error('DESAPEGA_SIDECAR_OUTDIR deve apontar para um diretório absoluto novo.');
+    }
+    fs.mkdirSync(sidecarDir, { recursive: true });
+  } else {
+    ensureCleanDir(sidecarDir);
+  }
 
   // 1. Empacota src/server.js com esbuild mantendo módulos nativos/dinâmicos externos
   await build({
