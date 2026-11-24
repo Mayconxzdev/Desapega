@@ -456,6 +456,7 @@ export function createApplication(config = appConfig(), deps = {}) {
 
         // IA e Backups
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
+        if (route === '/api/ai/provision/status') return json(res,200,aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
           const status = await aiRouter.getStatus({ skipProbes: true });
           if (typeof aiRouter.listModels === 'function') {
@@ -816,6 +817,9 @@ export function createApplication(config = appConfig(), deps = {}) {
             apiKeys: b.apiKeys ?? (b.provider && b.apiKey ? { [b.provider]: b.apiKey } : undefined),
           };
           return json(res, 200, await aiRouter.configure(aiPayload));
+        }
+        if (route === '/api/ai/provision') {
+          return json(res,200,await aiRouter.provisionModel({modelId:typeof b.modelId==='string'?b.modelId:undefined,requireVision:b.requireVision===true,allowDownload:b.allowDownload===true}));
         }
         if (route === '/api/ai/benchmark' || route === '/api/ai/eval') {
           if (typeof aiRouter.runBenchmark === 'function') {

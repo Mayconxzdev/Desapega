@@ -1,3 +1,4 @@
+import { LocalModelProvisioner } from './model-provisioner.js';
 import os from 'node:os';
 import { encryptSecret, decryptSecret } from '../security.js';
 import { ModelRegistry } from './model-registry.js';
@@ -215,7 +216,11 @@ export class AiRouter {
     this.dataDir = dataDir || store?.dataDir || null;
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
+    this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._loadConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts)});
   }
+
+  async provisionModel(opts = {}) { return this.modelProvisioner.provision(opts); }
+  getModelProvisionStatus() { return this.modelProvisioner.status(); }
 
   getRegistry() {
     return this.registry;

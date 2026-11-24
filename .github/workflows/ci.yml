@@ -170,7 +170,7 @@ jobs:
       - name: Inicializar logs
         run: mkdir -p qa-ci
       - name: Testar núcleo sem dependências externas
-        run: node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js tests/phase1-heartbeat.test.js 2>&1 | tee qa-ci/core.log
+        run: node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js tests/phase1-heartbeat.test.js tests/phase1-model-provisioner.test.js 2>&1 | tee qa-ci/core.log
         shell: bash
       - name: Instalar dependências
         run: npm ci 2>&1 | tee qa-ci/npm.log
