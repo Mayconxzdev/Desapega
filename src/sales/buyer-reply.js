@@ -13,8 +13,9 @@ export function classifyBuyerQuestion(text){
 }
 const privateData=/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:cpf|imei|senha|rua|avenida|endere[çc]o|chave\s+pix|telefone|whatsapp)\b|\b\d{11,}\b)/i;
 const conflictingTerms=/\b(?:aceito\s+trocas?|parcel(?:o|amos)|aceito\s+cart[aã]o|entrega\s+na\s+resid[eê]ncia|retirada\s+em\s+casa)\b/i;
-const safeFact=s=>typeof s==='string'&&!privateData.test(s)&&!conflictingTerms.test(s)?s.trim().slice(0,450):'';
-export function validateOutboundText(text){const s=String(text??'').trim();if(!s||s.length>2500||/https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:cpf|imei|senha|rua|avenida|chave\s+pix|telefone|whatsapp)\b|\b\d{11,}\b/i.test(s)||conflictingTerms.test(s))throw Error('Mensagem contém conteúdo pessoal ou condições fora das regras comerciais.');return s;}
+const hasConflict=s=>conflictingTerms.test(String(s).replace(/\bn[ãa]o\s+(?:aceito\s+trocas?|aceito\s+cart[aã]o|parcel(?:o|amos))\b/gi,''));
+const safeFact=s=>typeof s==='string'&&!privateData.test(s)&&!hasConflict(s)?s.trim().slice(0,450):'';
+export function validateOutboundText(text){const s=String(text??'').trim();if(!s||s.length>2500||/https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:cpf|imei|senha|rua|avenida|chave\s+pix|telefone|whatsapp)\b|\b\d{11,}\b/i.test(s)||hasConflict(s))throw Error('Mensagem contém conteúdo pessoal ou condições fora das regras comerciais.');return s;}
 export function renderBuyerReply(kind,product){
  const title=safeFact(product.title)||'aparelho',price=formatBRL(product.priceCents);
  const description=safeFact(product.description),condition=safeFact(product.condition);
