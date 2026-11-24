@@ -127,7 +127,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const telegram =
     deps.telegram ??
     new TelegramChannel({ store, security, dataDir:config.dataDir });
-  const notifications=new NotificationRuntime({store,whatsapp});
+  const notifications=new NotificationRuntime({store,whatsapp,telegram});
   const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications });
 
   const adapterCache = new Map();
@@ -243,7 +243,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   };
 
   const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications });
-  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker });
+  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications });
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
 
   let lastDiagnostics = null;
@@ -256,16 +256,17 @@ export function createApplication(config = appConfig(), deps = {}) {
 
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
   whatsapp.onMessage(async (msg) => {
-    if (!msg.isAuthorizedSeller && whatsapp.authorizedSellerPhone) return;
+    if (!msg.isAuthorizedSeller) return;
     const result = await nlp.handleSellerMessage({
       senderKey: `wa:${msg.senderPhone || msg.from}`,
       text: msg.text,
       media: msg.media,
       isFromMe: Boolean(msg.isFromMe),
+      replyTarget:{channel:'whatsapp',recipient:String(whatsapp.dedicatedMode===false?whatsapp.connectedPhone:whatsapp.authorizedSellerPhone)}, 
       messageId:msg.id,
       messageIds:msg.messageIds,
     });
-    if (result?.reply && whatsapp.status === 'connected') {
+    if (result?.reply && !result.replyQueued && whatsapp.status === 'connected') {
       await whatsapp.sendMessage(msg.from, result.reply).catch(() => {});
     }
   });
@@ -273,12 +274,13 @@ export function createApplication(config = appConfig(), deps = {}) {
   telegram.onMessage(async (msg) => {
     const result = await nlp.handleSellerMessage({
       senderKey: `tg:${msg.chatId}`,
+      replyTarget:{channel:'telegram',recipient:String(msg.chatId)},
       text: msg.text,
       media: msg.media??[],
       messageId:msg.id,
       messageIds:msg.messageIds,
     });
-    if (result?.reply) {
+    if (result?.reply && !result.replyQueued) {
       await telegram.sendMessage(msg.chatId, result.reply).catch(() => {});
     }
   });
@@ -442,6 +444,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         // Canais
         if (route === '/api/whatsapp/status') return json(res, 200, whatsapp.getStatus());
         if (route === '/api/telegram/status') return json(res, 200, telegram.getStatus());
+        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),livePublishingEnabled:config.livePublishingEnabled===true});
 
         // Conversas e aprovações
         if (route === '/api/conversations') {
@@ -749,6 +752,11 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, sent);
         }
 
+        if(route==='/api/sales/config'){
+          if(typeof b.autoReplyEnabled!=='boolean'||!['auto','whatsapp','telegram'].includes(b.primaryChannel))throw new HttpError('Configuração comercial inválida.');
+          store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel});});
+          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,livePublishingEnabled:config.livePublishingEnabled===true});
+        }
         // Telegram
         if (route === '/api/telegram/config') {
           const tgPayload = {

@@ -157,10 +157,11 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
  * Processador de linguagem natural e mídia para comandos do vendedor via WhatsApp/Telegram.
  */
 export class SalesNlpProcessor {
-  constructor({ store, aiRouter = null, worker = null, photoTtlMs = 10 * 60_000 } = {}) {
+  constructor({ store, aiRouter = null, worker = null, notifications=null, photoTtlMs = 10 * 60_000 } = {}) {
     this.store = store;
     this.aiRouter = aiRouter;
     this.worker = worker;
+    this.notifications=notifications;
     this.photoTtlMs = photoTtlMs;
     this.pendingPhotos = new Map(); // senderKey -> [{ id, url, addedAt }]
   }
@@ -241,7 +242,14 @@ export class SalesNlpProcessor {
   async handleSellerMessage(input={}) {
     const sender=input.senderKey??'seller';
     const ids=Array.isArray(input.messageIds)&&input.messageIds.length?input.messageIds:input.messageId?[String(input.messageId)]:[];
-    return withSellerReceipt(this.store,sender,ids,()=>this._handleSellerMessage(input));
+    return withSellerReceipt(this.store,sender,ids,()=>{
+      const result=this._handleSellerMessage(input);
+      if(result.reply&&this.notifications&&input.replyTarget&&ids.length){
+        const key='seller-reply:'+createHash('sha256').update(JSON.stringify([sender,ids])).digest('hex');
+        this.notifications.enqueue(result.reply,key,input.replyTarget);result.replyQueued=true;
+      }
+      return result;
+    });
   }
 
   _handleSellerMessage({ senderKey = 'seller', text = '', media = [], isFromMe = false } = {}) {

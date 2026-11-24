@@ -18,6 +18,8 @@ export function SettingsView({ data, onRefresh }) {
   const [provisionBusy,setProvisionBusy]=useState(false);
   const [provisionResult,setProvisionResult]=useState(null);
 
+  const [sales,setSales]=useState(null);
+  const [salesBusy,setSalesBusy]=useState(false);
   const [backups, setBackups] = useState([]);
   const [autostart, setAutostart] = useState(false);
   const [isTauri, setIsTauri] = useState(false);
@@ -25,6 +27,7 @@ export function SettingsView({ data, onRefresh }) {
   const [err, setErr] = useState('');
 
   useEffect(() => {
+    api.salesConfig().then(setSales).catch(()=>{});
     api.aiStatus().then((res) => {
       setAiInfo(res);
       const modeVal = res?.preferredMode ?? res?.mode;
@@ -142,6 +145,14 @@ export function SettingsView({ data, onRefresh }) {
       {err && <div className="alert alert-danger">{err}</div>}
       {msg && <div className="alert alert-success">{msg}</div>}
 
+      {sales&&<form className="card stack" onSubmit={async e=>{e.preventDefault();setSalesBusy(true);setErr('');try{setSales(await api.saveSalesConfig({autoReplyEnabled:sales.autoReplyEnabled,primaryChannel:sales.primaryChannel}));setMsg('Preferências de atendimento salvas.');}catch(error){setErr(error.message);}finally{setSalesBusy(false);}}}>
+        <h3 className="card-title">Atendimento pelo celular</h3>
+        <label>Canal de notificações<select className="input" value={sales.primaryChannel} onChange={e=>setSales({...sales,primaryChannel:e.target.value})}><option value="auto">Automático (WhatsApp preferencial)</option><option value="whatsapp">WhatsApp</option><option value="telegram">Telegram</option></select></label>
+        <label className="row"><input type="checkbox" checked={sales.autoReplyEnabled} onChange={e=>setSales({...sales,autoReplyEnabled:e.target.checked})}/> Responder automaticamente perguntas simples com dados confirmados</label>
+        <p className="muted">Descontos e fechamento exigem sua decisão. O atendimento real depende de sessão e operação homologadas; ativar esta opção não libera plataformas bloqueadas.</p>
+        {!sales.livePublishingEnabled&&<div className="alert alert-info">Modo comercial real ainda desativado.</div>}
+        <button className="btn btn-primary" disabled={salesBusy}>Salvar preferências</button>
+      </form>}
       <div className="grid-2">
         <div className="card stack">
           <h3 className="card-title">Contas Conectadas</h3>
@@ -151,7 +162,7 @@ export function SettingsView({ data, onRefresh }) {
               <div key={plat} className="row" style={{ justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
                 <div>
                   <strong style={{ textTransform: 'uppercase' }}>{plat}</strong>
-                  <div className="muted" style={{ fontSize: 12 }}>{acc?.account_label || 'Não conectada'}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{acc?.accountLabel || acc?.account_label || 'Não conectada'}</div>
                 </div>
                 <div className="row">
                   <StatusBadge status={acc?.status || 'disconnected'} />

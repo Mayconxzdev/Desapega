@@ -81,6 +81,8 @@ export const api = {
     request('/api/whatsapp/disconnect', { method: 'POST', body: '{}' }),
   whatsappTest: (payload = {}) =>
     request('/api/whatsapp/test', { method: 'POST', body: JSON.stringify(payload) }),
+  salesConfig:()=>request('/api/sales/config'),
+  saveSalesConfig:payload=>request('/api/sales/config',{method:'POST',body:JSON.stringify(payload)}),
   telegramStatus: () => request('/api/telegram/status'),
   telegramConfig: (payload) =>
     request('/api/telegram/config', { method: 'POST', body: JSON.stringify(payload) }),
@@ -96,6 +98,8 @@ export const api = {
   listListings: () => request('/api/listings'),
   pauseListing: (id) =>
     request(`/api/listings/${encodeURIComponent(id)}/pause`, { method: 'POST', body: '{}' }),
+  resumeListing:id=>request('/api/listings/'+encodeURIComponent(id)+'/resume',{method:'POST',body:'{}'}),
+  editListing:(id,patch)=>request('/api/listings/'+encodeURIComponent(id)+'/edit',{method:'POST',body:JSON.stringify({patch})}),
   markListingSold: (id) =>
     request(`/api/listings/${encodeURIComponent(id)}/sold`, { method: 'POST', body: '{}' }),
   prepareJobs: (productId, platforms) =>

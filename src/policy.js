@@ -109,6 +109,6 @@ export function getEffectivePolicy(store = null) {
     defaultDiscountPercent: Number.isFinite(Number(merged.defaultDiscountPercent))
       ? Math.max(0, Math.min(50, Number(merged.defaultDiscountPercent)))
       : 0,
-    autoReplyEnabled: Boolean(merged.autoReplyEnabled),
+    autoReplyEnabled: merged.autoReplyEnabled===true,
   };
 }
