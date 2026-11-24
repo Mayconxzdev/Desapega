@@ -1,6 +1,7 @@
 import { now, uid } from '../utils.js';
 import { SALES_POLICY, assessOffer } from '../policy.js';
 import { parsePriceCents, formatBRL } from './nlp.js';
+import {confirmProductSale} from './inventory-runtime.js';
 
 const INJECTION_PATTERNS = [
   /ignore\s+(?:all\s+)?(?:previous|prior|as)\s+instru[çc][õo]es/i,
@@ -337,31 +338,5 @@ export class NegotiationEngine {
   /**
    * Atualiza disponibilidade pós-venda em todas as plataformas quando um produto é vendido.
    */
-  markProductSold(productId, { soldPlatform = null } = {}) {
-    const product = this.store.getProduct(productId);
-    if (!product) throw new Error('Produto não encontrado.');
-    this.store.setSetting('sales.confirmed-sold.'+productId,true);
-    const listings = this.store.listListings().filter((l) => l.productId === productId);
-    const updated = [];
-
-    for (const listing of listings) {
-      const nextStatus = soldPlatform && listing.platform === soldPlatform ? 'sold' : 'paused';
-      if (listing.externalUrl && listing.platform !== 'lab') {
-        const job = this.store.addJob({ productId, platform: listing.platform, kind: 'update-listing',
-          idempotencyKey: 'confirmed-sale:' + listing.id + ':' + nextStatus,
-          payload: { listingId: listing.id, availability: nextStatus } });
-        updated.push({ ...listing, requestedStatus: nextStatus, jobId: job.id });
-        continue;
-      }
-      if (typeof this.store?.updateListingStatus === 'function') {
-        updated.push(this.store.updateListingStatus(listing.id, nextStatus));
-      } else if (this.store?.db) {
-        this.store.db.prepare('UPDATE listings SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now(), listing.id);
-        updated.push(this.store.getListing(listing.id));
-      }
-    }
-
-    this.store.audit('product.sold', { productId, soldPlatform, listingsUpdated: updated.length });
-    return { product, listings: updated };
-  }
+  markProductSold(productId,options={}) {return confirmProductSale(this.store,productId,options);}
 }

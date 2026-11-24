@@ -2,6 +2,7 @@ import { now } from '../utils.js';
 import {createHash} from 'node:crypto';
 import {decideOffer,matchOffer} from './approval-runtime.js';
 import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice} from './seller-intake.js';
+import {confirmProductSale,requestAvailability} from './inventory-runtime.js';
 
 /**
  * Converte valores monetários em pt-BR para centavos.
@@ -120,6 +121,7 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   const lower = src.toLowerCase();
 
   if (!src) return { intent: 'empty' };
+  if (/^(?:vendi|já vendi|confirma(?:r)?\s+(?:a\s+)?venda\s+d[oa])\b/i.test(lower)&&!/\?/.test(lower))return {intent:'confirm_sale'};
   if (/^(pausa|pausar)\b.*an[úu]ncio|pausa\s+tudo|pausar\s+vendas/i.test(lower)) {
     return { intent: 'pause_listings' };
   }
@@ -355,7 +357,7 @@ export class SalesNlpProcessor {
       const listings = this.store.listListings();
       const lines = matches.slice(0, 3).map((p) => {
         const prodListings = listings.filter((l) => l.productId === p.id);
-        const sold = prodListings.some((l) => l.status === 'sold');
+        const sold = this.store.getSetting('sales.confirmed-sold.'+p.id,false)||prodListings.some((l) => l.status === 'sold');
         const paused = prodListings.length > 0 && prodListings.every((l) => l.status === 'paused');
         const statusLabel = sold ? 'Vendido' : paused ? 'Pausado' : prodListings.length ? `Ativo/Rascunho (${prodListings.map((l) => `${l.platform}:${l.status}`).join(', ')})` : 'Cadastrado (sem anúncio ainda)';
         return `${p.title} (${formatBRL(p.priceCents)}): ${statusLabel}`;
@@ -368,27 +370,29 @@ export class SalesNlpProcessor {
       };
     }
 
-    if (intent === 'pause_listings') {
-      const listings = this.store.listListings();
-      let pausedCount = 0;
-      for (const l of listings) {
-        if (l.status !== 'paused' && l.status !== 'sold' && !l.externalUrl) {
-          if (typeof this.store?.updateListingStatus === 'function') {
-            this.store.updateListingStatus(l.id, 'paused');
-          } else if (this.store?.db) {
-            this.store.db.prepare("UPDATE listings SET status = 'paused', updated_at = ? WHERE id = ?").run(now(), l.id);
-          }
-          pausedCount += 1;
-        }
-      }
-      if (typeof this.worker?.pause === 'function') this.worker.pause();
-      this.store.audit('nlp.listings.paused', { pausedCount });
-      return {
-        ok: true,
-        action: 'listings_paused',
-        pausedCount,
-        reply: 'Automação pausada. ' + pausedCount + ' rascunho(s) local(is) pausado(s). Anúncios externos não foram alterados.',
-      };
+    if(intent==='confirm_sale'){
+      const products=this.store.listProducts().filter(p=>!this.store.getSetting('sales.confirmed-sold.'+p.id,false));
+      const reference=cleanText.match(/#([a-f0-9-]{8,36})\b/i)?.[1];
+      const model=extractProductFields(cleanText).model;
+      const matches=products.filter(p=>reference?p.id.startsWith(reference):model?String(p.model||p.title).toLowerCase().includes(model.toLowerCase()):false);
+      if(matches.length!==1)return {ok:false,action:'clarification_needed',reply:'Informe qual aparelho foi vendido pelo modelo ou pelo código # do produto. Nenhuma venda foi confirmada.'};
+      const platform=/\bna\s+olx\b/i.test(cleanText)?'olx':/\bno\s+(?:facebook|marketplace)\b/i.test(cleanText)?'facebook':null;
+      const result=confirmProductSale(this.store,matches[0].id,{soldPlatform:platform});
+      const pending=result.listings.filter(l=>l.jobId).length;
+      return {ok:true,action:'sale_confirmed',...result,reply:'Venda confirmada de '+result.product.title+'. Atendimento automático encerrado. '+pending+' alteração(ões) externa(s) solicitada(s); aguardando confirmação das plataformas.'};
+    }
+
+    if(intent==='pause_listings'||intent==='resume_listings'){
+      const availability=intent==='pause_listings'?'paused':'active';
+      const listings=this.store.listListings().filter(l=>l.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+l.productId,false));
+      const model=extractProductFields(cleanText).model;
+      const selected=model?listings.filter(l=>String(this.store.getProduct(l.productId)?.title||'').toLowerCase().includes(model.toLowerCase())):listings;
+      const eligible=selected.filter(l=>availability==='paused'?l.status!=='paused':l.status==='paused');
+      const changes=eligible.map(l=>requestAvailability(this.store,l.id,availability));
+      const external=changes.filter(l=>l.jobId).length;
+      const pausedCount=changes.length-external;
+      if(availability==='active'&&this.worker?.isPaused?.())this.worker.resume();
+      return {ok:true,action:availability==='paused'?'listings_paused':'listings_resumed',pausedCount,changes,reply:pausedCount+' alteração(ões) local(is), '+external+' solicitação(ões) externa(s). O estado externo só muda após confirmação.'};
     }
 
     if (intent === 'accept_offer' || intent === 'reject_offer') {

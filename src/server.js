@@ -29,6 +29,7 @@ import { AiRouter } from './ai/router.js';
 import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer} from './sales/approval-runtime.js';
+import {requestAvailability,availabilityJobCurrent} from './sales/inventory-runtime.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
 
@@ -194,7 +195,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
       return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,
-        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents}});}});
+        beforeCommit:async()=>{if(store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents}});}});
     },
     async syncInbox(job) {
       const result = await runOperation(job,'readInbox');
@@ -227,13 +228,14 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,
         listingUrl:listing?.externalUrl,sourceMessageId,text:job.payload?.body ?? job.payload?.text ?? '',
-        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,conversationId:conv?.id}});}});
+        beforeCommit:async()=>{if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,conversationId:conv?.id}});}});
     },
     async updateListing(job) {
       const listing=store.getListing(job.payload?.listingId);
       if(job.platform!=='lab'&&(!listing||listing.platform!==job.platform||listing.productId!==job.productId||!listing.externalUrl))return {status:'assisted_required',reason:'Anúncio externo não identificado.'};
+      if(!availabilityJobCurrent(store,job))return {status:'assisted_required',reason:'Solicitação de disponibilidade substituída.'};
       return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,
-        beforeCommit:async()=>{store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:listing?.id}});}});
+        beforeCommit:async()=>{if(!availabilityJobCurrent(store,job))throw Error('Solicitação substituída antes da confirmação.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:listing?.id}});}});
     },
   };
 
@@ -801,18 +803,10 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // Anúncios (pause / sold)
-        const listPause = route.match(/^\/api\/listings\/([^/]+)\/pause$/);
-        if (listPause) {
-          const listing = store.getListing(listPause[1]);
-          if (!listing) throw new HttpError('Anúncio não encontrado', 404);
-          if (listing.externalUrl && listing.platform !== 'lab') {
-            const job = store.addJob({ productId: listing.productId, platform: listing.platform,
-              kind: 'update-listing', idempotencyKey: 'requested-pause:' + listing.id,
-              payload: { listingId: listing.id, availability: 'paused' } });
-            return json(res, 200, { ...listing, requestedStatus: 'paused', jobId: job.id });
-          }
-          const updated = store.updateListingStatus(listPause[1], 'paused');
-          return json(res, 200, updated);
+        const listAvailability=route.match(/^\/api\/listings\/([^/]+)\/(pause|resume)$/);
+        if(listAvailability){
+          const listing=store.getListing(listAvailability[1]);if(!listing)throw new HttpError('Anúncio não encontrado',404);
+          return json(res,200,requestAvailability(store,listing.id,listAvailability[2]==='pause'?'paused':'active'));
         }
         const listSold = route.match(/^\/api\/listings\/([^/]+)\/sold$/);
         if (listSold) {

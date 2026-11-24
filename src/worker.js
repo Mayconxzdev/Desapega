@@ -1,6 +1,7 @@
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
+import {reconcileLatePublication,availabilityJobCurrent} from './sales/inventory-runtime.js';
 
 const SUPPORTED_KINDS = new Set([
   'prepare-listing',
@@ -157,7 +158,7 @@ export class WorkerQueue {
       if (alreadyDone) {
         if (job.kind === 'publish-listing' && job.productId) {
           const draft = this.store.getListingByProductAndPlatform(job.productId, job.platform);
-          if (draft) this.store.updateListingStatus(draft.id, 'published', externalUrl);
+          if(draft){const listing=this.store.updateListingStatus(draft.id,'published',externalUrl);reconcileLatePublication(this.store,listing);}
           this.store.setJobStatus(job.id, 'published');
         } else {
           if(job.kind==='update-listing'){
@@ -487,6 +488,7 @@ export class WorkerQueue {
       return this._finishExternal(job, pubResult, false);
     }
     const listing = this.store.updateListingStatus(draft.id, 'published', externalUrl);
+    reconcileLatePublication(this.store,listing);
     this.store.setJobStatus(job.id, 'published');
     this.store.recordEvidence({
       entityType: 'listing',
@@ -637,6 +639,7 @@ export class WorkerQueue {
   }
 
   async _handleUpdateListing(job) {
+    if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){this.store.setJobStatus(job.id,'cancelled','Solicitação substituída.');return {job:this.store.getJob(job.id),skipped:true};}
     if (typeof this.handlers.updateListing === 'function') {
       const result = await this.handlers.updateListing(job, { store: this.store, config: this.config });
       const verified=result?.status === 'availability_updated' && result?.verified === true;
