@@ -1,3 +1,4 @@
+import { ManagedOllama } from '../runtime/ollama-runtime.js';
 import { resolveOfficialManifest } from './official-manifest.js';
 import { runVisionBenchmark } from './visual-eval.js';
 import { LocalModelProvisioner } from './model-provisioner.js';
@@ -219,11 +220,24 @@ export class AiRouter {
     this.dataDir = dataDir || store?.dataDir || null;
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
+    this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir}) : null;
     this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._loadConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest});
   }
 
-  async provisionModel(opts = {}) { return this.modelProvisioner.provision(opts); }
-  getModelProvisionStatus() { return this.modelProvisioner.status(); }
+  async provisionModel(opts = {}) {
+    if(os.totalmem()<LOW_RAM_BYTES)return {state:'blocked',reason:'insufficient_memory'};
+    if(this.managedRuntime && this._loadConfig().ollamaUrl==='http://127.0.0.1:11434/v1'){
+      const runtime=await this.managedRuntime.prepare({allowInstall:opts.allowRuntimeInstall===true});
+      if(!['ready','external_ready'].includes(runtime.state))return {state:'blocked',reason:runtime.state,runtime};
+    }
+    return this.modelProvisioner.provision(opts);
+  }
+  getModelProvisionStatus() { return {...this.modelProvisioner.status(),runtime:this.managedRuntime?.status()??null}; }
+  async restoreManagedRuntime() {
+    const cfg=this._loadConfig();
+    if(os.totalmem()>=LOW_RAM_BYTES && ['auto','ollama'].includes(cfg.preferredMode) && cfg.ollamaUrl==='http://127.0.0.1:11434/v1')await this.managedRuntime?.restore();
+  }
+  async closeManagedRuntime(){await this.managedRuntime?.close();}
 
   getRegistry() {
     return this.registry;
@@ -383,7 +397,8 @@ export class AiRouter {
 
     let ollama = { available: false, models: [] };
     let lmstudio = { available: false, models: [] };
-    if (!skipProbes && (cfg.preferredMode === 'auto' || cfg.preferredMode === 'ollama' || cfg.preferredMode === 'lmstudio')) {
+    const explicitLocalBenchmark=opts.strictProvider===true && opts.strictModel===true && ['ollama','lmstudio'].includes(opts.provider);
+    if (!skipProbes && (explicitLocalBenchmark || cfg.preferredMode === 'auto' || cfg.preferredMode === 'ollama' || cfg.preferredMode === 'lmstudio')) {
       [ollama, lmstudio] = await Promise.all([
         probeLocalEndpoint(`${cfg.ollamaUrl}/models`, 800),
         probeLocalEndpoint(`${cfg.lmstudioUrl}/models`, 800),
@@ -398,7 +413,7 @@ export class AiRouter {
     const allowedCloud = ['gemini','openai','anthropic'].filter(p=>keys[p]);
     const local = totalRamBytes >= LOW_RAM_BYTES ? ['ollama','lmstudio'].filter(p=>p==='ollama'?ollama.available:lmstudio.available) : [];
     const eligible = [...local,...allowedCloud];
-    const chain = requested === 'deterministic' || cfg.preferredMode === 'deterministic' ? [] :
+    const chain = requested === 'deterministic' || (cfg.preferredMode === 'deterministic' && !explicitLocalBenchmark) ? [] :
       [...new Set([requested,...eligible])].filter(p=>eligible.includes(p));
     const attempted = [], attemptedModels = [];
     const deadline = Date.now() + Math.max(1000, Math.min(120000, Number(opts.totalTimeoutMs) || 45000));

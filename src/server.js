@@ -819,7 +819,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, await aiRouter.configure(aiPayload));
         }
         if (route === '/api/ai/provision') {
-          return json(res,200,await aiRouter.provisionModel({modelId:typeof b.modelId==='string'?b.modelId:undefined,requireVision:b.requireVision===true,allowDownload:b.allowDownload===true}));
+          return json(res,200,await aiRouter.provisionModel({modelId:typeof b.modelId==='string'?b.modelId:undefined,requireVision:b.requireVision===true,allowDownload:b.allowDownload===true,allowRuntimeInstall:b.allowRuntimeInstall===true}));
         }
         if (route === '/api/ai/benchmark' || route === '/api/ai/eval') {
           if (typeof aiRouter.runBenchmark === 'function') {
@@ -1010,6 +1010,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             syncTimer.unref?.();
           }
 
+          if (!config.disableAutoRestore) aiRouter.restoreManagedRuntime?.().catch(()=>{});
           if (!config.disableAutoRestore && whatsapp.hasSavedSession()) {
             whatsapp.autoRestoreIfSaved().catch(() => {});
           }
@@ -1029,6 +1030,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       }
       await supervisor.close();
       heartbeat?.stop();
+      await aiRouter.closeManagedRuntime?.();
       telegram.stop();
       await whatsapp.disconnect().catch(() => {});
       return new Promise((resolve) =>

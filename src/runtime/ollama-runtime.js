@@ -1,0 +1,105 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pipeline } from 'node:stream/promises';
+import { Readable, Transform } from 'node:stream';
+import net from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+
+// Pinned upstream release: https://github.com/ollama/ollama/releases/expanded_assets/v0.40.8
+export const RELEASE = Object.freeze({version:'0.40.8',asset:'ollama-windows-amd64.zip',sha256:'04d1d43ac62c2deb0393307bb49fed7caf6b192de41bdd497aaa9488089d5552',maxBytes:2*1024**3,minDiskBytes:8*1024**3});
+const URL_ROOT='https://github.com/ollama/ollama/releases/download/v';
+const ORIGIN='http://127.0.0.1:11434';
+const execute=promisify(execFile);
+const fileHash=async file=>{const h=createHash('sha256');for await(const chunk of fs.createReadStream(file))h.update(chunk);return h.digest('hex');};
+const releaseHost=url=>url.protocol==='https:' && ['github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(url.hostname) && !url.username && !url.password && !url.port;
+
+export async function downloadVerifiedRelease(destination,{release=RELEASE,fetcher=fetch,signal}={}) {
+  if(!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(release.version)||!/^ollama-windows-amd64\.zip$/.test(release.asset)||!/^[a-f0-9]{64}$/.test(release.sha256))throw Error('Release inválida');
+  let url=new URL(URL_ROOT+release.version+'/'+release.asset),res;
+  const abort=signal?AbortSignal.any([signal,AbortSignal.timeout(900000)]):AbortSignal.timeout(900000);
+  for(let i=0;i<5;i++){
+    if(!releaseHost(url))throw Error('Origem de download não autorizada');
+    res=await fetcher(url,{signal:abort,redirect:'manual'});
+    if([301,302,303,307,308].includes(res.status)){const next=res.headers.get('location');await res.body?.cancel();if(!next)throw Error('Redirecionamento inválido');url=new URL(next,url);continue;}
+    break;
+  }
+  if(!res?.ok||!res.body)throw Error('Download indisponível');
+  const length=Number(res.headers.get('content-length')||0);
+  if(length>release.maxBytes){await res.body.cancel();throw Error('Arquivo excede limite');}
+  let bytes=0;const hash=createHash('sha256');
+  const meter=new Transform({transform(chunk,enc,cb){bytes+=chunk.length;if(bytes>release.maxBytes)return cb(Error('Arquivo excede limite'));hash.update(chunk);cb(null,chunk);}});
+  const handle=await fs.promises.open(destination,'wx',0o600);
+  try{
+    await pipeline(Readable.fromWeb(res.body),meter,handle.createWriteStream(),{signal:abort});
+    if(!bytes||(length&&length!==bytes)||hash.digest('hex')!==release.sha256)throw Error('SHA-256 da release não confere');
+    return {bytes,digest:release.sha256};
+  }catch(error){await handle.close().catch(()=>{});await fs.promises.rm(destination,{force:true});throw error;}
+}
+
+async function extractWindows(archive,folder){
+  const tar=path.join(process.env.SystemRoot||'C:\\Windows','System32','tar.exe');
+  const {stdout}=await execute(tar,['-tf',archive],{windowsHide:true,timeout:120000,maxBuffer:16*1024*1024});
+  const entries=stdout.split(/\r?\n/).filter(Boolean);
+  if(!entries.length||entries.some(e=>/^[\\/]|:|(^|[\\/])\.\.([\\/]|$)/.test(e)))throw Error('Caminho inseguro no pacote');
+  await execute(tar,['-xf',archive,'-C',folder],{windowsHide:true,timeout:300000,maxBuffer:1024*1024});
+}
+async function portBusy(){return new Promise(resolve=>{const socket=net.connect(11434,'127.0.0.1');const done=value=>{socket.destroy();resolve(value);};socket.setTimeout(500);socket.once('connect',()=>done(true));socket.once('error',e=>done(e.code!=='ECONNREFUSED'));socket.once('timeout',()=>done(true));});}
+async function probe(){try{const r=await fetch(ORIGIN+'/api/version',{redirect:'error',signal:AbortSignal.timeout(1200)});const v=await r.json();return r.ok&&typeof v.version==='string'?v.version:null;}catch{return null;}}
+
+export class ManagedOllama {
+  constructor({dataDir,release=RELEASE,platform=process.platform,arch=process.arch,fetcher=fetch,extract=extractWindows,spawnProcess=spawn,probeRuntime=probe,isPortBusy=portBusy,freeDisk=dir=>{const s=fs.statfsSync(dir);return s.bavail*s.bsize;},clock=Date.now,sleep=delay}={}){
+    this.root=path.join(dataDir,'runtimes','ollama');this.folder=path.join(this.root,release.version);this.release=release;this.platform=platform;this.arch=arch;this.fetcher=fetcher;this.extract=extract;this.spawnProcess=spawnProcess;this.probeRuntime=probeRuntime;this.isPortBusy=isPortBusy;this.freeDisk=freeDisk;this.clock=clock;this.sleep=sleep;
+    this.child=null;this.installing=null;this.starting=null;this.stopping=false;this.timer=null;this.attempts=[];this.misses=0;this.state='idle';this.abort=new AbortController();
+  }
+  status(){return {state:this.state,owned:Boolean(this.child),version:this.release.version,installing:Boolean(this.installing),supported:this.platform==='win32'&&this.arch==='x64'};}
+  async verifiedExecutable(){try{const marker=JSON.parse(await fs.promises.readFile(path.join(this.folder,'verified.json'),'utf8'));const exe=path.join(this.folder,'ollama.exe');if(marker.release!==this.release.sha256||!(/^[a-f0-9]{64}$/).test(marker.exe)||!(await fs.promises.lstat(exe)).isFile()||await fileHash(exe)!==marker.exe)return null;return exe;}catch{return null;}}
+  async prepare({allowInstall=false}={}){
+    if(this.stopping)return {state:'closed'};
+    if(this.installing)return this.installing;
+    this.installing=this._prepare(allowInstall).finally(()=>{this.installing=null;});return this.installing;
+  }
+  async _prepare(allowInstall){
+    if(await this.probeRuntime()){this.state=this.child?'ready':'external_ready';return this.status();}
+    if(this.platform!=='win32'||this.arch!=='x64'){this.state='unsupported_platform';return this.status();}
+    if(await this.isPortBusy()){this.state='port_occupied';return this.status();}
+    if(!await this.verifiedExecutable()){
+      if(!allowInstall){this.state='runtime_consent_required';return this.status();}
+      await fs.promises.mkdir(this.root,{recursive:true,mode:0o700});
+      if(this.freeDisk(this.root)<this.release.minDiskBytes){this.state='insufficient_disk';return this.status();}
+      // Never overwrite a previously installed runtime (including an invalid one).
+      if(fs.existsSync(this.folder)){this.state='runtime_integrity_failed';return this.status();}
+      const stage=await fs.promises.mkdtemp(path.join(this.root,'stage-'));const archive=path.join(stage,'runtime.zip');const unpack=path.join(stage,'unpack');
+      try{
+        this.state='downloading';await downloadVerifiedRelease(archive,{release:this.release,fetcher:this.fetcher,signal:this.abort.signal});
+        if(this.stopping)throw Error('closed');this.state='extracting';await fs.promises.mkdir(unpack);await this.extract(archive,unpack);
+        const exe=path.join(unpack,'ollama.exe');if(!(await fs.promises.lstat(exe)).isFile())throw Error('Executável ausente');
+        await fs.promises.writeFile(path.join(unpack,'verified.json'),JSON.stringify({release:this.release.sha256,exe:await fileHash(exe)}),{flag:'wx',mode:0o600});
+        if(this.stopping)throw Error('closed');await fs.promises.rename(unpack,this.folder);
+      }catch{this.state='runtime_install_failed';return this.status();}
+      finally{await fs.promises.rm(stage,{recursive:true,force:true}).catch(()=>{});}
+    }
+    await this.start();this.monitor();return this.status();
+  }
+  async start(){if(this.stopping)return false;if(this.starting)return this.starting;this.starting=this._start().finally(()=>{this.starting=null;});return this.starting;}
+  async _start(){
+    if(this.platform!=='win32'||this.arch!=='x64')return false;
+    if(await this.probeRuntime()){this.state=this.child?'ready':'external_ready';return true;}
+    if(this.child||await this.isPortBusy()){this.state='port_occupied';return false;}
+    const exe=await this.verifiedExecutable();if(!exe||this.stopping)return false;
+    this.attempts=this.attempts.filter(t=>this.clock()-t<300000);if(this.attempts.length>=3){this.state='restart_limit';return false;}
+    this.attempts.push(this.clock());this.state='starting';
+    const models=path.join(this.root,'models');await fs.promises.mkdir(models,{recursive:true});
+    if(this.stopping)return false;
+    const child=this.spawnProcess(exe,['serve'],{cwd:this.folder,windowsHide:true,stdio:'ignore',env:{...process.env,OLLAMA_HOST:'127.0.0.1:11434',OLLAMA_MODELS:models,OLLAMA_NO_CLOUD:'1',OLLAMA_NUM_PARALLEL:'1',OLLAMA_MAX_LOADED_MODELS:'1',OLLAMA_KEEP_ALIVE:'2m'}});
+    this.child=child;const gone=()=>{if(this.child===child){this.child=null;this.state=this.stopping?'closed':'runtime_exited';}};child.once('exit',gone);child.once('error',gone);
+    for(let i=0;i<30&&!this.stopping&&this.child===child;i++){if(await this.probeRuntime()){this.state='ready';this.misses=0;this.monitor();return true;}await this.sleep(1000);}
+    if(this.child===child){child.kill();this.state='runtime_start_failed';}return false;
+  }
+  monitor(){if(this.timer||this.stopping)return;this.timer=setInterval(()=>{void this.tick().catch(()=>{});},15000);this.timer.unref?.();}
+  async tick(){if(this.stopping||this.starting||this.installing||this.ticking)return;this.ticking=true;try{if(this.child){if(await this.probeRuntime())this.misses=0;else if(++this.misses>=3){this.state='runtime_unresponsive';this.child.kill();}}else if(this.state!=='restart_limit')await this.start();}finally{this.ticking=false;}}
+  async restore(){if(this.platform==='win32'&&this.arch==='x64'&&await this.verifiedExecutable()&&!this.stopping){await this.start();this.monitor();}}
+  async close(){this.stopping=true;this.abort.abort();if(this.timer)clearInterval(this.timer);this.timer=null;const child=this.child;if(child)child.kill();await Promise.allSettled([this.installing,this.starting].filter(Boolean));this.state='closed';}
+}

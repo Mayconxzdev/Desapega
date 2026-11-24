@@ -63,7 +63,7 @@ export function SettingsView({ data, onRefresh }) {
     if (provisionBusy) return;
     setProvisionBusy(true);setErr('');setMsg('');
     try{
-      const result=await api.aiProvision({allowDownload:provisionConsent,requireVision:false});
+      const result=await api.aiProvision({allowDownload:provisionConsent,allowRuntimeInstall:provisionConsent,requireVision:false});
       setProvisionResult(result);
       if(result.state==='ready'){setMsg('Modelo verificado e aprovado no benchmark.');setAiInfo(await api.aiStatus());setAiModels(await api.aiModels());}
     }catch(error){setErr(error.message);}
@@ -71,7 +71,15 @@ export function SettingsView({ data, onRefresh }) {
   }
   const provisioningMessages={
     no_compatible_pinned_model:'Autorize a consulta ao registro e o download para preparar um modelo compatível.',
-    runtime_missing:'Ollama local não detectado. Instale ou inicie o Ollama; o modo determinístico continua disponível.',
+    runtime_missing:'Ollama local indisponível. O modo determinístico continua disponível.',
+    runtime_consent_required:'Autorize a instalação do runtime portátil.',
+    runtime_install_failed:'Não foi possível baixar, verificar ou extrair o runtime.',
+    runtime_integrity_failed:'O runtime anterior não passou na verificação de integridade; não foi sobrescrito.',
+    runtime_start_failed:'O runtime instalado não respondeu.',
+    restart_limit:'Limite de recuperação atingido. O modo determinístico permanece disponível.',
+    port_occupied:'A porta do Ollama está ocupada por outro processo, que não foi alterado.',
+    unsupported_platform:'Instalação automática disponível apenas em Windows x64; runtimes locais existentes podem ser usados.',
+    insufficient_memory:'Este perfil exige pelo menos 8 GB de RAM total; o modo determinístico permanece disponível.',
     official_manifest_unavailable:'Registro oficial indisponível. Nenhum modelo não verificado foi ativado.',
     official_manifest_invalid:'Manifesto inválido; nenhum modelo foi ativado.',
     digest_mismatch:'Identidade do modelo não confere. Não foi ativado.',
@@ -206,10 +214,10 @@ export function SettingsView({ data, onRefresh }) {
             <p className="muted" style={{fontSize:12,margin:0}}>Detecta o Ollama, seleciona um modelo leve compatível, verifica sua identidade e testa antes de ativar. O modo atual continua disponível.</p>
             <label className="row" style={{fontSize:12}}>
               <input type="checkbox" checked={provisionConsent} onChange={e=>setProvisionConsent(e.target.checked)} disabled={provisionBusy}/>
-              Autorizar consulta ao registro oficial e eventual download de modelo (pode ocupar alguns GB).
+              Autorizar instalação portátil do Ollama (se ausente), consulta ao registro e download de um modelo. Pode usar vários GB; requer espaço livre.
             </label>
             <button type="button" className="btn btn-sm" disabled={provisionBusy} onClick={prepareLocalModel}>{provisionBusy?'Verificando e preparando…':'Preparar modelo local'}</button>
-            {provisionResult && <div role="status" className="muted" style={{fontSize:12}}>{provisionResult.state==='ready'?'Modelo ativo: '+provisionResult.tag:(provisioningMessages[provisionResult.reason]||'Preparação não concluída.')}</div>}
+            {provisionResult && <div role="status" className="muted" style={{fontSize:12}}>{provisionResult.state==='ready'?'Modelo preparado: '+provisionResult.tag:(provisioningMessages[provisionResult.reason]||'Preparação não concluída.')}</div>}
           </div>
         </form>
       </div>
