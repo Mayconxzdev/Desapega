@@ -119,9 +119,15 @@ export function detectInstalledBrowsers() {
   const browsers = {
     chrome: null,
     edge: null,
+    brave: null,
+    opera: null,
+    vivaldi: null,
     details: {
       chrome: { path: null, version: null },
       edge: { path: null, version: null },
+      brave: { path: null, version: null },
+      opera: { path: null, version: null },
+      vivaldi: { path: null, version: null },
       playwrightChromium: { available: false, path: null },
     },
   };
@@ -131,6 +137,7 @@ export function detectInstalledBrowsers() {
       process.env.PROGRAMFILES,
       process.env['PROGRAMFILES(X86)'],
       process.env.LOCALAPPDATA,
+      process.env.ProgramW6432,
     ].filter(Boolean);
 
     const chromeRel = path.join('Google', 'Chrome', 'Application', 'chrome.exe');
@@ -147,6 +154,22 @@ export function detectInstalledBrowsers() {
       }
     }
 
+    const extra = {
+      brave: {exe:'brave.exe', rel:[['BraveSoftware','Brave-Browser','Application','brave.exe']]},
+      opera: {exe:'opera.exe', rel:[['Opera','opera.exe'],['Opera GX','opera.exe'],['Programs','Opera','opera.exe'],['Programs','Opera GX','opera.exe']]},
+      vivaldi: {exe:'vivaldi.exe', rel:[['Vivaldi','Application','vivaldi.exe'],['Programs','Vivaldi','Application','vivaldi.exe']]},
+    };
+    for(const [id,spec] of Object.entries(extra)){
+      const candidates=roots.flatMap(root=>spec.rel.map(parts=>path.join(root,...parts)));
+      for(const hive of ['HKCU','HKLM']){
+        const key=[hive,'SOFTWARE','Microsoft','Windows','CurrentVersion','App Paths',spec.exe].join('\\');
+        const reg=queryRegistryValue(key);
+        if(reg) candidates.push(reg.replace(/^"|"$/g,''));
+      }
+      for(const dir of (process.env.PATH||'').split(path.delimiter).filter(Boolean)) candidates.push(path.join(dir,spec.exe));
+      browsers[id]=candidates.find(candidate=>path.isAbsolute(candidate)&&fs.existsSync(candidate))||null;
+      if(browsers[id]) browsers.details[id]={path:browsers[id],version:getWindowsExeVersion(browsers[id])};
+    }
     if (!browsers.chrome) {
       const regChrome =
         queryRegistryValue('HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe') ||
@@ -340,13 +363,14 @@ export async function testBrowserLaunch({ dataDir, browsers, force = false } = {
     const channels = [];
     if (browsers?.chrome) channels.push('chrome');
     if (browsers?.edge) channels.push('msedge');
+    for(const id of ['brave','opera','vivaldi']) if(browsers?.[id]) channels.push(id);
     channels.push(undefined);
 
     for (const channel of channels) {
       let context = null;
       try {
         context = await chromium.launchPersistentContext(probeProfileDir, {
-          ...(channel ? { channel } : {}),
+          ...(['brave','opera','vivaldi'].includes(channel) ? {executablePath:browsers[channel]} : channel ? {channel} : {}),
           headless: true,
           timeout: 8000,
         });
@@ -475,7 +499,7 @@ export async function runDiagnostics({
   ]);
 
   const hasBrowser = Boolean(
-    browsers.chrome || browsers.edge || browsers.details.playwrightChromium.available,
+    browsers.chrome || browsers.edge || browsers.brave || browsers.opera || browsers.vivaldi || browsers.details.playwrightChromium.available,
   );
   const coreOk = selfTest.permissionsOk && selfTest.sqliteOk && selfTest.queueRecoveryOk && selfTest.dpapiRoundtripOk;
 
@@ -513,7 +537,7 @@ export async function runDiagnostics({
             ? 'homologacao_real'
             : 'indisponivel',
       detail: playwright.available
-        ? `Playwright pronto; Chrome: ${browsers.chrome ? 'sim' : 'não'}, Edge: ${browsers.edge ? 'sim' : 'não'}, Chromium embutido: ${browsers.details.playwrightChromium.available ? 'sim' : 'não'}`
+        ? `Playwright pronto; Chrome: ${browsers.chrome ? 'sim' : 'não'}, Edge: ${browsers.edge ? 'sim' : 'não'}, Brave: ${browsers.brave ? 'sim' : 'não'}, Opera: ${browsers.opera ? 'sim' : 'não'}, Vivaldi: ${browsers.vivaldi ? 'sim' : 'não'}, Chromium embutido: ${browsers.details.playwrightChromium.available ? 'sim' : 'não'}`
         : 'Playwright indisponível',
     },
     {

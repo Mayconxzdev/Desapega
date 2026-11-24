@@ -178,7 +178,8 @@ export function createApplication(config = appConfig(), deps = {}) {
     },
     async syncInbox(job) {
       const result = await runOperation(job,'readInbox');
-      if (result?.status === 'assisted_required') return result;
+      if (result?.status) return result;
+      if(job.platform!=='lab' && result?.verified!==true) return {status:'assisted_required',reason:'Caixa de entrada ainda sem prova de leitura.'};
       const threads = Array.isArray(result?.threads) ? result.threads : [];
       let synced = 0;
       for (const msg of threads) {
@@ -195,7 +196,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             payload:{conversationId:outcome.conversation.id,body:outcome.reply}});
         }
       }
-      return {synced};
+      return job.platform==='lab'?{synced}:{synced,verified:true};
     },
     async replyBuyer(job) {
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;

@@ -6,6 +6,8 @@ import { StatusBadge } from '../components/StatusBadge.jsx';
 export function ListingsView({ listings, products, onRefresh }) {
   const [busyId, setBusyId] = useState('');
   const [err, setErr] = useState('');
+  const [assisted, setAssisted] = useState(null);
+  const [copied, setCopied] = useState('');
 
   const productMap = new Map((products || []).map((p) => [p.id, p]));
 
@@ -44,6 +46,24 @@ export function ListingsView({ listings, products, onRefresh }) {
         </button>
       </div>
       {err && <div className="alert alert-danger">{err}</div>}
+      {assisted && <section className="card stack" aria-label="Pacote de publicação assistida">
+        <div className="row" style={{justifyContent:'space-between'}}>
+          <strong>Publicação assistida — {assisted.platform.toUpperCase()}</strong>
+          <button className="btn btn-sm" onClick={()=>{setAssisted(null);setCopied('');}}>Fechar pacote</button>
+        </div>
+        <div className="alert alert-info">Este pacote não publica nem modifica sua conta. Confira os dados, abra a plataforma e conclua pelo seu navegador. O Desapega não marcará o anúncio como publicado sem confirmação.</div>
+        {[['Título',assisted.data.title],['Preço (R$)',Number.isSafeInteger(assisted.data.priceCents)?(assisted.data.priceCents/100).toFixed(2).replace('.',','):''],['Descrição',assisted.data.description]].map(([label,value])=><div key={label} className="stack">
+          <label>{label}</label>
+          <div className="row"><textarea className="input" readOnly value={value||''} rows={label==='Descrição'?4:1} style={{flex:1}}/>
+          <button className="btn btn-sm" onClick={async()=>{try{await navigator.clipboard.writeText(value||'');setCopied(label+' copiado.');}catch{setCopied('Selecione o texto e copie manualmente.');}}}>Copiar {label.toLowerCase()}</button></div>
+        </div>)}
+        {copied&&<span role="status">{copied}</span>}
+        <div className="row" style={{flexWrap:'wrap'}}>
+          {(assisted.data.photos||[]).filter(u=>typeof u==='string'&&/^\/api\/media\/[a-f0-9-]{36}\.(jpg|png|webp)$/.test(u)).map((u,i)=><a key={u} href={u} download className="btn btn-sm">Salvar foto {i+1}</a>)}
+        </div>
+        <p className="muted">Abra a página oficial pelo navegador habitual:</p>
+        <textarea readOnly className="input" rows={1} value={assisted.platform==='olx'?'https://www.olx.com.br/anunciar':'https://www.facebook.com/marketplace/create/item'}/>
+      </section>}
       <div className="table-wrap">
         <table>
           <thead>
@@ -85,6 +105,7 @@ export function ListingsView({ listings, products, onRefresh }) {
                     <td className="muted">{formatDateTime(updated)}</td>
                     <td>
                       <div className="row">
+                        {['olx','facebook'].includes(l.platform) && !extUrl && l.data?.title && <button className="btn btn-sm" onClick={()=>{setCopied('');setAssisted({platform:l.platform,data:l.data});}}>Preparar publicação</button>}
                         <button className="btn btn-sm" disabled={busyId === l.id} onClick={() => handlePause(l.id)}>
                           <PauseCircle size={13} /> Pausar
                         </button>

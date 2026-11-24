@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns/promises';
+import {detectInstalledBrowsers} from '../diagnostics.js';
 
 export const FAILURE_REASONS = Object.freeze({
   BROWSER_LAUNCH_FAILED: 'browser_launch_failed',
@@ -145,11 +146,15 @@ export class BrowserCapabilityManager {
     const channels = [
       { id: 'chrome', label: 'Google Chrome', channel: 'chrome' },
       { id: 'msedge', label: 'Microsoft Edge', channel: 'msedge' },
+      { id: 'brave', label: 'Brave', channel: null },
+      { id: 'opera', label: 'Opera', channel: null },
+      { id: 'vivaldi', label: 'Vivaldi', channel: null },
       { id: 'chromium', label: 'Playwright Chromium', channel: null },
     ];
     const results = [];
+    const installed=detectInstalledBrowsers();
     for (const item of channels) {
-      const exePath = this.#findWindowsExecutable(item.id);
+      const exePath=item.id==='chromium' ? installed.details.playwrightChromium.path : installed[item.id==='msedge'?'edge':item.id];
       results.push({
         id: item.id,
         label: item.label,
@@ -176,6 +181,8 @@ export class BrowserCapabilityManager {
    */
   assertIsolatedProfileDir(profileDir) {
     const normalized = path.resolve(profileDir).toLowerCase();
+    const portable=String(profileDir).replaceAll('\\','/').toLowerCase();
+    if(/bravesoftware\/brave-browser\/user data|microsoft\/edge\/user data|vivaldi\/user data|opera software\/|mozilla\/firefox\/profiles/.test(portable)) throw new Error('Proibido anexar ao perfil pessoal; use perfil dedicado por plataforma.');
     if (
       normalized.includes('\\google\\chrome\\user data') ||
       normalized.includes('/google/chrome/user data') ||
@@ -250,6 +257,22 @@ export class BrowserCapabilityManager {
    * @param {string} platform
    * @param {object} [options]
    */
+  readLaunchHealth(profileDir) {
+    try {
+      const value=JSON.parse(fs.readFileSync(path.join(profileDir,'.launch-health.json'),'utf8'));
+      return value && typeof value==='object' && !Array.isArray(value)?value:{};
+    } catch {return {};}
+  }
+
+  writeLaunchHealth(profileDir,health) {
+    const target=path.join(profileDir,'.launch-health.json');
+    const tmp=target+'.tmp-'+process.pid;
+    try {
+      fs.writeFileSync(tmp,JSON.stringify(health),{mode:0o600});
+      fs.renameSync(tmp,target);
+    } catch {try{fs.unlinkSync(tmp);}catch{}}
+  }
+
   async launchPersistentContext(platform, options = {}) {
     if (this.activeBrowsers.has(platform)) {
       throw new Error(`Já existe um navegador ativo para a conta/plataforma: ${platform}`);
@@ -270,15 +293,43 @@ export class BrowserCapabilityManager {
       ...options.launchOptions,
     };
 
-    const chain = this.getFallbackChain(options.channels ?? ['chrome', 'msedge', null]);
+    const installed=this.browserLoader ? {} : detectInstalledBrowsers();
+    const discovered=['chrome','msedge','brave','opera','vivaldi'].filter(id=>installed[id==='msedge'?'edge':id]);
+    let chain=this.getFallbackChain(options.channels ?? (this.browserLoader ? ['chrome','msedge',null] : [...discovered,null]));
+    // Never replace a connected account's legacy browser just because another is installed.
+    const savedState=fs.existsSync(path.join(this.dataDir,'sessions',platform+'.state.enc'));
+    const marker=path.join(profileDir,'.desapega-browser');
+    let prior=null;
+    try { prior=fs.readFileSync(marker,'utf8').trim(); } catch {}
+    if (!this.browserLoader && !options.channels && (prior || savedState)) {
+      const preferred=prior || discovered.find(id=>id==='chrome'||id==='msedge') || 'chromium';
+      const target=preferred==='chromium'?null:preferred;
+      if(chain.includes(target)) chain=[target,...chain.filter(id=>id!==target)];
+    }
+    const health=this.readLaunchHealth(profileDir);
+    const healthyChain=chain.filter(ch=>!(Number(health[ch??'chromium']?.retryAt)>Date.now()));
+    if(!healthyChain.length){
+      this.releaseProfileLock(profileDir,fencingToken);
+      const err=new Error('Navegadores em pausa temporária por falha de inicialização.');
+      err.code=FAILURE_REASONS.BROWSER_LAUNCH_FAILED;
+      throw err;
+    }
     const attempts = [];
     let lastError = null;
 
-    for (const channel of chain) {
+    for (const channel of healthyChain) {
       const label = channel ?? 'chromium';
-      const attemptOpts = channel ? { ...baseOpts, channel } : { ...baseOpts };
+      const custom=['brave','opera','vivaldi'].includes(channel);
+      if(custom && !installed[channel]) continue;
+      const attemptOpts=custom ? {...baseOpts,executablePath:installed[channel]} : channel ? {...baseOpts,channel} : {...baseOpts};
       try {
-        const context = await chromium.launchPersistentContext(profileDir, attemptOpts);
+        // Custom engines receive their own dedicated directory; the platform lock remains shared.
+        const launchDir=custom ? path.join(profileDir,'browser-'+channel) : profileDir;
+        fs.mkdirSync(launchDir,{recursive:true,mode:0o700});
+        const context = await chromium.launchPersistentContext(launchDir, attemptOpts);
+        if(!this.browserLoader) {try {fs.writeFileSync(marker,label,{mode:0o600});}catch{}}
+        delete health[label];
+        this.writeLaunchHealth(profileDir,health);
         this.validatedChannel = label;
         this.activeBrowsers.set(platform, {
           channel: label,
@@ -319,8 +370,12 @@ export class BrowserCapabilityManager {
         const classified = classifyBrowserFailure(err);
         attempts.push({ channel: label, error: classified.messagePtBr, code: classified.code });
         lastError = err;
+        if(classified.code===FAILURE_REASONS.BROWSER_LAUNCH_FAILED){
+          health[label]={reason:classified.code,retryAt:Date.now()+60_000};
+          this.writeLaunchHealth(profileDir,health);
+        }
         // Nunca trocar de navegador para contornar bloqueio anti-bot ou permissão negada
-        if (classified.code === FAILURE_REASONS.PLATFORM_BLOCK) {
+        if ([FAILURE_REASONS.PLATFORM_BLOCK,FAILURE_REASONS.PERMISSION_DENIED,FAILURE_REASONS.NOT_LOGGED_IN,FAILURE_REASONS.DNS_ERROR].includes(classified.code)) {
           this.releaseProfileLock(profileDir, fencingToken);
           throw err;
         }

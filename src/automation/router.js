@@ -345,7 +345,8 @@ export class HybridAutomationEngine {
       owner: options.owner ?? 'session',
     });
 
-    const tracingActive = Boolean(context.tracing && typeof context.tracing.start === 'function');
+    const authSession=options.owner==='connectAccount';
+    const tracingActive = !authSession && Boolean(context.tracing && typeof context.tracing.start === 'function');
     if (tracingActive) {
       await context.tracing
         .start({ screenshots: true, snapshots: true, sources: false })
@@ -360,7 +361,7 @@ export class HybridAutomationEngine {
       if (options.keepOpenOnRecoverable && result?.recoverable) {
         keepOpen = true;
       }
-      if (options.captureSuccessScreenshot) {
+      if (!authSession && options.captureSuccessScreenshot) {
         screenshotPath = await this.captureScreenshot(page, `${platform}-ok`).catch(() => null);
       }
       if (tracingActive) {
@@ -377,7 +378,7 @@ export class HybridAutomationEngine {
         const classified = classifyBrowserFailure(err);
         if (classified.recoverable) keepOpen = true;
       }
-      screenshotPath = await this.captureScreenshot(page, `${platform}-error`).catch(() => null);
+      if (!authSession) screenshotPath = await this.captureScreenshot(page, `${platform}-error`).catch(() => null);
       if (tracingActive) {
         tracePath = path.join(this.evidenceDir, `${platform}-error-${Date.now()}.zip`);
         await context.tracing.stop({ path: tracePath }).catch(() => {});

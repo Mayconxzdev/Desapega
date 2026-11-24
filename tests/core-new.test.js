@@ -295,7 +295,7 @@ test('worker: pausa/retomada persistente, recuperação pós-queda e anti-duplic
           publishListing: async () => {
             throw new Error('Não deveria publicar duplicado quando pré-checagem encontra anúncio!');
           },
-          syncInbox: async () => ({ synced: 2 }),
+          syncInbox: async () => ({ synced: 2, verified: true }),
         },
       });
 
@@ -329,7 +329,7 @@ test('worker: pausa/retomada persistente, recuperação pós-queda e anti-duplic
       store.addJob({ platform: 'olx', kind: 'sync-inbox' });
       const syncRes = await worker.processNext();
       assert.equal(syncRes.job.status, 'completed');
-      assert.deepEqual(syncRes.result, { synced: 2 });
+      assert.deepEqual(syncRes.result, { synced: 2, verified: true });
     } finally {
       store.close();
     }

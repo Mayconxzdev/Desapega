@@ -472,7 +472,7 @@ export class WorkerQueue {
   async _handleSyncInbox(job) {
     if (typeof this.handlers.syncInbox === 'function') {
       const result = await this.handlers.syncInbox(job, { store: this.store, config: this.config });
-      return this._finishExternal(job, result, Number.isInteger(result?.synced) && result.synced >= 0 && !result.status);
+      return this._finishExternal(job, result, Number.isInteger(result?.synced) && result.synced >= 0 && !result.status && (job.platform==='lab'||result.verified===true));
     }
 
     const adapter = this.adapters?.[job.platform];
@@ -490,6 +490,7 @@ export class WorkerQueue {
       livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
     });
 
+    if (job.platform!=='lab' && inbox?.verified!==true) return this._finishExternal(job,inbox,false);
     const threads = Array.isArray(inbox?.threads) ? inbox.threads : [];
     const processed = [];
     const defaultProduct = this.store.listProducts()[0] || null;

@@ -473,4 +473,28 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       }
     }
   });
+  await t.test('Contingência: pacote de publicação realista não altera estado do anúncio', async () => {
+    const p=app.store.addProduct({title:'Celular QA contingência',price:1234.56,description:'Aparelho sintético de laboratório'});
+    const listing=app.store.saveListingDraft(p.id,'olx',{title:p.title,priceCents:p.priceCents,description:p.description,photos:[],platform:'olx'});
+    const context=await browser.newContext({viewport:{width:1366,height:768}});
+    const page=await context.newPage();
+    const {pageErrors}=attachErrorCollectors(page);
+    try {
+      await page.goto(baseUrl,{waitUntil:'networkidle'});
+      await dismissWizardIfOpen(page);
+      await page.getByRole('button',{name:'Anúncios',exact:true}).click();
+      const row=page.getByRole('row').filter({hasText:'Celular QA contingência'});
+      await row.getByRole('button',{name:'Preparar publicação'}).click();
+      const panel=page.getByRole('region',{name:'Pacote de publicação assistida'});
+      await panel.waitFor({state:'visible'});
+      assert.equal(await panel.locator('textarea').nth(1).inputValue(),'1234,56');
+      assert.equal(await panel.locator('textarea').last().inputValue(),'https://www.olx.com.br/anunciar');
+      assert.equal(app.store.getListing(listing.id).externalUrl,null);
+      assert.notEqual(app.store.getListing(listing.id).status,'published');
+      await panel.getByRole('button',{name:'Fechar pacote'}).click();
+      assert.equal(await panel.count(),0);
+      assert.equal(pageErrors.length,0);
+    } finally {await context.close();}
+  });
+
 });

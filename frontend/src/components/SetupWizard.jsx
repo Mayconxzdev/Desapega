@@ -160,7 +160,8 @@ export function SetupWizard({ onFinished, initialRules }) {
     try {
       const data = runFresh ? await api.runDiagnostics() : await api.getDiagnostics();
       setDiag(data);
-      const s = String(data?.status || '').toLowerCase();
+      const local = normalizeChecks(data?.checks).filter(c=>c.id !== 'live_publishing_gate');
+      const s = data?.status === 'indisponivel' ? 'indisponivel' : local.length && local.every(c=>isCheckOk(c.status)) ? 'pronto' : String(data?.status || '').toLowerCase();
       if (s === 'pronto') setDiagState('pronto');
       else if (s === 'indisponivel') setDiagState('indisponivel');
       else setDiagState('parcial');
@@ -202,8 +203,16 @@ export function SetupWizard({ onFinished, initialRules }) {
       if (st?.dedicatedMode !== undefined) {
         setWaDedicatedMode(Boolean(st.dedicatedMode));
       }
-      if (st?.pairingCode) setWaPairCode(String(st.pairingCode));
-      if (st?.lastError) setError(st.lastError);
+      setWaPairCode(st?.pairingCode ? String(st.pairingCode) : '');
+      if (currentStep.id !== 'E') return st;
+      if (st?.status === 'connected') {
+        setError('');
+        setInfo(prev=>/Aguardando leitura|Reconectando/.test(prev) ? 'WhatsApp conectado com sucesso.' : prev);
+      } else if (st?.status === 'connecting' && st?.disconnectReason === 'restartRequired') {
+        setError('');
+        setInfo('Pareamento recebido. Reconectando WhatsApp automaticamente.');
+      } else if (st?.lastError && ['error','logged_out','disconnected'].includes(st.status)) setError(st.lastError);
+      return st;
     } catch {
       // ignora
     }
@@ -225,7 +234,7 @@ export function SetupWizard({ onFinished, initialRules }) {
       pollTimerRef.current = null;
     }
     const status = String(waStatus?.status || '').toLowerCase();
-    if (status === 'connecting' || status === 'qr_ready' || status === 'pairing_ready') {
+    if (currentStep.id === 'E' && ['connecting','qr_ready','pairing_ready','disconnected'].includes(status)) {
       pollTimerRef.current = setInterval(() => {
         loadWhatsApp();
       }, 1500);
@@ -236,7 +245,9 @@ export function SetupWizard({ onFinished, initialRules }) {
         pollTimerRef.current = null;
       }
     };
-  }, [waStatus?.status]);
+  }, [waStatus?.status, currentStep.id]);
+
+  useEffect(() => { if (currentStep.id === 'E') void loadWhatsApp(); }, [currentStep.id]);
 
   // Contador regressivo de expiração do QR Code
   useEffect(() => {
@@ -254,15 +265,16 @@ export function SetupWizard({ onFinished, initialRules }) {
   }, [waStatus?.qrExpiresAt]);
 
   const diagChecks = useMemo(() => normalizeChecks(diag?.checks), [diag]);
-  const hasFailedCheck = diagChecks.some((c) => !isCheckOk(c.status) && !isCheckWarning(c.status));
-  const hasWarningCheck = diagChecks.some((c) => isCheckWarning(c.status));
+  const localChecks = useMemo(()=>diagChecks.filter(c=>c.id !== 'live_publishing_gate'),[diagChecks]);
+  const hasFailedCheck = localChecks.some((c) => !isCheckOk(c.status) && !isCheckWarning(c.status));
+  const hasWarningCheck = localChecks.some((c) => isCheckWarning(c.status));
 
   const prepPct = useMemo(() => {
-    if (!diagChecks.length) return 0;
-    const okCount = diagChecks.filter((c) => isCheckOk(c.status)).length;
-    const warnCount = diagChecks.filter((c) => isCheckWarning(c.status)).length;
-    return Math.round(((okCount + warnCount * 0.5) / diagChecks.length) * 100);
-  }, [diagChecks]);
+    if (!localChecks.length) return 0;
+    const okCount = localChecks.filter((c) => isCheckOk(c.status)).length;
+    const warnCount = localChecks.filter((c) => isCheckWarning(c.status)).length;
+    return Math.round(((okCount + warnCount * 0.5) / localChecks.length) * 100);
+  }, [localChecks]);
 
   // Automatic preparation on the first visit; retry remains available if it fails.
   useEffect(() => {
@@ -284,7 +296,8 @@ export function SetupWizard({ onFinished, initialRules }) {
       const fresh = await api.runDiagnostics();
       setDiag(fresh);
 
-      const checks = normalizeChecks(fresh?.checks);
+      const checks = normalizeChecks(fresh?.checks).filter(c=>c.id !== 'live_publishing_gate');
+      setDiagState(fresh?.status === 'indisponivel' ? 'indisponivel' : checks.length && checks.every(c=>isCheckOk(c.status)) ? 'pronto' : 'parcial');
       const anyFail = checks.some((c) => !isCheckOk(c.status) && !isCheckWarning(c.status));
       const anyWarn = checks.some((c) => isCheckWarning(c.status));
 
@@ -445,8 +458,10 @@ export function SetupWizard({ onFinished, initialRules }) {
           dedicatedMode: waDedicatedMode,
         });
       }
-      await loadWhatsApp();
-      setInfo('Aguardando leitura do QR Code ou confirmação do código de pareamento.');
+      const status = await loadWhatsApp();
+      if (status?.status === 'connected') setInfo('WhatsApp conectado com sucesso.');
+      else if (status?.status === 'connecting' && status?.disconnectReason === 'restartRequired') setInfo('Pareamento recebido. Reconectando WhatsApp automaticamente.');
+      else if (['qr_ready','pairing_ready','connecting'].includes(status?.status)) setInfo('Aguardando leitura do QR Code ou confirmação do código de pareamento.');
     } catch (e) {
       setError(e.message);
     } finally {
@@ -721,12 +736,13 @@ export function SetupWizard({ onFinished, initialRules }) {
                   Nunca pedimos nem salvamos sua senha em texto puro. Ao concluir o login na janela,
                   clique em <strong>Terminei o login</strong> (fechar a janela manualmente apenas encerra a tentativa sem comprovar acesso).
                 </p>
+                {plat === 'olx' && <div className="alert alert-info">Se o Google rejeitar o navegador ou a OLX informar um bloqueio de rede, não insista. Confira o acesso em um navegador comum, fora do Desapega, ou utilize uma forma de login oficial alternativa da OLX. O acesso externo não conecta automaticamente o robô.</div>}
                 <div className="card stack">
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <div>
                       <strong>Conta {plat === 'olx' ? 'OLX Brasil' : 'Facebook Marketplace'}</strong>
                       <div className="muted" style={{ fontSize: 12 }}>
-                        {acc?.account_label || 'Nenhuma sessão autenticada salva ainda'}
+                        {acc?.accountLabel || (acc?.hasSession ? (acc.status === 'connected' ? 'Sessão salva e verificada' : 'Sessão salva; verificação pendente') : acc?.status === 'connected' ? 'Conexão informada; armazenamento não confirmado' : 'Nenhuma sessão autenticada salva ainda')}
                       </div>
                     </div>
                     <StatusBadge status={st} />
@@ -739,7 +755,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                     >
                       {busy ? 'Aguardando conclusão...' : plat === 'olx' ? 'Conectar minha OLX' : 'Conectar meu Facebook Marketplace'}
                     </button>
-                    <button className="btn btn-primary" onClick={() => handleFinishLoginPlatform(plat)}>
+                    <button className="btn btn-primary" disabled={!busy || st === 'verificando_sessao'} onClick={() => handleFinishLoginPlatform(plat)}>
                       Terminei o login
                     </button>
                     <button className="btn" disabled={busy} onClick={() => handleCheckPlatform(plat)}>
@@ -779,7 +795,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                       checked={waDedicatedMode}
                       onChange={(e) => setWaDedicatedMode(e.target.checked)}
                     />
-                    Usar número dedicado para o robô (recomendado)
+                    Usar número dedicado para o robô (opcional)
                   </label>
 
                   {!waDedicatedMode && (
@@ -916,7 +932,7 @@ export function SetupWizard({ onFinished, initialRules }) {
               <div className="card stack">
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <strong>Estado geral do Desapega</strong>
-                  <StatusBadge status={diag?.status || 'homologacao_real'} />
+                  <StatusBadge status={diag?.status || 'homologacao_real'} label={diag?.status === 'homologacao_real' ? 'Operação comercial pendente' : undefined} />
                 </div>
                 <div className="grid-3">
                   <div className="card" style={{ background: 'var(--surface-muted)' }}>

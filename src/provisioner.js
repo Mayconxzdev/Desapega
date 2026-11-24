@@ -221,8 +221,7 @@ export class Provisioner {
     const launch = await testBrowserLaunch({dataDir:this.store.dataDir,browsers,force:true});
     if (launch.ok) {
       const activeVersion =
-        browsers.details.chrome.version ||
-        browsers.details.edge.version ||
+        browsers.details[launch.channel === 'msedge' ? 'edge' : launch.channel]?.version ||
         pwInfo.version ||
         'detectado';
       this._saveComponent('browser', {

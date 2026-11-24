@@ -25,7 +25,7 @@ const PLATFORM_SELECTORS = Object.freeze({
       '[data-testid="user-menu"], a[href*="meus-anuncios"], [data-testid="my-ads-list"], [data-ds-component="DS-Avatar"]',
     loginPrompt:
       'input[type="password"], a[href*="/login"], form[action*="login"], [data-testid="login-button"]',
-    loginUrlPattern: /(\/login|accounts\.olx\.com\.br|\/entrar)/i,
+    loginUrlPattern: /(\/login|accounts\.olx\.com\.br|conta\.olx\.com\.br|\/acesso|\/entrar)/i,
     listingItem:
       '[data-testid="listing-item"], .olx-ad-card, [data-ad-id], a[href*="olx.com.br/d/"]',
     publishButton:
@@ -1185,6 +1185,7 @@ export class MarketplaceAdapter {
     if (typeof page.locator !== 'function') return false;
     try {
       const url = typeof page.url === 'function' ? page.url() : '';
+      if (!isAllowedUrl(this.platform.id,url)) return false;
       // Verificação negativa: URL de login nunca é considerada autenticada
       if (this.selectors.loginUrlPattern && this.selectors.loginUrlPattern.test(url)) {
         return false;
