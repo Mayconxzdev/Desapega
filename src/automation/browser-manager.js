@@ -1,3 +1,4 @@
+import { acquireProcessLease } from '../runtime/instance-lease.js';
 import { randomInt } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -85,6 +86,7 @@ export class BrowserCapabilityManager {
     this.activeBrowsers = new Map();
     this.lastDiscovery = null;
     this.fencingCounter = 0;
+    this.profileLeases = new Map();
   }
 
   async loadPlaywright() {
@@ -200,59 +202,21 @@ export class BrowserCapabilityManager {
    * @param {string} platform
    * @param {string} profileDir
    */
-  acquireProfileLock(platform, profileDir) {
-    const lockPath = path.join(profileDir, '.desapega.lock');
-    const claim = lockPath + '.reclaim';
-    const fencingToken = randomInt(1, 2 ** 47 - 1);
-    const data = JSON.stringify({ platform, pid: process.pid, fencingToken, acquiredAt: new Date().toISOString() });
-    const create = () => {
-      fs.writeFileSync(lockPath, data, { mode: 0o600, flag: 'wx' });
-      return { lockPath, fencingToken };
-    };
-    try { return create(); } catch (err) { if (err.code !== 'EEXIST') throw err; }
-    // Only one contender may reclaim a dead process's lock; ambiguous locks fail closed.
-    let fd;
-    try { fd = fs.openSync(claim, 'wx', 0o600); }
-    catch (err) { if (err.code !== 'EEXIST') throw err; throw new Error('Perfil bloqueado: recuperação concorrente.'); }
-    try {
-      let existing;
-      try { existing = JSON.parse(fs.readFileSync(lockPath, 'utf8')); }
-      catch (err) {
-        if (err.code === 'ENOENT') return create();
-        throw new Error('Perfil bloqueado: lock ilegível; verifique processos ativos antes de reparar.');
-      }
-      if (!Number.isSafeInteger(existing.pid) || existing.pid <= 0 || !existing.fencingToken)
-        throw new Error('Perfil bloqueado: lock inválido.');
-      try { process.kill(existing.pid, 0); }
-      catch (err) {
-        if (err.code === 'ESRCH') {
-          fs.unlinkSync(lockPath);
-          return create();
-        }
-        throw new Error('Perfil bloqueado: não foi possível confirmar encerramento do processo.');
-      }
-      throw new Error('Perfil bloqueado por outro processo ativo (PID ' + existing.pid + ').');
-    } finally {
-      fs.closeSync(fd);
-      fs.unlinkSync(claim);
-    }
+  acquireProfileLock(platform,profileDir) {
+    const key=path.resolve(profileDir);
+    if(this.profileLeases.has(key))throw new Error('Perfil bloqueado por sessão ativa.');
+    const lease=acquireProcessLease(key,{lockFileName:'.desapega.lock'});
+    if(!lease.acquired)throw new Error('Perfil bloqueado por outra instância (PID '+(lease.pid??'indeterminado')+').');
+    const fencingToken=randomInt(1,2**47-1);
+    this.profileLeases.set(key,{lease,fencingToken,platform});
+    return {lockPath:lease.lockPath,fencingToken};
   }
 
-  releaseProfileLock(profileDir, fencingToken = null) {
-    const lockPath = path.join(profileDir, '.desapega.lock');
-    if (!fs.existsSync(lockPath)) return false;
-    try {
-      if (fencingToken !== null) {
-        const current = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-        if (current?.fencingToken !== fencingToken || current?.pid !== process.pid) {
-          return false;
-        }
-      }
-      fs.unlinkSync(lockPath);
-      return true;
-    } catch {
-      return false;
-    }
+  releaseProfileLock(profileDir,fencingToken=null) {
+    const key=path.resolve(profileDir),entry=this.profileLeases.get(key);
+    if(!entry||(fencingToken!==null&&entry.fencingToken!==fencingToken))return false;
+    try{entry.lease.release();return true;}
+    finally{this.profileLeases.delete(key);}
   }
 
   /**

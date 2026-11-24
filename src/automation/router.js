@@ -1,3 +1,5 @@
+import { SessionLock, acquireSessionPage, closeInteractiveSession, runOwnedSession } from './session-runtime.js';
+export { SessionLock };
 import { locateWithFormObserver } from './form-observer.js';
 import { locateWithCdp } from './cdp-recovery.js';
 import os from 'node:os';
@@ -74,27 +76,7 @@ export function chooseExecutor({
 /**
  * Mutex por sessão de plataforma para garantir apenas um escritor ativo por vez.
  */
-export class SessionLock {
-  #held = new Set();
-
-  acquire(id) {
-    if (this.#held.has(id)) {
-      throw new Error(`Sessão já está sendo controlada: ${id}`);
-    }
-    this.#held.add(id);
-    let released = false;
-    return () => {
-      if (!released) {
-        this.#held.delete(id);
-        released = true;
-      }
-    };
-  }
-
-  busy(id) {
-    return this.#held.has(id);
-  }
-}
+// SessionLock is implemented in session-runtime.js.
 
 const CHALLENGE_PATTERNS = [
   /captcha/i,
@@ -256,58 +238,9 @@ export class HybridAutomationEngine {
   /**
    * Fecha uma sessão interativa mantida aberta para retry de login.
    */
-  async closeSession(platform) {
-    const entry = this.openInteractiveSessions.get(platform);
-    if (!entry) return false;
-    this.openInteractiveSessions.delete(platform);
-    try { await entry.context?.close?.(); } catch (err) { this.openInteractiveSessions.set(platform, entry); throw err; }
-    this.browserManager.releaseActive(platform);
-    return true;
-  }
+  async closeSession(platform) { return closeInteractiveSession(this,platform); }
 
-  /**
-   * Adquire controle exclusivo de sessão e aba ativa para a plataforma.
-   */
-  async acquirePageLease(platform, context, { owner = 'job', reuseExistingPage = true } = {}) {
-    const releaseLock = this.lock.acquire(platform);
-    try {
-      const pages = typeof context.pages === 'function' ? context.pages() : [];
-      const page = reuseExistingPage && pages.length > 0 ? pages[0] : await context.newPage();
-
-      if (typeof page.bringToFront === 'function') {
-        await page.bringToFront().catch(() => {});
-      }
-
-      const lease = {
-        platform,
-        owner,
-        page,
-        acquiredAt: new Date().toISOString(),
-        released: false,
-      };
-      this.activePageLeases.set(platform, lease);
-
-      const release = () => {
-        if (!lease.released) {
-          lease.released = true;
-          if (this.activePageLeases.get(platform)===lease) this.activePageLeases.delete(platform);
-          releaseLock();
-        }
-      };
-
-      if (typeof context.on === 'function') {
-        context.on('close', () => {
-          this.openInteractiveSessions.delete(platform);
-          release();
-        });
-      }
-
-      return { page, lease, release };
-    } catch (err) {
-      releaseLock();
-      throw err;
-    }
-  }
+  async acquirePageLease(platform,context,options={}) { return acquireSessionPage(this,platform,context,options); }
 
   getActiveLease(platform) {
     return this.activePageLeases.get(platform) ?? null;
@@ -325,110 +258,8 @@ export class HybridAutomationEngine {
   /**
    * Executa tarefa com sessão exclusiva, `context.tracing` e captura de evidências em caso de falha.
    */
-  async withSession(platform, taskFn, options = {}) {
-    this.ensureEvidenceDir();
-    if (this.lock.busy(platform)) throw new Error('Sessão já está sendo controlada: ' + platform);
-    let ownedContext = null;
-    let context = options.context ?? null;
-    let channel = options.channel ?? null;
-
-    if (!context) {
-      const existing = this.openInteractiveSessions.get(platform);
-      if (existing) {
-        context = existing.context;
-        channel = existing.channel;
-        ownedContext = existing.context;
-      } else {
-        const launchOpts = {
-          ...options,
-          viewport: options.viewport ?? (this.lowMemoryProfile ? { width: 1200, height: 800 } : undefined),
-          onContextClosed: () => {
-            this.openInteractiveSessions.delete(platform);
-            options.onContextClosed?.();
-          },
-        };
-        const launched = await this.launchPersistentContext(platform, launchOpts);
-        context = launched.context;
-        channel = launched.channel;
-        ownedContext = context;
-      }
-    }
-
-    let page, release;
-    try {
-      ({ page, release } = await this.acquirePageLease(platform, context, { owner: options.owner ?? 'session' }));
-    } catch (error) {
-      // Only close a context opened by this call, never another active lease.
-      if (ownedContext && !this.lock.busy(platform)) {
-        try { await ownedContext.close(); this.browserManager.releaseActive(platform); }
-        catch { this.openInteractiveSessions.set(platform,{context:ownedContext,channel}); }
-      }
-      throw error;
-    }
-
-    if (options.storageState?.cookies?.length && typeof context.addCookies === 'function') {
-      await context.addCookies(options.storageState.cookies).catch(() => {});
-    }
-
-    const authSession=options.owner==='connectAccount'||options.privateSession===true;
-    const tracingActive = !authSession && Boolean(context.tracing && typeof context.tracing.start === 'function');
-    if (tracingActive) {
-      await context.tracing
-        .start({ screenshots: true, snapshots: true, sources: false })
-        .catch(() => {});
-    }
-
-    let tracePath = null;
-    let screenshotPath = null;
-    let keepOpen = false;
-    try {
-      const result = await taskFn({ context, page, channel, engine: this });
-      if (options.keepOpenOnRecoverable && result?.recoverable) {
-        keepOpen = true;
-      }
-      if (!authSession && options.captureSuccessScreenshot) {
-        screenshotPath = await this.captureScreenshot(page, `${platform}-ok`).catch(() => null);
-      }
-      if (tracingActive) {
-        if (options.saveTraceOnSuccess) {
-          tracePath = path.join(this.evidenceDir, `${platform}-ok-${Date.now()}.zip`);
-          await context.tracing.stop({ path: tracePath }).catch(() => {});
-        } else {
-          await context.tracing.stop().catch(() => {});
-        }
-      }
-      return { result, tracePath, screenshotPath, channel };
-    } catch (err) {
-      if (options.keepOpenOnRecoverable) {
-        const classified = classifyBrowserFailure(err);
-        if (classified.recoverable) keepOpen = true;
-      }
-      if (!authSession) screenshotPath = await this.captureScreenshot(page, `${platform}-error`).catch(() => null);
-      if (tracingActive) {
-        tracePath = path.join(this.evidenceDir, `${platform}-error-${Date.now()}.zip`);
-        await context.tracing.stop({ path: tracePath }).catch(() => {});
-      }
-      err.evidence = { tracePath, screenshotPath };
-      throw err;
-    } finally {
-      release();
-      if (ownedContext) {
-        if (keepOpen) {
-          this.openInteractiveSessions.set(platform, { context: ownedContext, channel });
-        } else {
-          this.openInteractiveSessions.delete(platform);
-          if (options.closeOnFinish !== false) {
-            try {
-              await ownedContext.close();
-              this.browserManager.releaseActive(platform);
-            } catch {
-              // Never release a profile whose browser may still be alive.
-              this.openInteractiveSessions.set(platform, { context: ownedContext, channel });
-            }
-          }
-        }
-      }
-    }
+  async withSession(platform,taskFn,options={}) {
+    return runOwnedSession(this,platform,taskFn,options,classifyBrowserFailure);
   }
 
   /**
