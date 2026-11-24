@@ -113,6 +113,7 @@ export function createConfig(overrides = {}) {
     paths,
     browser: overrides.browser ?? process.env.DESAPEGA_BROWSER ?? 'chromium',
     nativeFileDialogEnabled: parseBoolFlag(overrides.nativeFileDialogEnabled ?? process.env.DESAPEGA_NATIVE_FILE_DIALOG, false),
+    flauiEnabled: parseBoolFlag(overrides.flauiEnabled ?? process.env.DESAPEGA_FLAUI_ENABLED, false),
     localMcpEnabled: parseBoolFlag(overrides.localMcpEnabled ?? process.env.DESAPEGA_LOCAL_MCP, false),
     externalObserversEnabled: parseBoolFlag(overrides.externalObserversEnabled ?? process.env.DESAPEGA_EXTERNAL_OBSERVERS, false),
     extensionObserverEnabled: parseBoolFlag(overrides.extensionObserverEnabled ?? process.env.DESAPEGA_EXTENSION_OBSERVER, true),

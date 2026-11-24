@@ -1,0 +1,16 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {resolveDataDir} from '../src/config.js';
+if(process.platform!=='win32'||!process.argv.includes('--consent'))throw Error('Windows e consentimento explícito exigidos.');
+const project=fileURLToPath(new URL('../integrations/flaui/Desapega.FlaUI.csproj',import.meta.url));
+const dir=path.join(resolveDataDir(),'external-flaui'),marker=path.join(dir,'verified.json');
+fs.mkdirSync(dir,{recursive:true});fs.rmSync(marker,{force:true});
+const arch=process.arch==='arm64'?'win-arm64':'win-x64';
+const r=spawnSync('dotnet',['publish',project,'-c','Release','-r',arch,'--self-contained','true','-p:PublishSingleFile=true','-p:IncludeNativeLibrariesForSelfExtract=true','-o',dir],{stdio:'inherit',shell:false,windowsHide:true});
+if(r.status!==0)throw Error('Compilação/auditoria FlaUI não aprovada.');
+const exe=path.join(dir,'Desapega.FlaUI.exe');const sha256=createHash('sha256').update(fs.readFileSync(exe)).digest('hex');
+fs.writeFileSync(marker,JSON.stringify({version:'5.0.0',sha256,scope:'lab-only',builtAt:new Date().toISOString()}));
+console.log('FlaUI compilado; ainda exige homologação do diálogo nativo em laboratório.');

@@ -263,7 +263,7 @@ export class HybridAutomationEngine {
     const lease=this.getActiveLease(platform);
     if(!lease||lease.page!==page||lease.contextClosed||!this.lock.busy(platform)||!isAllowedUrl(platform,page.url())||(await detectSecurityChallenge(page)).detected)return false;
     const pages=page.context?.().pages?.()||[];if(pages.length!==1||pages[0]!==page)return false;
-    return this.nativeFileDialog.select({browser:this.browserManager.activeBrowsers?.get(platform),photos});
+    return this.nativeFileDialog.select({browser:this.browserManager.activeBrowsers?.get(platform),photos,useFlaUi:platform==='lab'&&this.config.flauiEnabled===true});
   }
 
   getActiveLease(platform) {

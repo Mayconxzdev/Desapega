@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
+import {createHash} from 'node:crypto';
 
 // Only managed browser file dialogs. No coordinates, keyboard injection or unrelated windows.
 export const WINDOWS_DIALOG_SCRIPT=String.raw`
@@ -61,6 +62,14 @@ public static class DialogOwner {
   if($valuePattern.Current.IsReadOnly -or -not [DialogOwner]::Owned($hwnd,$browserPid)){throw 'dialog_changed'}
   $files=@($req.files)
   if($files.Count -lt 1 -or $files.Count -gt 20){throw 'invalid_files'}
+  if($req.flauiHelper){
+    $payload=@{pid=$browserPid;hwnd=$hwnd.ToInt64();startedAt=$req.startedAt;files=$files} | ConvertTo-Json -Compress
+    $response=$payload | & ([string]$req.flauiHelper)
+    if($LASTEXITCODE -ne 0){throw 'flaui_uncertain'}
+    if(($response | ConvertFrom-Json).state -ne 'invoked'){throw 'flaui_blocked'}
+    @{state='invoked';executor='flaui'} | ConvertTo-Json -Compress
+    return
+  }
   $quoted=($files | ForEach-Object { '"'+[string]$_+'"' }) -join ' '
   $valuePattern.SetValue($quoted)
   if($valuePattern.Current.Value -cne $quoted -or -not [DialogOwner]::Owned($hwnd,$browserPid) -or -not $buttons[0].Current.IsEnabled){throw 'dialog_changed'}
@@ -96,17 +105,22 @@ export function validateNativePhotos(photos,uploadsDir){
  }catch{return null;}
 }
 
+export function verifiedFlaUiHelper(dataDir){
+ try{const root=path.join(dataDir,'external-flaui'),exe=path.join(root,'Desapega.FlaUI.exe');const manifest=JSON.parse(fs.readFileSync(path.join(root,'verified.json'),'utf8'));if(manifest.version!=='5.0.0'||!fs.lstatSync(exe).isFile()||createHash('sha256').update(fs.readFileSync(exe)).digest('hex')!==manifest.sha256)return null;return exe;}catch{return null;}
+}
+
 export class NativeFileDialog {
  constructor({dataDir,platform=process.platform,runner=runWindowsDialog}={}){this.dataDir=dataDir;this.platform=platform;this.runner=runner;this.busy=false;}
  supported(){return this.platform==='win32';}
- async select({browser,photos}){
+ async select({browser,photos,useFlaUi=false}){
   if(!this.supported()||this.busy||!browser||browser.headless!==false||!['chrome','msedge','chromium'].includes(browser.channel))return false;
   const startedAt=Number(browser.launchStartedAt);if(!Number.isSafeInteger(startedAt)||startedAt<=0||startedAt>Date.now())return false;
   const root=path.resolve(this.dataDir,'profiles'),profile=path.resolve(browser.launchDir||'');
   if(!profile.startsWith(root+path.sep)||!browser.fencingToken)return false;
   const files=validateNativePhotos(photos,path.join(this.dataDir,'uploads'));if(!files)return false;
+  const flauiHelper=useFlaUi?verifiedFlaUiHelper(this.dataDir):null;if(useFlaUi&&!flauiHelper)return false;
   this.busy=true;
-  try{const out=await this.runner({profile,startedAt,files});return out?.state==='invoked';}
+  try{const out=await this.runner({profile,startedAt,files,...(flauiHelper?{flauiHelper}:{})});return out?.state==='invoked';}
   finally{this.busy=false;}
  }
 }

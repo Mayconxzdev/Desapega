@@ -18,7 +18,8 @@
     "replay": "node src/cli.js replay",
     "observers:install": "node scripts/install-optional-observers.mjs",
     "observers:install-python": "node scripts/install-python-observers.mjs",
-    "mcp:install": "node scripts/install-local-mcp.mjs"
+    "mcp:install": "node scripts/install-local-mcp.mjs",
+    "flaui:install": "node scripts/install-flaui.mjs"
   },
   "dependencies": {
     "@primno/dpapi": "^2.0.1",
