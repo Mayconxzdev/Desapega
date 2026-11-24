@@ -8,7 +8,7 @@ import {createAdapter} from '../src/platforms/adapters.js';
 import {getPlatform} from '../src/platforms/registry.js';
 test('publicação e verificação independente de OLX e Facebook em Chromium real com páginas de teste interceptadas',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-publish-browser-'));
- const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
  try{
   const uploads=path.join(dir,'uploads');fs.mkdirSync(uploads);
   const photo=path.join(uploads,'12345678-1234-1234-1234-123456789abc.png');

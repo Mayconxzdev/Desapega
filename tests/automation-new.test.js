@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { chromium } from 'playwright';
 import { HybridAutomationEngine } from '../src/automation/router.js';
 import {
   BrowserCapabilityManager,
@@ -42,10 +43,14 @@ test('HybridAutomationEngine prefere chrome/msedge e faz fallback para chromium 
     }),
   });
 
-  const { channel } = await engine.launchPersistentContext('olx');
-  assert.deepEqual(attemptedChannels, ['chrome', 'msedge', 'chromium']);
-  assert.equal(channel, 'chromium');
-  fs.rmSync(dir, { recursive: true, force: true });
+  const { channel, context } = await engine.launchPersistentContext('olx');
+  try {
+    assert.deepEqual(attemptedChannels, ['chrome', 'msedge', 'chromium']);
+    assert.equal(channel, 'chromium');
+  } finally {
+    await context.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('HybridAutomationEngine integra context.tracing e captura evidências em falha', async () => {
@@ -181,22 +186,16 @@ test('Teach Studio parametriza templates, executa dry-run, edita passo e faz rol
   teach.reviewSkill(skill.id);
   assert.equal(skill.status, 'reviewed');
 
-  let filled = 0;
-  const mockPage = {
-    url: () => 'http://127.0.0.1:4177/lab',
-    getByLabel: () => ({ count: async () => 1, fill: async () => filled++ }),
-    getByRole: () => ({ count: async () => 1 }),
-    locator: (selector) => ({ count: async () => selector.includes('captcha') ? 0 : 1, fill: async () => filled++, click: async () => {} }),
-  };
-
-  // Dry-run valida sem mutar a página
-  const dry = await teach.testSkill(
-    skill,
-    { title: 'Moto G84 256GB', price: 1100 },
-    { page: mockPage, dryRun: true }
-  );
-  assert.equal(dry.status, 'dry_run_ok');
-  assert.equal(filled, 0);
+  const browser = await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
+  try {
+    const page=await browser.newPage();
+    await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<label for="t">Título do anúncio</label><input id="t"><label for="p">Preço</label><input id="p"><button id="pub">Publicar</button>'}));
+    await page.goto('http://127.0.0.1:4177/lab');
+    const dry=await teach.testSkill(skill,{title:'Moto G84 256GB',price:1100},{page,dryRun:true});
+    assert.equal(dry.status,'dry_run_ok');
+    assert.equal(await page.locator('#t').inputValue(),'');
+    assert.equal(await page.locator('#p').inputValue(),'');
+  } finally { await browser.close(); }
 
   // Edita um único passo -> cria v2
   const v2 = teach.editStep(skill, 0, { selector: { css: '#title-v2' } }, 'Ajuste de seletor');
@@ -393,20 +392,18 @@ test('Portões granulares por operação e roteamento por tipo de problema (moda
   assert.equal(aiCalled, 0);
 
   // 3. Observação semântica resolve por label aproximado sem chamar IA
-  const semanticPage = {
-    url: () => 'http://127.0.0.1:4177/lab',
-    title: async () => 'Lab',
-    getByLabel: (_hint, opts) => ({
-      count: async () => (opts?.exact === false ? 1 : 0),
-    }),
-    locator: () => ({ count: async () => 0, innerText: async () => '' }),
-  };
-  const stepSem = { kind: 'fill', selector: { css: '#broken', label: 'Título' }, input: 'title' };
-  const semRes = await engine.resolveWithRecovery(semanticPage, stepSem, { platform: 'lab' });
-  assert.equal(semRes.tier, 'semantic');
-  assert.equal(semRes.usedAi, false);
-  assert.equal(semRes.healed, true);
-  assert.equal(aiCalled, 0);
+  const browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
+  try{
+    const page=await browser.newPage();
+    await page.setContent('<label for="new-title">Nome do aparelho</label><input id="new-title">');
+    const stepSem={kind:'fill',selector:{css:'#broken',label:'Título'},input:'title'};
+    const semRes=await engine.resolveWithRecovery(page,stepSem,{platform:'unknown'});
+    assert.equal(semRes.tier,'semantic');
+    assert.equal(semRes.usedAi,false);
+    assert.equal(semRes.healed,true);
+    assert.equal(await semRes.locator.getAttribute('id'),'new-title');
+    assert.equal(aiCalled,0);
+  }finally{await browser.close();}
 });
 
 test('checkSession(null), integração DPAPI real (security.js), BrowserCapabilityManager e diagnóstico DNS', async () => {

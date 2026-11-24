@@ -76,3 +76,14 @@ test('benchmark rejeita atribuição de resultado a runtime diferente',async()=>
   const report=await new EvalEngine({dataset:[{id:'x'}]}).runBenchmark(async()=>({text:'ok',runtimeMismatch:true}));
   assert.equal(report.passed,false);
 });
+
+test('automatic benchmark falls back safely if a responding runtime has no compatible model; explicit request does not',async()=>{
+  const router=makeRouter({preferredMode:'auto',ollamaModel:'missing-model'});
+  router.getStatus=async()=>({activeProvider:'ollama',local:{ollama:{available:true,models:['unrelated-model']},lmstudio:{available:false,models:[]},llamacpp:{available:false,models:[]}}});
+  const report=await router.runBenchmark();
+  assert.equal(report.provider,'deterministic');
+  assert.equal(report.realRuntime,false);
+  assert.equal(report.modelId,'rule-based-v1');
+  await assert.rejects(router.runBenchmark({provider:'ollama'}),/Nenhum modelo local/);
+  await assert.rejects(router.runBenchmark({requireVision:true}),/modelo visual/);
+});

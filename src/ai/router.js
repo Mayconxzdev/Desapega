@@ -549,11 +549,19 @@ export class AiRouter {
   // never as evidence that the requested model passed.
   async runBenchmark({ provider, modelId, requireVision = false } = {}) {
     const status = await this.getStatus();
-    const chosen = provider || status.activeProvider;
-    if (![...LOCAL_PROVIDERS,'deterministic'].includes(chosen)) throw new Error('Benchmark automático restrito a runtime local ou determinístico.');
     const cfg=this._loadConfig();
-    const endpoint=status.local[chosen];
-    const model=chosen==='deterministic'?'rule-based-v1':modelId || this.selectInstalledModel(endpoint?.models,[this.registry.getActiveModelId(),{ollama:cfg.ollamaModel,lmstudio:cfg.lmstudioModel,llamacpp:cfg.llamaCppModel}[chosen]]);
+    const selectModel = p => this.selectInstalledModel(status.local[p]?.models,[this.registry.getActiveModelId(),{ollama:cfg.ollamaModel,lmstudio:cfg.lmstudioModel,llamacpp:cfg.llamaCppModel}[p]],{requireVision});
+    let chosen = provider || status.activeProvider;
+    if (!provider && !modelId) {
+      // An HTTP health check is not proof that a compatible installed model exists.
+      // Automatic diagnostics may fall back, explicit benchmark requests may not.
+      if (chosen !== 'deterministic' && (!LOCAL_PROVIDERS.includes(chosen) || !selectModel(chosen))) {
+        chosen = LOCAL_PROVIDERS.find(p => status.local[p]?.available && selectModel(p)) || 'deterministic';
+      }
+    }
+    if (![...LOCAL_PROVIDERS,'deterministic'].includes(chosen)) throw new Error('Benchmark automático restrito a runtime local ou determinístico.');
+    if (requireVision && chosen==='deterministic') throw new Error('Nenhum modelo visual local instalado e compatível.');
+    const model=chosen==='deterministic'?'rule-based-v1':modelId || selectModel(chosen);
     if (!model) throw new Error('Nenhum modelo local instalado e compatível.');
     const opts={provider:chosen,model,strictProvider:true,strictModel:true};
     const report=await this.evalEngine.runBenchmark(async item=>{

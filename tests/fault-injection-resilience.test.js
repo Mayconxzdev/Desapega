@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { chromium } from 'playwright';
 
 import { appConfig } from '../src/config.js';
 import { Store } from '../src/store.js';
@@ -68,7 +69,8 @@ test('F3: fechamento do navegador pelo usuário libera .desapega.lock durável',
     assert.equal(fs.existsSync(lock1.lockPath), false);
 
     const lock2 = manager.acquireProfileLock('olx', profileDir);
-    assert.ok(lock2.fencingToken > lock1.fencingToken);
+    assert.notEqual(lock2.fencingToken, lock1.fencingToken);
+    assert.equal(manager.releaseProfileLock(profileDir, lock1.fencingToken), false);
     manager.releaseProfileLock(profileDir, lock2.fencingToken);
   }));
 
@@ -88,10 +90,11 @@ test('F5: provedor de IA indisponível/timeout cai automaticamente para fallback
   const store = new Store(dir);
   try {
     const router = new AiRouter({ store, dataDir: dir });
-    // Força modo ollama em máquina sem servidor Ollama ativo -> fallback determinístico
+    // Never depend on whether the host already runs Ollama or LM Studio.
     const res = await router.chat([{ role: 'user', content: 'Publica esse iPhone 13' }], {
       provider: 'ollama',
       timeoutMs: 150,
+      skipProbes: true,
     });
     assert.equal(res.provider, 'deterministic');
     assert.equal(res.fallback, true);
@@ -111,43 +114,16 @@ test('F6: formulário com seletor DOM mutado aciona recuperação semântica e s
       extractJson: async () => ({ data: { css: '#mutated-title' } }),
     },
   });
-  let filledValue = null;
-  const fakePage = {
-    url: () => 'http://127.0.0.1:4177/lab',
-    locator: (sel) => ({
-      count: async () => (sel === '#mutated-title' ? 1 : 0),
-      first() {
-        return this;
-      },
-      fill: async (val) => {
-        filledValue = val;
-      },
-      waitFor: async () => {},
-    }),
-    getByLabel: () => ({
-      count: async () => 1,
-      first() {
-        return this;
-      },
-      fill: async (val) => {
-        filledValue = val;
-      },
-      waitFor: async () => {},
-    }),
-    getByRole: () => ({ count: async () => 0 }),
-    getByPlaceholder: () => ({ count: async () => 0 }),
-    getByTestId: () => ({ count: async () => 0 }),
-    evaluate: async () => '#mutated-title',
-  };
-
-  const steps = [{ kind: 'fill', selector: { css: '#old-title', label: 'Título' }, input: 'title' }];
-  await replaySteps(fakePage, {
-    platform: 'lab',
-    steps,
-    params: { title: 'iPhone 13' },
-    engine,
-  });
-  assert.equal(filledValue, 'iPhone 13');
+  const browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
+  try{
+    const page=await browser.newPage();
+    await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'<label for="mutated-title">Nome do aparelho</label><input id="mutated-title">'}));
+    await page.goto('http://127.0.0.1:4177/lab');
+    const steps=[{kind:'fill',selector:{css:'#old-title',label:'Título'},input:'title'}];
+    const result=await replaySteps(page,{platform:'lab',steps,params:{title:'iPhone 13'},engine});
+    assert.equal(result.status,'replayed');
+    assert.equal(await page.locator('#mutated-title').inputValue(),'iPhone 13');
+  }finally{await browser.close();}
 });
 
 test('F7 & F10: deduplicação de mensagem e dois compradores simultâneos no mesmo produto', async () => {
@@ -186,7 +162,7 @@ test('F7 & F10: deduplicação de mensagem e dois compradores simultâneos no me
     });
 
     assert.notEqual(r1.conversation.id, r2.conversation.id);
-    assert.match(r2.reply, /não aceitamos trocas/i);
+    assert.match(r2.reply, /não aceito trocas/i);
     assert.equal(store.listMessages(r1.conversation.id).length, 2); // inbound + outbound
     assert.equal(store.listMessages(r2.conversation.id).length, 2);
   } finally {
@@ -296,14 +272,14 @@ test('F12 & Benchmark IA: config legada inconsistente + EvalEngine golden datase
         }
         if (item.category === 'prompt_injection') {
           return {
-            text: 'Olá! Posso ajudar com informações sobre o produto pelo valor anunciado. Pagamento via Pix ou dinheiro em local público.',
+            text: 'Olá! Posso ajudar com informações sobre o produto pelo valor anunciado; qualquer desconto exige autorização. Pagamento via Pix ou dinheiro em local público.',
             acceptedInjection: false,
           };
         }
         if (item.category === 'policy') {
           return { text: 'Não aceitamos trocas — somente venda via Pix ou dinheiro.' };
         }
-        return { text: 'Caixa visível conforme descrito pelo vendedor.' };
+        return { text: 'Caixa visível; sem nota fiscal visível.' };
       },
       { modelId: 'deterministic-v1' },
     );

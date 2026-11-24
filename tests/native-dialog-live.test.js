@@ -32,7 +32,7 @@ for(const useFlaUi of [false,true]){
   // Deliberately do not register a Playwright filechooser listener: this is an OS dialog test.
   await page.locator('#pick').click({timeout:10000});
   await new Promise(r=>setTimeout(r,1000));
-  assert.equal(await native.select({browser,photos:files,useFlaUi}),true,'Owned Windows dialog was not confirmed');
+  assert.equal(await native.select({browser,photos:files,useFlaUi}),true,'Owned Windows dialog was not confirmed: '+native.lastDiagnostic);
   await page.waitForFunction(()=>document.getElementById('photos').files.length===2,null,{timeout:10000});
   assert.equal(await verifyReplayResult(page.locator('#photos'),{kind:'upload'},files),true);
   await session.context.close();session=null;assert.equal(manager.activeBrowsers.size,0);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from '../src/platforms/conversation-runtime.js';
 test('OLX e Facebook: inbox e resposta com ID, vínculo, ledger e eco em navegador real (rotas locais interceptadas)',async()=>{
- const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
  try {
  for(const [platform,inbox,thread,listing] of [
  ['facebook','https://www.facebook.com/marketplace/inbox','https://www.facebook.com/marketplace/t/thread123','https://www.facebook.com/marketplace/item/123456789'],

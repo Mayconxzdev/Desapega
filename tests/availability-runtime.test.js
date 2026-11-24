@@ -4,7 +4,7 @@ import {chromium} from 'playwright';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from '../src/platforms/availability-runtime.js';
 import {getPlatform} from '../src/platforms/registry.js';
 test('disponibilidade só atualiza após recarregar e confirmar anúncio exato nas duas plataformas',async()=>{
- const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,...(process.env.DESAPEGA_CHROMIUM_PATH?{executablePath:process.env.DESAPEGA_CHROMIUM_PATH}:{})});
  try{
  for(const platform of ['olx','facebook']){
  const page=await browser.newPage();

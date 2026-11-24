@@ -27,7 +27,7 @@ export function runPhaseOneTests({ full = false } = {}) {
   const files = selectTests(fs.readdirSync(path.join(root, 'tests')), full);
   const chromium = process.env.DESAPEGA_CHROMIUM_PATH || require('playwright').chromium.executablePath();
   if (!fs.statSync(chromium, { throwIfNoEntry: false })?.isFile()) throw new Error('Chromium real ausente: instale antes de homologar.');
-  const run = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files.map(file => path.join('tests', file))], {
+  const run = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-concurrency=1', ...files.map(file => path.join('tests', file))], {
     cwd: root, encoding: 'utf8', timeout: 30 * 60 * 1000, maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, DESAPEGA_CHROMIUM_PATH: chromium, DESAPEGA_LIVE_PUBLISHING: 'false' },
   });

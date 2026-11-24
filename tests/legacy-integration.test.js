@@ -51,6 +51,10 @@ test('fotos do vendedor persistem após reinício e intenção respeita homologa
     store.reviewSkill(skill.id);
     const worker=new WorkerQueue({store,config:{livePublishingEnabled:true}});
     await worker.processNext();await worker.processNext();
+    assert.equal(store.listJobs({kind:'publish-listing'}).length,0,'upload must also be homologated');
+    store.setSetting('homologation.platforms',{olx:{homologatedOperations:['publish','uploadPhotos']}});
+    assert.equal(worker.promotePendingPublications().length,1);
+    assert.equal(worker.promotePendingPublications().length,0,'promotion must be idempotent');
     const jobs=store.listJobs({kind:'publish-listing'});
     assert.equal(jobs.length,1);
     assert.equal(jobs[0].platform,'olx');

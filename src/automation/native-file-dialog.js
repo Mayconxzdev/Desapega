@@ -76,7 +76,10 @@ public static class DialogOwner {
   $invokePattern.Invoke()
   @{state='invoked'} | ConvertTo-Json -Compress
 } catch {
-  @{state='blocked'} | ConvertTo-Json -Compress
+  $known=@('browser_not_unique','file_dialog_not_unique','file_controls_not_unique','dialog_changed','invalid_files','flaui_uncertain','flaui_blocked')
+  $reason=[string]$_.Exception.Message
+  if($known -notcontains $reason){$reason='windows_dialog_error'}
+  @{state='blocked';reason=$reason} | ConvertTo-Json -Compress
 }
 `;
 
@@ -110,17 +113,25 @@ export function verifiedFlaUiHelper(dataDir){
 }
 
 export class NativeFileDialog {
- constructor({dataDir,platform=process.platform,runner=runWindowsDialog}={}){this.dataDir=dataDir;this.platform=platform;this.runner=runner;this.busy=false;}
+ constructor({dataDir,platform=process.platform,runner=runWindowsDialog}={}){this.dataDir=dataDir;this.platform=platform;this.runner=runner;this.busy=false;this.lastDiagnostic=null;}
  supported(){return this.platform==='win32';}
  async select({browser,photos,useFlaUi=false}){
-  if(!this.supported()||this.busy||!browser||browser.headless!==false||!['chrome','msedge','chromium'].includes(browser.channel))return false;
-  const startedAt=Number(browser.launchStartedAt);if(!Number.isSafeInteger(startedAt)||startedAt<=0||startedAt>Date.now())return false;
+  if(this.busy)return false;
+  this.lastDiagnostic=null;
+  if(!this.supported()||!browser||browser.headless!==false||!['chrome','msedge','chromium'].includes(browser.channel)){this.lastDiagnostic='unsupported_browser_or_os';return false;}
+  const startedAt=Number(browser.launchStartedAt);if(!Number.isSafeInteger(startedAt)||startedAt<=0||startedAt>Date.now()){this.lastDiagnostic='invalid_launch_identity';return false;}
   const root=path.resolve(this.dataDir,'profiles'),profile=path.resolve(browser.launchDir||'');
-  if(!profile.startsWith(root+path.sep)||!browser.fencingToken)return false;
-  const files=validateNativePhotos(photos,path.join(this.dataDir,'uploads'));if(!files)return false;
-  const flauiHelper=useFlaUi?verifiedFlaUiHelper(this.dataDir):null;if(useFlaUi&&!flauiHelper)return false;
+  if(!profile.startsWith(root+path.sep)||!browser.fencingToken){this.lastDiagnostic='invalid_profile_identity';return false;}
+  const files=validateNativePhotos(photos,path.join(this.dataDir,'uploads'));if(!files){this.lastDiagnostic='invalid_files';return false;}
+  const flauiHelper=useFlaUi?verifiedFlaUiHelper(this.dataDir):null;if(useFlaUi&&!flauiHelper){this.lastDiagnostic='unverified_flaui';return false;}
   this.busy=true;
-  try{const out=await this.runner({profile,startedAt,files,...(flauiHelper?{flauiHelper}:{})});return out?.state==='invoked';}
+  try{
+   const out=await this.runner({profile,startedAt,files,...(flauiHelper?{flauiHelper}:{})});
+   if(out?.state==='invoked'){this.lastDiagnostic='invoked';return true;}
+   const reasons=['browser_not_unique','file_dialog_not_unique','file_controls_not_unique','dialog_changed','invalid_files','flaui_uncertain','flaui_blocked','windows_dialog_error'];
+   this.lastDiagnostic=reasons.includes(out?.reason)?out.reason:'blocked';
+   return false;
+  }catch(error){this.lastDiagnostic='native_result_uncertain';throw error;}
   finally{this.busy=false;}
  }
 }

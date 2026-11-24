@@ -44,3 +44,13 @@ test('FlaUI is explicitly selected and only a hash-verified helper is passed to 
  const root=path.join(f.dir,'external-flaui');fs.mkdirSync(root);const exe=path.join(root,'Desapega.FlaUI.exe');fs.writeFileSync(exe,'fixture');const {createHash}=await import('node:crypto');fs.writeFileSync(path.join(root,'verified.json'),JSON.stringify({version:'5.0.0',sha256:createHash('sha256').update('fixture').digest('hex')}));
  assert.equal(await native.select(args),true);assert.equal(calls[0].flauiHelper,exe);fs.appendFileSync(exe,'tampered');assert.equal(await native.select(args),false);assert.equal(calls.length,1);
 });
+
+test('native diagnostic is bounded and does not expose paths or raw process errors',async t=>{
+ const f=fixture(t);
+ const native=new NativeFileDialog({dataDir:f.dir,platform:'win32',runner:async()=>({state:'blocked',reason:'file_dialog_not_unique'})});
+ assert.equal(await native.select({browser:f.browser,photos:[f.file]}),false);
+ assert.equal(native.lastDiagnostic,'file_dialog_not_unique');
+ native.runner=async()=>({state:'blocked',reason:f.file});
+ assert.equal(await native.select({browser:f.browser,photos:[f.file]}),false);
+ assert.equal(native.lastDiagnostic,'blocked');
+});
