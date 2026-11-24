@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { Dpapi, isPlatformSupported } from '@primno/dpapi';
+import { getLocalKey } from './runtime/local-key.js';
+let Dpapi, isPlatformSupported;
+if (process.platform === 'win32') {
+  try { ({ Dpapi, isPlatformSupported } = await import('@primno/dpapi')); } catch { /* native dependency unavailable */ }
+}
 
 const DPAPI_PREFIX = 'dpapi:v1:';
 const FALLBACK_PREFIX = 'local:v1:';
@@ -13,44 +14,12 @@ const SENSITIVE_KEY_RE =
  * Verifica se o DPAPI nativo do Windows está disponível neste ambiente.
  */
 export function isDpapiAvailable() {
-  if (process.platform !== 'win32') return false;
+  if (process.platform !== 'win32' || !Dpapi?.protectData || !Dpapi?.unprotectData) return false;
   try {
     return typeof isPlatformSupported === 'function' ? isPlatformSupported() : true;
   } catch {
     return false;
   }
-}
-
-let ephemeralFallbackKey = null;
-
-/**
- * Deriva uma chave local segura para fallback em ambientes não-Windows ou de teste.
- * Nunca usa string estática hardcoded; sem dataDir usa chave efêmera aleatória por processo.
- */
-function getFallbackKey(dataDir = null) {
-  const envSecret = process.env.DESAPEGA_FALLBACK_KEY || process.env.DESAPEGA_SECRET_KEY;
-  if (envSecret && envSecret.length >= 16) {
-    return crypto.createHash('sha256').update(envSecret).digest();
-  }
-  if (dataDir) {
-    const keyFile = path.join(path.resolve(dataDir), '.local-key');
-    try {
-      if (fs.existsSync(keyFile)) {
-        const hex = fs.readFileSync(keyFile, 'utf8').trim();
-        if (hex.length === 64) return Buffer.from(hex, 'hex');
-      }
-      fs.mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 });
-      const generated = crypto.randomBytes(32);
-      fs.writeFileSync(keyFile, generated.toString('hex'), { mode: 0o600 });
-      return generated;
-    } catch {
-      // Segue para chave efêmera aleatória por processo.
-    }
-  }
-  if (!ephemeralFallbackKey) {
-    ephemeralFallbackKey = crypto.randomBytes(32);
-  }
-  return ephemeralFallbackKey;
 }
 
 /**
@@ -71,7 +40,7 @@ export function encryptSecret(plaintext, options = {}) {
     }
   }
 
-  const key = getFallbackKey(options.dataDir);
+  const key = getLocalKey(options.dataDir);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
@@ -104,7 +73,7 @@ export function decryptSecret(ciphertext, options = {}) {
     const iv = raw.subarray(0, 12);
     const tag = raw.subarray(12, 28);
     const encrypted = raw.subarray(28);
-    const key = getFallbackKey(options.dataDir);
+    const key = getLocalKey(options.dataDir, { create: false });
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
