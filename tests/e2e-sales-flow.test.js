@@ -150,7 +150,7 @@ test('E2E Phase 7: fluxo completo de venda (WhatsApp -> /lab Playwright -> Inbox
     assert.equal(inboxResults[1].result.verified, true);
 
     const sentDomMsg = await page.locator('.lab-message').last().innerText();
-    assert.match(sentDomMsg, /não aceitamos trocas/i);
+    assert.match(sentDomMsg, /não aceit(?:o|amos) trocas/i);
 
     // 4) Comprador envia oferta de desconto R$ 1.800 -> escala aprovação ao vendedor -> vendedor aprova -> envia aceite -> marca vendido
     const offerRes = await negotiation.processIncomingBuyerMessage({

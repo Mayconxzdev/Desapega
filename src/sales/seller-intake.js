@@ -54,13 +54,13 @@ export function mergeIntake(previous,{text,fields,photos=[],allowBare=false}){
 export function buyerOfferCents(text){
  const s=String(text||'').trim();
  if(!s||/\b(?:quanto custa|qual (?:é )?o preço|qual valor|preço anunciado|quanto está|bateria|armazenamento|quantos gb|troca)\b/i.test(s))return null;
- const verb=/\b(?:aceit(?:a|aria|ar)|ofere[çc]o|oferta|fa[çc]o|faz|pago|pagaria|fecho|dou|consigo|leva|levo|proposta)\s*(?:por|de|até)?\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)(?=$|[^\d.,]|[.,](?!\d))/gi;
+ const verb=/\b(?:aceit(?:a|aria|ar)|ofere[çc]o|oferta|fa[çc]o|faz|pago|pagaria|fecho|fecha|fecharia|dou|consigo|leva|levo|proposta)\s*(?:por|de|até)?\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)(?=$|[^\d.,]|[.,](?!\d))/gi;
  const offers=[...s.matchAll(verb)].filter(m=>!/^\s*(?:%|gb\b|tb\b|mb\b|mah\b|hz\b|mp\b|vezes\b|x\b)/i.test(s.slice(m.index+m[0].length))).map(m=>sellerPrice('R$ '+m[1]));
  const explicit=[...s.matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)(?=$|[^\d.,]|[.,](?!\d))/gi)].map(m=>sellerPrice('R$ '+m[1]));
  const bare=s.match(/^\s*(\d{3,7}(?:,\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)\s*(?:no pix|em dinheiro|à vista|reais)?[?!.]?\s*$/i);
  const values=[...new Set([...offers,...explicit,...(bare?[sellerPrice('R$ '+bare[1])]:[])].filter(n=>Number.isSafeInteger(n)&&n>0))];
  if(values.length!==1||/\b(?:ou|entre)\b/i.test(s))return null;
- if(!offers.length&&!bare&&!/^\s*R\$\s*[\d.,]+\s*[?!.]?\s*$/.test(s)&&!/\b(?:aceita|ofere[çc]o|fa[çc]o|faz|pago|fecho|dou|proposta|leva|levo)\b/i.test(s))return null;
+ if(!offers.length&&!bare&&!/^\s*R\$\s*[\d.,]+\s*[?!.]?\s*$/.test(s)&&!/\b(?:aceita|ofere[çc]o|fa[çc]o|faz|pago|fecho|fecha|fecharia|dou|proposta|leva|levo)\b/i.test(s))return null;
  return values[0];
 }
 export function sellerDecisionAmount(text){

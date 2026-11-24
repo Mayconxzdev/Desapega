@@ -346,7 +346,6 @@ export class SalesNlpProcessor {
     }
 
     if (intent === 'check_good_proposals') {
-      if(sellerDecisionAmount(cleanText).amountAmbiguous)return {ok:false,action:'clarification_needed',reply:'Informe uma única proposta ou valor exato.'};
       const pending = this._listApprovals('pending');
       if (pending.length === 0) {
         return { ok: true, action: 'proposals_checked', proposals: [], reply: 'No momento não há propostas pendentes aguardando sua decisão.' };
@@ -417,6 +416,7 @@ export class SalesNlpProcessor {
     }
 
     if (intent === 'accept_offer' || intent === 'reject_offer') {
+      if(sellerDecisionAmount(cleanText).amountAmbiguous)return {ok:false,action:'clarification_needed',reply:'Informe uma única proposta ou valor exato.'};
       const pending = this._listApprovals('pending');
       if (pending.length === 0) {
         return { ok: false, action: 'no_pending_approval', reply: 'Não há nenhuma proposta pendente para responder no momento.' };
