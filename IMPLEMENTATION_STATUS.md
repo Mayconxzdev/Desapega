@@ -13,11 +13,11 @@ Este documento resume honestamente o estado atual de cada módulo, separando o q
 | **Motor Híbrido + Teach Studio IR v2** | Sim | Sim | Sim (`tests/teach-e2e.test.js`) | **Não** | Operacional no `/lab`; modo assistido em sites reais |
 | **Adaptador OLX Brasil** | Sim | Sim | Não | **Não** | Publicação e envio ao vivo **bloqueados** (`livePublishingEnabled: false`) |
 | **Adaptador Facebook Marketplace** | Sim | Sim | Não | **Não** | Publicação e envio ao vivo **bloqueados** (`livePublishingEnabled: false`) |
-| **IA Adaptativa (`ModelRegistry` + `EvalEngine`)** | Sim | Sim | N/A | **Não** | Runtime Ollama padrão agora exige listener pertencente ao processo gerenciado; respostas de comprador exigem modelo ativo com identidade, digest e benchmark aprovados. Nenhum modelo foi homologado no PC de destino; modo determinístico permanece disponível |
+| **IA Adaptativa (`ModelRegistry` + `EvalEngine`)** | Sim | Sim | N/A | **Não** | Pedidos Node ao Ollama padrão exigem o PID do processo dono da conexão TCP que carrega a requisição; respostas de comprador exigem modelo ativo, identidade, digest e benchmark aprovados. Observers com transporte SDK próprio ficam bloqueados até broker verificável. Nenhum modelo foi homologado no PC de destino; modo determinístico permanece disponível |
 
 ## Evidência da rodada de 24/11/2026
 
-- Suíte integral Node: **269/269 aprovados**, 0 falhas, 0 cancelados e 0 ignorados, em 79 arquivos; executores nativos observados: `win32-exact-controls` e `flaui-win32-exact-controls`.
+- Suíte integral Node: **277/277 aprovados**, 0 falhas, 0 cancelados e 0 ignorados, em 79 arquivos; executores nativos observados: `win32-exact-controls` e `flaui-win32-exact-controls`.
 - Python: 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; build do frontend: aprovado; auditorias npm da raiz e frontend: 0 vulnerabilidades reportadas.
 - O instalador candidato 0.2.1 passou no teste e extração do 7-Zip. A inicialização física registrada pertence a uma candidata anterior. Não houve ciclo completo de instalação, atualização, preservação de dados ou desinstalação nesta candidata.
 - Não houve publicação, conversa ou venda real. A homologação de runtime/IA local e a instalação no PC de destino seguem pendentes.

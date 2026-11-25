@@ -41,7 +41,7 @@ Ao abrir o Desapega pela primeira vez, você verá o assistente guiado com 7 eta
 
 ### IA local (opcional)
 
-O modo determinístico continua funcionando quando a IA local não está disponível. Se outro processo já estiver usando a porta padrão do Ollama (11434), o Desapega não envia prompts ou imagens nem solicita downloads de modelos para esse serviço sem confirmar que o listener pertence ao runtime iniciado pelo próprio aplicativo. O diagnóstico ainda pode consultar estado por uma requisição somente leitura. Se a posse não for confirmada, use o modo determinístico e confira o aviso em Configurações. Essa verificação não significa que um modelo esteja homologado no seu computador.
+O modo determinístico continua funcionando quando a IA local não está disponível. Cada pedido Node ao Ollama padrão verifica o PID associado à própria conexão TCP antes de enviar prompts, imagens ou solicitar um download. O diagnóstico ainda pode consultar estado por uma requisição somente leitura. Se a verificação falhar, use o modo determinístico e confira o aviso em Configurações. Essa verificação não significa que um modelo esteja homologado no seu computador.
 
 ---
 

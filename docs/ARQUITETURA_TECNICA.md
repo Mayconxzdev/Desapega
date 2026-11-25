@@ -121,9 +121,11 @@ Utiliza `DatabaseSync` do módulo nativo `node:sqlite` com `PRAGMA journal_mode=
 
 `selectAdaptiveMode` escolhe o provedor conforme hardware e chaves configuradas:
 1. Se a máquina possui **menos de 8 GB de RAM** (`LOW_RAM_BYTES`), evita modelos locais pesados (`ollama` / `lmstudio`) para não travar o computador do usuário.
-2. Em máquinas com >= 8 GB de RAM, detecta **Ollama** (`127.0.0.1:11434`) ou **LM Studio** (`127.0.0.1:1234`) automaticamente.
-3. Caso contrário, utiliza chaves na nuvem configuradas e criptografadas (**Gemini**, **OpenAI** ou **Anthropic**).
+2. Em máquinas com >= 8 GB de RAM, faz sondagens locais de status. Pedidos de inventário, inferência e provisionamento no Ollama padrão usam somente o transporte de conexão verificada; o LM Studio permanece um endpoint local separado.
+3. Utiliza chaves na nuvem configuradas e criptografadas (**Gemini**, **OpenAI** ou **Anthropic**) somente quando o proprietário habilitou `cloudOptIn`.
 4. Sem IA local ou na nuvem, opera em modo **`deterministic`** (`deterministicChat`, `deterministicExtractJson`), com custo zero e comportamento previsível.
+
+**Transporte do Ollama gerenciado:** `src/runtime/managed-http.js` usa um `http.Agent` assíncrono. Antes de entregar o socket ao agente HTTP, consulta o PID da ponta servidor para o 4-tuple TCP estabelecido via `src/runtime/windows-tcp-owner.js`. Inventário, pull, chat e visão usam o mesmo socket após a verificação; o agente não envia header ou corpo antes. Requests são limitadas a 12 MiB, headers a 16 KiB e respostas têm tetos por rota; compressão/redirecionamento são rejeitados. Os observers opcionais usam SDKs com transporte próprio e permanecem bloqueados até existir broker local verificável.
 
 ---
 
@@ -136,4 +138,4 @@ Utiliza `DatabaseSync` do módulo nativo `node:sqlite` com `PRAGMA journal_mode=
    - Copia `frontend/dist`, `src/ui` (fallback), o binário `node.exe` portátil atual e `node_modules` de produção (excluindo `@tauri-apps`, `esbuild`, `@esbuild` e `.bin`).
 3. **`scripts/build-installer.ps1`**:
    - Executa as etapas acima, configura toolchain `stable-x86_64-pc-windows-msvc`, MSVC `cl.exe`, Windows SDK `10.0.26100.0` e NSIS no `PATH`.
-   - Executa `npx tauri build --target x86_64-pc-windows-msvc` e copia o instalador gerado para `releases/Desapega-Setup.exe`.
+   - Executa `npx tauri build --target x86_64-pc-windows-msvc`, seleciona o NSIS com nome/versão internos exatos e cria um arquivo candidato único em `releases/`, sem sobrescrever candidatos anteriores; registra SHA-256 e estado Authenticode.

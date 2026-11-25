@@ -39,7 +39,7 @@ O aplicativo verifica automaticamente se o computador está pronto:
 
 Clique em **Avançar**.
 
-Se outro processo estiver usando a porta padrão do Ollama (11434), o Desapega não envia prompts/imagens nem solicita downloads de modelos para esse serviço sem confirmar que o listener pertence ao runtime iniciado pelo próprio aplicativo. O diagnóstico pode consultar o estado por uma requisição somente leitura. Se a posse não for confirmada, o modo determinístico continua disponível. Um serviço aparecer na tela de diagnóstico não comprova que a IA ou um modelo foi homologado no seu computador.
+Cada pedido Node ao Ollama padrão verifica o PID associado à própria conexão TCP antes de enviar prompts, imagens ou solicitar um download. O diagnóstico pode consultar o estado por uma requisição somente leitura. Se a verificação falhar, o modo determinístico continua disponível. Um serviço aparecer na tela de diagnóstico não comprova que a IA ou um modelo foi homologado no seu computador.
 
 ### Etapa B — Preparação
 Clique no botão para preparar o ambiente local. O Desapega confirma que o servidor interno (`127.0.0.1:4177`), a fila de tarefas, o motor de automação e os registros de auditoria estão funcionando.

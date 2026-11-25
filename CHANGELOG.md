@@ -5,16 +5,17 @@ Todas as mudanças relevantes deste repositório são registradas neste arquivo.
 ## [0.2.1] — candidata de desenvolvimento (24/11/2026; não publicada)
 
 ### Segurança e confiabilidade
-- Comprovação do PID do listener Ollama gerenciado antes de provisionar modelos; bloqueio do runtime externo não pertencente ao Desapega.
+- Provas de PID do Ollama gerenciado antes de provisionar e também na conexão TCP exata usada por inventário, pull, chat e visão, antes de enviar qualquer header/corpo.
 - Inferência para respostas de compradores condicionada a modelo ativo, benchmark aprovado, identidade, digest e inventário verificados.
-- Bloqueios equivalentes nos observers e smokes opcionais; fallback determinístico quando não houver propriedade verificada.
+- Observers opcionais agora exigem um broker verificável para os SDKs Python/Node; permanecem bloqueados sem ele. Fallback determinístico quando não há transporte verificado.
+- Limites de 12 MiB para requests, 16 KiB para headers e tetos por rota para respostas do runtime local; rejeição de compressão e redirecionamento no transporte verificado.
 - Diálogo nativo aguarda o processo e o diálogo exatos; executor FlaUI usa controles Win32 exatos e confirma o valor preenchido.
 - Gerador de instalador cria nome candidato único, impede sobrescrita, seleciona apenas o pacote NSIS da versão configurada e confere sua versão interna antes de copiar; registra SHA-256/assinatura.
 - Corrigido isolamento de ambiente de dados em teste de configuração.
 - Teste de recuperação semântica usa o Chromium QA selecionado pelo gate; health e rodapé da UI agora exibem a versão 0.2.1.
 
 ### Verificação
-- Suíte integral: 269/269, sem falhas, cancelamentos ou ignorados; Python 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; frontend compilado.
+- Suíte integral: 277/277, sem falhas, cancelamentos ou ignorados; Python 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; frontend compilado.
 - Instalador candidata passou no teste e extração do 7-Zip. A candidata não está assinada e não teve instalação ou inicialização física; não é uma release.
 - Sem homologação de IA local no PC de destino ou operações reais de marketplace.
 

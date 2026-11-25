@@ -53,10 +53,10 @@ Logs físicos ficam em qa-local do clone isolado no SERVIDOR. PC pessoal DESKTOP
 - Node 22.23.5 e dados de QA isolados em `%LOCALAPPDATA%\Desapega-QA-20261124\qa-local`; publicação ao vivo permaneceu desabilitada. O banco e os perfis existentes não foram usados por testes.
 
 ### Correções implementadas
-- O runtime Ollama gerenciado só é considerado proprietário da porta padrão quando o PID do processo filho aparece como listener loopback em TCP/11434. Estados de posse são rechecados; processo externo na porta não é parado, atualizado, usado para inferência ou usado para download.
+- O runtime Ollama gerenciado verifica o PID do listener loopback em TCP/11434. Após esta rodada, os pedidos Node que carregam inventário, pull, chat ou visão também validam o PID no lado servidor da conexão TCP estabelecida antes de liberar o mesmo socket ao agente HTTP.
 - O provisionador falha fechado antes de consultar inventário, baixar, executar benchmark ou ativar quando não comprova a posse do runtime. Smoke tests e observers opcionais aplicam o mesmo gate.
 - Respostas automáticas a compradores exigem modelo ativo, benchmark aprovado, tag/runtime compatíveis, identidade estrita, digest SHA-256 coincidente com o inventário e validação posterior à inferência; se alguma condição falhar, usa resposta determinística.
-- A inferência Ollama padrão e sugestão visual não fazem probing ou envio quando a porta pertence a processo não comprovado. A verificação de status que ainda consulta endpoints é somente leitura.
+- A inferência Ollama padrão e sugestão visual não enviam conteúdo quando a porta pertence a processo não comprovado. A verificação de status que ainda consulta endpoints é somente leitura. Os SDKs opcionais permanecem bloqueados sem broker local que ofereça prova equivalente.
 - Diálogo nativo agora espera o PID e os diálogos exatos. FlaUI confere identidade de janela/processo/controles, usa ações Win32 para controles exatos e verifica o texto preenchido, evitando sucesso aparente de UIA Invoke.
 - Build do sidecar pode ser preparado em diretório novo sem apagar a cópia anterior; build do instalador usa nome único por padrão, recusa sobrescrita e imprime hash e status Authenticode. O BOM duplicado no script PowerShell foi removido.
 - Ajustado teste de configuração que assumia diretório de dados do repositório mesmo quando o gate define diretório QA isolado. Diretórios de build .NET e `__pycache__` permanecem no disco e ignorados pelo Git.
@@ -84,7 +84,59 @@ Logs físicos ficam em qa-local do clone isolado no SERVIDOR. PC pessoal DESKTOP
 - OLX, Marketplace, WhatsApp e Telegram: autenticação e homologação com contas e produto verdadeiros, autorização pertinente e confirmação independente; nenhuma publicação, mensagem a comprador ou venda foi realizada.
 - SDKs opcionais recusados nas rodadas anteriores continuam bloqueados até auditoria atualizada, execução original e teste integrado. Nenhum pacote opcional reprovado foi habilitado.
 - Diagnóstico pode fazer sondagens de status somente leitura no loopback (por exemplo, GET `/v1/models` e `/api/version`); não envia prompt/imagem nem executa pull por essas sondagens.
-- Há uma janela TOCTOU residual entre verificar o PID do listener e estabelecer a conexão HTTP. Ela pode afetar uma inferência ou uma solicitação POST de pull se o listener for substituído exatamente nesse intervalo. A checagem pós-inferência impede aceitar resposta inconsistente, mas não recolhe o prompt já enviado; ela também não desfaz um pull já solicitado. É necessária mitigação de transporte/isolamento e nova homologação antes de considerar esse caminho completamente fechado.
+- A janela TOCTOU de substituição do listener foi fechada para os principais pedidos Node: a prova de PID consulta a linha do lado servidor do 4-tuple já estabelecido, e o mesmo socket verificado é entregue ao agente HTTP antes do envio de headers/corpo. A prova foi exercitada em uma conexão loopback efêmera entre dois processos distintos; nenhum teste consultou a porta 11434 alheia. GETs de diagnóstico continuam somente leitura. Um processo Ollama comprometido que transferisse deliberadamente o socket já aceito exigiria isolamento adicional; não foi observado nem homologado.
+
+## Transporte Ollama atestado por conexão e revisão da candidata (24/11/2026)
+
+### Correção
+- Adicionados `src/runtime/windows-tcp-owner.js` e `src/runtime/managed-http.js`. O primeiro confere, via tabela TCP do Windows, o PID e o 4-tuple da conexão estabelecida. O segundo cria conexão loopback, espera essa confirmação e só então chama o callback assíncrono de `http.Agent.createConnection` com o mesmo socket; assim o pedido HTTP não escreve dados antes da verificação.
+- Inventário, download de modelo, chat e visão no endpoint Ollama padrão usam esse transporte. O caminho de modelo comprador sem aprovação retorna ao modo determinístico. Requests têm teto de 12 MiB, headers 16 KiB e respostas possuem limites por rota; redirecionamentos e compressão são rejeitados.
+- Os observers Stagehand/Midscene/Browser Use/Skyvern ainda usam clientes HTTP próprios. Eles agora exigem um broker local explícito em porta diferente da 11434; nenhum broker foi implementado ou configurado, então o aplicativo os mantém bloqueados.
+
+### Evidências
+- Teste de integração no Windows com porta loopback efêmera: a tabela TCP mostrou o PID correto para a ponta servidor e outro PID para o cliente; não acessou 11434.
+- Transporte verificado: teste negativo provou que o servidor recebeu zero requisições quando o PID não foi aceito; teste positivo recebeu a requisição somente após a aprovação; limites de bytes também cobertos.
+- Testes focados de IA/runtime/provisionamento/observers: 57 concluídos, 56 aprovados e 1 Chromium omitido nessa execução parcial por falta de variável de navegador. O gate integral final abaixo define o resultado oficial.
+- Gate integral: 277/277, 0 falhas, 0 cancelados e 0 ignorados, 79 arquivos. Log: `%LOCALAPPDATA%\Desapega-QA-20261124\qa-local\codex-final-0.2.1-verified-socket-final-20261124\test-homologation.log`.
+- Python: 3/3. Sidecar 0.2.1 em staging: página e health HTTP 200; `version: 0.2.1`, `draft-only`, live publishing false.
+
+### Candidata reconstruída
+- `releases/Desapega-Setup-0.2.1-candidate-20261124-verified-socket.exe`, 38.027.629 bytes, SHA-256 `434C94D61A8D8D2523F0E59E638C6344464885131B673D04616BF0DCFF531E7E`, Authenticode `NotSigned`.
+- 7-Zip 26.02 testou e extraiu 2.491 arquivos. O app extraído declara FileVersion/ProductVersion 0.2.1; `sidecar/server.mjs` SHA-256 `F70F00E4EC00B1443B9BCC8E2CF602C50EA75DC16444F4EF2A661694B51C2FC6`.
+- A candidata não foi iniciada nem instalada. A revisão automática de segurança havia bloqueado uma ação combinada de abrir o app e encerrar a árvore de processos; não contornei nem repeti essa ação. Continua pendente o ciclo completo em máquina de destino.
+
+### PC de destino e gates externos
+- Remote Desktop Commander confirmou `DESKTOP-8SJUC89` offline, última vez visto há 18 horas; apenas `SERVIDOR` está online nesta conta. Outro perfil conectado não tem dispositivos. Não houve sincronização, instalação ou acesso a dados pessoais no PC de destino.
+- Ollama em 11434 neste servidor pertence a outra conta Windows e não foi alterado nem usado para inferência/download.
+- Continua sem homologação de modelo local no PC pessoal, operação real de OLX/Facebook/WhatsApp/Telegram e instalação/atualização/recuperação/desinstalação da candidata final.
+
+## Estado atual das ferramentas
+
+| Ferramenta/capacidade | Estado da integração | Evidência observada | Aprovação de uso |
+|---|---|---|---|
+| Playwright + Chromium | Integrados ao motor principal | Chromium 1255 real em testes /lab; regressão integral 277/277 | Laboratório controlado; não comprova uso comercial |
+| Win32 exact controls | Integrado ao seletor de diálogo nativo | Diálogo Chromium real e upload de fixtures em Windows; executor win32-exact-controls | Laboratório controlado |
+| FlaUI 5.0.0 | Helper compilado; validação de janela/controles e ações Win32 exatas | Helper isolado, hash verificado e executor flaui-win32-exact-controls nos testes | Laboratório controlado |
+| Ollama 0.40.8 gerenciado | Runtime e transporte por conexão integrados no código | PID verificado em listener; PID server-side testado em conexão loopback efêmera; nenhum modelo real homologado | Não aprovado para inferência em produção; aguardando PC de destino e benchmark real |
+| LM Studio | Provider local contemplado no roteador | Código e testes/fixtures; nenhum servidor real ou hardware de destino homologado | Não aprovado para dados reais |
+| llama.cpp | Provider local opcional contemplado no roteador | Código e testes/fixtures; nenhum runtime real homologado | Não aprovado para dados reais |
+| Qwen3:4B | Avaliado anteriormente em benchmark de runtime local | 0/5 no host; não promovido | Bloqueado |
+| Qwen3.5:2B | Manifesto/digest conferidos anteriormente; provisionamento não concluiu benchmark | Falha de runtime/benchmark; sem promoção | Bloqueado até novo teste em runtime próprio |
+| Gemma e outros modelos | Não homologados nesta rodada | Sem benchmark estrutural e de visão em hardware de destino | Não aprovados |
+| Marketplace Lister MCP | Upstream fixado e plugin instalado em isolamento | Auditoria, build e chamada com fotos sintéticas registrados na rodada de transferência | Laboratório; sem criação de anúncio real |
+| BrowserLearn MCP | Integrado ao catálogo de ferramentas e testado em isolamento | Instalação auditada e chamada original de listagem de workflows registrada | Laboratório; sem login ou ação comercial |
+| Stagehand | Código opcional presente; não habilitado | Versões/compatibilidade anteriores bloqueadas; transporte SDK não recebe atestação por socket | Bloqueado até auditoria/SDK e broker verificável |
+| Midscene | Código opcional presente; não habilitado | Versões/compatibilidade anteriores bloqueadas; transporte SDK não recebe atestação por socket | Bloqueado até auditoria/SDK e broker verificável |
+| Browser Use | Worker Python opcional presente; não habilitado | pip-audit anterior encontrou 98 vulnerabilidades em seis dependências | Bloqueado |
+| Skyvern | Worker Python opcional presente; não habilitado | Instalação/auditoria anterior não terminou | Bloqueado |
+| Puppeteer | Não integrado ao runtime | Playwright cobre os fluxos de navegador atuais; nenhum adaptador Puppeteer foi homologado | Não adotado |
+| Playwright MCP | Não integrado ao runtime | Sem adaptador ou teste original neste checkout | Não adotado |
+| agent-browser | Não integrado ao runtime | Sem adaptador ou teste original neste checkout | Não adotado |
+| WhatsApp / Baileys | Integração e máquina de estados no código | Testes automatizados; sem pareamento de celular real nesta rodada | Não aprovado para atendimento comercial real |
+| Telegram Bot | Provider opcional no código, desabilitado por padrão | Testes automatizados; sem token ou conta de bot real | Não homologado |
+| OLX / Facebook Marketplace | Adaptadores e preparação de rascunho disponíveis | Operações ao vivo permanecem bloqueadas; sem contas/produto real | Bloqueado para publicação e atendimento ao vivo |
+| Tauri v2 + NSIS | App e instalador candidatos integrados | Compilação MSVC/NSIS, 7-Zip, sidecar isolado; uma candidata anterior abriu; a atual não foi iniciada | Candidata local unsigned; não é release |
+| n8n / Docker | Não são dependências do produto | Nenhum servidor obrigatório instalado ou fluxo exigido | Não necessários para o uso previsto |
 
 ## Correção do build e candidata final 0.2.1 (24/11/2026)
 
@@ -94,3 +146,17 @@ Logs físicos ficam em qa-local do clone isolado no SERVIDOR. PC pessoal DESKTOP
 - Sidecar 0.2.1 construído em staging e iniciado apenas com dados QA isolados: página HTTP 200, health HTTP 200, resposta `version: 0.2.1`, `mode: draft-only`, live publishing false. Processo encerrado e porta de teste liberada.
 - Suíte após alinhar a versão e corrigir o teste de Chromium: 269/269, zero falhas/cancelamentos/ignorados, 79 arquivos. Log: `%LOCALAPPDATA%\Desapega-QA-20261124\qa-local\codex-final-0.2.1-final-20261124\test-homologation.log`.
 - O comando bloqueado pela revisão automática de segurança não foi repetido; assim, não há inicialização física deste NSIS no Windows. A verificação do sidecar e a extração são evidências distintas e não equivalem ao ciclo de instalação.
+
+## Atualização final — transporte Ollama por conexão atestada (24/11/2026)
+
+Esta seção registra o estado mais recente desta rodada e substitui as contagens/artefatos 269/269 e 0.2.1 anteriores deste handoff.
+
+- Os pedidos Node de inventário, pull, chat e visão conectam a 127.0.0.1:11434, leem a linha TCP do lado servidor para o 4-tuple estabelecido, exigem o PID do runtime gerenciado e só então entregam o mesmo socket ao agente HTTP. O helper não envia headers/corpo antes da confirmação. Redirects e compressão são recusados; requests têm teto de 12 MiB e as respostas têm limites por rota.
+- O verificador foi provado com duas conexões loopback efêmeras em processos distintos: PID servidor aprovado e PID cliente rejeitado. O transporte HTTP também foi testado em servidor sintético: validação negativa produziu zero requests; validação positiva enviou pelo socket validado; limites de request/response foram exercitados.
+- Medição sintética em 12 GETs verificados, sem uso da porta 11434: p50 93,39 ms, p95 109,33 ms, máximo 109,33 ms; RSS do processo aumentou cerca de 15,98 MB durante a medição. Isso mede o custo do processo/helper local, não latência de inferência Ollama.
+- Stagehand/Midscene/Browser Use/Skyvern permanecem bloqueados no aplicativo porque ainda não existe broker local verificável para seus clientes HTTP independentes. Seus workers passam a exigir endpoint proxy local em porta diferente de 11434; os testes de SDK usam stubs.
+- Gate integral final depois da atualização do painel de observadores e do limite explícito de header HTTP: node scripts/test-phase1.mjs --full passou 277/277, 0 falhas, 0 cancelados e 0 ignorados, 79 arquivos. Log: %LOCALAPPDATA%\Desapega-QA-20261124\qa-local\codex-final-0.2.1-final-locked-headers-20261124\test-homologation.log. Python: 3/3. Rust da biblioteca: 3/3 em execução anterior, sem mudança de código Rust nesta rodada.
+- Sidecar final da atualização de interface e transporte, iniciado com dataDir QA: / e /api/health HTTP 200, version=0.2.1, draft-only, live publishing false. SHA-256 do server.mjs: EC0AF5366B2D89033E698887F68D9FE458D44CF812CB9D8A1DE8AC4A9C1BA1C3. O asset extraído é index-BqUaW3JJ.js e contém os avisos de broker ausente.
+- NSIS final: releases/Desapega-Setup-0.2.1-candidate-20261124-final-ui.exe, 38.033.723 bytes, SHA-256 BA6939891F5C1B194DC5BF57910002F522F0D836E67472958168994A29ED11C2, Authenticode NotSigned; 7-Zip 26.02 validou e extraiu 2.491 arquivos, app versão 0.2.1, sidecar e mensagem de bloqueio conferidos.
+- DESKTOP-8SJUC89 continua offline (última conexão remota há 20 horas na checagem mais recente). Não houve sincronização, instalação, início do app candidato atual, operação com conta real ou acesso a dados pessoais. A revisão automática que bloqueou a tentativa composta de iniciar o app e encerrar sua árvore de processos não foi contornada ou repetida.
+- Os GETs de diagnóstico continuam status-only. Não executam prompt, imagem ou pull no serviço Ollama pertencente à outra conta Windows.

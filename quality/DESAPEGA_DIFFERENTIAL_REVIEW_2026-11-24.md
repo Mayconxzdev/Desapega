@@ -12,11 +12,11 @@ Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, re
 
 **Causa:** uma resposta em `127.0.0.1:11434` podia fazer o provisionador classificar o serviço como externo disponível. Com a opção de baixar, o caminho podia enviar uma solicitação de pull a um runtime que não pertencia ao aplicativo.
 
-**Correção:** `ManagedOllama` agora verifica se o PID filho do Desapega mantém o listener loopback da porta 11434. A posse é necessária antes de provisionar, consultar inventário para seleção protegida, executar benchmark, ativar modelos, usar respostas de comprador e rodar observers/smokes opcionais. Serviços não comprovados são bloqueados e não são parados ou modificados. Diagnósticos podem fazer GET somente leitura de estado (`/v1/models`, `/api/version`); essas consultas não enviam prompt/imagem nem executam pull.
+**Correção:** `ManagedOllama` verifica o PID do listener loopback da porta 11434. Os pedidos Node de inventário, pull, chat e visão usam também `createVerifiedLoopbackFetch`: abre a conexão TCP, confirma o PID do lado servidor para o 4-tuple estabelecido e só então entrega esse mesmo socket ao agente HTTP. Nenhum header ou corpo é enviado antes da confirmação. Serviços externos não são parados ou modificados. Diagnósticos podem fazer GET somente leitura de estado (`/v1/models`, `/api/version`).
 
-**Verificação:** testes cobrem porta ocupada por PID diferente, rechecagem de propriedade, ausência de inventário/pull/benchmark sem runtime próprio e perda de posse durante provisionamento. A suíte integral mais recente passou 269/269, sem falhas, cancelamentos ou ignorados.
+**Verificação:** testes cobrem porta ocupada por PID diferente, rechecagem de propriedade, ausência de inventário/pull/benchmark sem runtime próprio e perda de posse durante provisionamento. Um teste Windows real em porta efêmera validou o PID correto no lado servidor e outro PID no cliente. Teste negativo confirmou zero bytes HTTP quando o PID não foi aceito. A suíte integral final passou 277/277, sem falhas, cancelamentos ou ignorados.
 
-**Risco residual:** a verificação de PID e a conexão HTTP não são atômicas. Se o listener for substituído na pequena janela entre a checagem e a requisição, um prompt ou POST de pull já pode chegar ao serviço substituto. A checagem posterior à inferência impede aceitar a resposta, mas não desfaz tráfego ou pull já enviado. É necessária uma barreira de transporte/isolamento para eliminar esse risco.
+**Limite restante:** o transporte atesta o PID que possui o socket servidor estabelecido antes do envio e reutiliza esse socket. Um runtime comprometido que transferisse deliberadamente um socket já aceito exigiria isolamento adicional; isso não foi observado nem homologado. Requests têm teto de 12 MiB, headers de 16 KiB e respostas limites por rota.
 
 ### Alto — resposta de comprador podia usar modelo sem amarração suficiente ao benchmark/digest
 
@@ -30,9 +30,9 @@ Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, re
 
 **Causa:** probes de status/chat, sugestão visual de seletor, observers Python/JavaScript e smoke scripts não compartilhavam todos o gate de propriedade.
 
-**Correção:** a porta Ollama padrão é excluída de probes com efeitos de inferência, prompts e sugestões quando não há propriedade verificada. Provisionador, observers e smoke runners revalidam propriedade nos pontos de transição. Status/health que ainda precisam detectar conflito são consultas somente leitura.
+**Correção:** a porta Ollama padrão é excluída de probes com efeitos de inferência, prompts e sugestões quando não há propriedade verificada. Inventário e pulls usam a conexão atestada. Observers Stagehand/Midscene/Browser Use/Skyvern agora exigem broker local verificável em porta diferente; sem broker, o aplicativo os bloqueia. Status/health que ainda precisam detectar conflito são consultas somente leitura.
 
-**Verificação:** testes afirmam que nenhum prompt ou probe de inferência alcança o endpoint padrão não pertencente; suíte Python de observers passou 3/3; suíte Node integral passou 269/269.
+**Verificação:** testes afirmam que nenhum prompt ou probe de inferência alcança o endpoint padrão não pertencente; suíte Python de observers passou 3/3; suíte Node integral passou 277/277.
 
 ### Médio — falso sucesso no fluxo FlaUI e espera insuficiente do diálogo
 
@@ -76,13 +76,13 @@ Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, re
 
 ## Riscos e lacunas restantes
 
-- Existe uma janela TOCTOU entre a confirmação do PID via tabela de sockets do Windows e a conexão HTTP posterior, tanto para inferência quanto para POST de pull. A checagem pós-inferência não reverte prompt enviado. Diagnósticos também podem fazer GET de status somente leitura contra o endpoint loopback.
+- Os endpoints de diagnóstico ainda podem fazer GET de status somente leitura contra o loopback não comprovado; isso não envia prompt, imagem ou pull. Os SDKs opcionais não dispõem ainda de broker verificável e permanecem bloqueados.
 - Nenhum modelo real foi homologado neste computador ou no hardware de destino nesta rodada. Os testes de identidade/digest usam fixtures; resultados deles não comprovam qualidade comercial.
-- O instalador final 0.2.1 `releases/Desapega-Setup-0.2.1-candidate-20261124-verified.exe` tem SHA-256 `572D0A66647EB441138A57043128A4CD690E897CFAB1CFD6B2EE0D44BE59560D`, é unsigned, passou em 7-Zip e contém app/sidecar 0.2.1. Não foi iniciado. Uma candidata anterior abriu e respondeu HTTP 200 em modo draft-only; isso não prova instalação, atualização, recuperação ou desinstalação do candidato atual.
+- O instalador candidato final com avisos de broker, reconstruído após a atestação, `releases/Desapega-Setup-0.2.1-candidate-20261124-final-ui.exe`, tem SHA-256 `BA6939891F5C1B194DC5BF57910002F522F0D836E67472958168994A29ED11C2`, é unsigned, passou em 7-Zip e contém app/sidecar 0.2.1. Não foi iniciado. Uma candidata anterior abriu e respondeu HTTP 200 em modo draft-only; isso não prova instalação, atualização, recuperação ou desinstalação do candidato atual.
 - O hardware pessoal de destino não estava acessível para instalação completa, desempenho ou recuperação.
 - Publicação, conversa com comprador e venda real continuam sem evidência. Nenhuma conta ou produto real foi usado.
 - Os SDKs opcionais que falharam auditorias anteriores permanecem bloqueados.
 
 ## Parecer
 
-As correções locais de propriedade do runtime, seleção do modelo de comprador, variantes, diálogo nativo e cópia do pacote por versão têm testes de regressão e builds locais verdes. **A branch e a versão candidata não estão aprovadas para release nem para operações comerciais.** Fechar a janela TOCTOU, homologar IA em hardware de destino e completar o ciclo de instalação e os gates externos antes de promover.
+As correções locais de atestação do runtime por conexão, seleção do modelo de comprador, diálogo nativo e cópia do pacote por versão têm testes de regressão e builds locais verdes. **A branch e a versão candidata não estão aprovadas para release nem para operações comerciais.** Homologar IA em hardware de destino, implementar o broker seguro dos observers opcionais e completar o ciclo de instalação e os gates externos antes de promover.

@@ -103,7 +103,7 @@ export function createVerifiedLoopbackFetch({
    };
 
    signal?.addEventListener('abort',onAbort,{once:true});
-   request=http.request(url,{method,headers:Object.fromEntries(headers.entries()),agent});
+   request=http.request(url,{method,headers:Object.fromEntries(headers.entries()),agent,maxHeaderSize:16*1024});
    request.once('error',error=>finish(error));
    request.once('response',response=>{
     if(init.redirect==='error'&&response.statusCode>=300&&response.statusCode<400){

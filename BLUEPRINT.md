@@ -3,6 +3,8 @@
 **Versão:** 1.0 do blueprint · **Data-base:** 23/11/2026 · **Projeto:** assistência pessoal para revenda de poucos celulares usados
 
 > Este blueprint descreve o produto completo desejado e separa explicitamente a visão de produção da base implementada em `v0.1.0`. Não afirma que OLX, Facebook ou WhatsApp estejam homologados. Os termos, políticas, licenças e APIs de cada biblioteca devem ser revisados antes do uso real.
+>
+> **Estado corrente:** este documento é uma especificação de produto datada de 23/11/2026. Para implementação e evidências da candidata de desenvolvimento 0.2.1 em 24/11/2026, consulte `IMPLEMENTATION_STATUS.md` e `quality/LOCAL_AGENT_HANDOFF.md`.
 
 ## 1. Visão e resultado esperado
 

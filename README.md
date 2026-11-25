@@ -2,11 +2,11 @@
 
 Assistente desktop local-first para revenda de celulares e eletrônicos usados (OLX Brasil e Facebook Marketplace), controlado por interface própria e WhatsApp.
 
-> **Estado de homologação (24/11/2026):** a branch `hybrid-3-resilience` está em desenvolvimento na versão **0.2.1 candidata**; não é release estável. A suíte integral mais recente passou **269/269 testes**, sem falhas, cancelamentos ou ignorados, em 79 arquivos. Python passou 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib` passou 3/3; o build do frontend passou. Consulte `quality/LOCAL_AGENT_HANDOFF.md` para evidências e limites por ambiente.
+> **Estado de homologação (24/11/2026):** a branch `hybrid-3-resilience` está em desenvolvimento na versão **0.2.1 candidata**; não é release estável. A suíte integral mais recente passou **277/277 testes**, sem falhas, cancelamentos ou ignorados, em 79 arquivos. Python passou 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib` passou 3/3; o build do frontend passou. Consulte `quality/LOCAL_AGENT_HANDOFF.md` para evidências e limites por ambiente.
 >
 > O instalador candidato mais recente, seu nome, versão interna, SHA-256 e resultado de extração estão registrados em `quality/LOCAL_AGENT_HANDOFF.md`. A candidata não tem assinatura Authenticode e não passou pelo ciclo completo de instalação, atualização e desinstalação nem foi inicializada; a inicialização observada foi de uma candidata anterior. Não distribua como release.
 >
-> Publicação em contas reais de OLX ou Facebook Marketplace continua não homologada e desabilitada por padrão. A IA local também não foi homologada no PC de destino. O Desapega não envia prompts/imagens nem solicita pulls ao Ollama padrão sem comprovar que o processo pertence ao runtime gerenciado. Diagnósticos podem fazer sondagens de status somente leitura, como GET de /v1/models ou /api/version. Existe uma janela TOCTOU residual documentada no handoff.
+> Publicação em contas reais de OLX ou Facebook Marketplace continua não homologada e desabilitada por padrão. A IA local também não foi homologada no PC de destino. Os pedidos Node ao Ollama gerenciado verificam o PID do lado servidor na conexão TCP estabelecida antes de enviar headers ou corpo e usam esse mesmo socket. Diagnósticos ainda podem fazer GET de status somente leitura. Os observers opcionais permanecem bloqueados até existir um broker verificável para seus SDKs.
 
 ---
 
@@ -30,7 +30,7 @@ Assistente desktop local-first para revenda de celulares e eletrônicos usados (
 - **WhatsApp (`src/channels/whatsapp.js`, `whatsapp-provider.js`):** `@whiskeysockets/baileys` (`6.7.24`) com `SingleActiveProviderLock`, `ExclusiveChannelFallback`, `@lid` self-chat (`"Desapega, ..."`), `fromMe` anti-loop, `515`/`428` tratados e `useSqliteAuthState` criptografado.
 - **Motor Híbrido & Teach Studio (`src/automation/`, `src/browser/`, `src/platforms/`):** Playwright determinístico primário, perfis isolados (`.desapega.lock` + `context.on('close')`), Teach Studio IR v2 com rollback em SQLite e adaptadores `olx`/`facebook`/`lab` com portões granulares.
 - **IA Adaptativa (`src/ai/`):** `ModelRegistry` (catálogo 2026 com proteção para < 8 GB RAM), `EvalEngine` (`GOLDEN_BENCHMARK_DATASET`) e modo determinístico sem IA.
-- **Runtime local gerenciado:** a porta padrão do Ollama só é usada para provisionar modelos ou gerar respostas de comprador após comprovação do PID que mantém o listener, da identidade do modelo e do digest aprovado. Se não puder comprovar, o Desapega bloqueia essa inferência e conserva o modo determinístico.
+- **Runtime local gerenciado:** cada pedido Node de inventário, pull, chat ou visão ao Ollama padrão exige confirmação do PID associado à conexão TCP que transportará a requisição. Respostas de comprador também exigem identidade do modelo e digest aprovado. Quando a verificação falha, o Desapega conserva o modo determinístico.
 - **Instalador Windows:** NSIS (`currentUser`, `PortugueseBR`, `embedBootstrapper` para WebView2), armazenando dados em `%LOCALAPPDATA%\Desapega`. A candidata atual é experimental e não assinada; o ciclo completo de instalação ainda está pendente.
 
 ---
