@@ -209,7 +209,7 @@ export class HybridAutomationEngine {
     this.activePageLeases = new Map();
     this.nativeFileDialog=new NativeFileDialog({dataDir:this.dataDir});
     const runtimeOwned=()=>typeof aiRouter?.isManagedRuntimeOwned==='function'?aiRouter.isManagedRuntimeOwned():aiRouter?.managedRuntime?.status?.()?.owned===true;
-    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,runtimeOwned,inventory:async()=>aiRouter?.modelProvisioner?.endpoint?.()==='http://127.0.0.1:11434/v1'&&await runtimeOwned()===true?aiRouter.modelProvisioner.inventory():null});
+    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,runtimeOwned,secureRuntimeTransport:false,inventory:async()=>aiRouter?.modelProvisioner?.endpoint?.()==='http://127.0.0.1:11434/v1'&&await runtimeOwned()===true?aiRouter.modelProvisioner.inventory():null});
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();

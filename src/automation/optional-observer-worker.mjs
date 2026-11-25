@@ -8,8 +8,9 @@ const SDK_PACKAGE = {stagehand:'@browserbasehq/stagehand',midscene:'@midscene/we
 const validModel = value => typeof value==='string' && /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/i.test(value) && !/cloud/i.test(value);
 const escapeHtml = value => value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const targets = Object.freeze({title:'título do produto',price:'preço de venda',description:'descrição do produto',location:'cidade do anúncio',condition:'estado de conservação',photos:'fotos do produto',category:'categoria do produto',brand:'marca do aparelho'});
+const validRuntimeProxy=value=>{try{const url=new URL(value);return url.protocol==='http:'&&url.hostname==='127.0.0.1'&&Number.isInteger(Number(url.port))&&Number(url.port)>0&&Number(url.port)!==11434&&url.pathname==='/'&&!url.username&&!url.password&&!url.search&&!url.hash;}catch{return false;}};
 export function validateRequest(input){
- if(!input || !Object.hasOwn(SDK_PACKAGE,input.provider) || !validModel(input.model) || !Object.hasOwn(targets,input.target) || !Array.isArray(input.fields) || !input.fields.length || input.fields.length>40)throw Error('Requisição de observação inválida.');
+ if(!input || input.runtimeTransport!=='verified-broker'||!validRuntimeProxy(input.ollamaBaseUrl)||!Object.hasOwn(SDK_PACKAGE,input.provider) || !validModel(input.model) || !Object.hasOwn(targets,input.target) || !Array.isArray(input.fields) || !input.fields.length || input.fields.length>40)throw Error('Requisição de observação inválida.');
  const refs=new Set();
  for(const f of input.fields){if(!f || typeof f.ref!=='string'||!/^F[1-9][0-9]?$/.test(f.ref)||refs.has(f.ref)||typeof f.label!=='string'||!/^[-_\p{L}\s]{1,100}$/u.test(f.label))throw Error('Metadados não permitidos.');refs.add(f.ref);}
  return input;
@@ -35,12 +36,14 @@ export async function observe(input,{load=loader(input.root)}={}){
  if(input.provider==='stagehand'){
   const {Stagehand}=await load('@browserbasehq/stagehand');
   const {z}=await load('zod');
-  const stagehand=new Stagehand({env:'LOCAL',disableAPI:true,keepAlive:false,model:'ollama/'+input.model,localBrowserLaunchOptions:{headless:true,chromiumSandbox:true,acceptDownloads:false}});
-  try{await stagehand.init();const page=stagehand.context.pages()[0];await page.goto('data:text/html;charset=utf-8,'+encodeURIComponent(html));result=await stagehand.extract(prompt,z.object({reference:z.string()}),{page});}finally{await stagehand.close();}
+  const oldBase=process.env.OLLAMA_BASE_URL;
+  let stagehand;
+  try{process.env.OLLAMA_BASE_URL=input.ollamaBaseUrl.replace(/\/$/,'')+'/api';stagehand=new Stagehand({env:'LOCAL',disableAPI:true,keepAlive:false,model:'ollama/'+input.model,localBrowserLaunchOptions:{headless:true,chromiumSandbox:true,acceptDownloads:false}});await stagehand.init();const page=stagehand.context.pages()[0];await page.goto('data:text/html;charset=utf-8,'+encodeURIComponent(html));result=await stagehand.extract(prompt,z.object({reference:z.string()}),{page});}
+  finally{try{await stagehand?.close();}finally{if(oldBase===undefined)delete process.env.OLLAMA_BASE_URL;else process.env.OLLAMA_BASE_URL=oldBase;}}
  }else{
   const {chromium}=await load('playwright');const {PlaywrightAgent}=await load('@midscene/web/playwright');
   const browser=await chromium.launch({headless:true,chromiumSandbox:true});let agent;
-  try{const context=await browser.newContext({acceptDownloads:false});await context.route('**/*',route=>route.abort());const page=await context.newPage();await page.setContent(html);agent=new PlaywrightAgent(page,{modelConfig:{MIDSCENE_MODEL_NAME:input.model,MIDSCENE_MODEL_BASE_URL:'http://127.0.0.1:11434/v1',MIDSCENE_MODEL_API_KEY:'local-only'},generateReport:false,cache:false});result=await agent.aiQuery({reference:prompt},{domIncluded:true,screenshotIncluded:true});}finally{try{await agent?.destroy();}finally{await browser.close();}}
+  try{const context=await browser.newContext({acceptDownloads:false});await context.route('**/*',route=>route.abort());const page=await context.newPage();await page.setContent(html);agent=new PlaywrightAgent(page,{modelConfig:{MIDSCENE_MODEL_NAME:input.model,MIDSCENE_MODEL_BASE_URL:input.ollamaBaseUrl.replace(/\/$/,'')+'/v1',MIDSCENE_MODEL_API_KEY:'local-only'},generateReport:false,cache:false});result=await agent.aiQuery({reference:prompt},{domIncluded:true,screenshotIncluded:true});}finally{try{await agent?.destroy();}finally{await browser.close();}}
  }
  const reference=result?.reference;
  return {provider:input.provider,reference:input.fields.some(f=>f.ref===reference)?reference:null};

@@ -18,7 +18,7 @@ test('recovery deadline aborts the actual isolated SDK child and falls back', {t
  const script=path.join(dir,'hang.mjs');fs.writeFileSync(script,'process.stdin.resume();setInterval(()=>{},1000);');
  let child,closed,observedSignal;
  const coordinator=new RecoveryCoordinator({budgetMs:2000,strategyTimeoutMs:200});
- const result=await coordinator.resolve([{id:'sdk',tier:1,resolve:({signal})=>{observedSignal=signal;return launchObserver({provider:'stagehand',root:dir},{script,signal,timeoutMs:9000,spawnProcess:(...args)=>{child=spawn(...args);closed=once(child,'close');return child;}});}},{id:'fallback',tier:1,resolve:async()=>hit}]);
+ const result=await coordinator.resolve([{id:'sdk',tier:1,resolve:({signal})=>{observedSignal=signal;return launchObserver({provider:'stagehand',root:dir,runtimeTransport:'verified-broker',ollamaBaseUrl:'http://127.0.0.1:44319'},{script,signal,timeoutMs:9000,spawnProcess:(...args)=>{child=spawn(...args);closed=once(child,'close');return child;}});}},{id:'fallback',tier:1,resolve:async()=>hit}]);
  assert.equal(result.executor,'fallback');assert.equal(observedSignal.aborted,true);assert.ok(child);await closed;assert.notEqual(child.signalCode,null);assert.equal(coordinator.snapshot().find(x=>x.id==='unknown:sdk').timeouts,1);
 });
 async function fixture(t,respond){

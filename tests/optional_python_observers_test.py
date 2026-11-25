@@ -9,7 +9,7 @@ from types import SimpleNamespace
 spec = importlib.util.spec_from_file_location('worker', pathlib.Path(__file__).resolve().parents[1] / 'src/automation/optional-observer-worker.py')
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
-REQ = {'provider': 'browseruse', 'model': 'small:local', 'target': 'price', 'fields': [{'ref': 'F1', 'label': 'Título'}, {'ref': 'F2', 'label': 'Preço'}]}
+REQ = {'provider': 'browseruse', 'model': 'small:local', 'target': 'price', 'runtimeTransport':'verified-broker', 'ollamaBaseUrl':'http://127.0.0.1:44319', 'fields': [{'ref': 'F1', 'label': 'Título'}, {'ref': 'F2', 'label': 'Preço'}]}
 
 
 class Contracts(unittest.IsolatedAsyncioTestCase):
@@ -63,6 +63,7 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError): await worker.observe(REQ, version=lambda _: '1.0.8')
         with self.assertRaises(ValueError): worker.validate({**REQ, 'fields': [{'ref': 'F1', 'label': 'Senha'}]})
         with self.assertRaises(ValueError): worker.validate({**REQ, 'model': 'remote:cloud'})
+        with self.assertRaises(ValueError): worker.validate({**REQ, 'ollamaBaseUrl':'http://127.0.0.1:11434'})
 
 
 if __name__ == '__main__':

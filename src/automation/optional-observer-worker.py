@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import urllib.request
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSIONS = {"browseruse": ("browser-use", "0.13.11"), "skyvern": ("skyvern", "1.0.58")}
@@ -19,8 +20,12 @@ SENSITIVE = re.compile(r"senha|password|token|cpf|cart[aã]o|pix|pagamento|email
 
 
 def validate(req):
-    if not isinstance(req, dict) or req.get("provider") not in VERSIONS or req.get("target") not in TARGETS:
+    if not isinstance(req, dict) or req.get("runtimeTransport") != "verified-broker" or req.get("provider") not in VERSIONS or req.get("target") not in TARGETS:
         raise ValueError("Invalid observer request")
+    proxy = req.get("ollamaBaseUrl")
+    parsed_proxy = urllib.parse.urlparse(proxy) if isinstance(proxy, str) else None
+    if not parsed_proxy or parsed_proxy.scheme != "http" or parsed_proxy.hostname != "127.0.0.1" or not parsed_proxy.port or parsed_proxy.port == 11434 or parsed_proxy.path not in ("", "/") or parsed_proxy.username or parsed_proxy.password or parsed_proxy.query or parsed_proxy.fragment:
+        raise ValueError("Invalid verified runtime broker")
     model = req.get("model")
     if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9._-]*", model) or "cloud" in model.lower():
         raise ValueError("Invalid local model")
@@ -77,7 +82,7 @@ def local_model(req, observed):
     if not isinstance(observed, str) or len(observed) > 16000:
         return None
     payload = json.dumps({"model": req['model'], "stream": False, "format": "json", "messages": [{"role": "system", "content": prompt(req) + ' Responda em JSON {"reference":"F1"}.'}, {"role": "user", "content": observed}], "options": {"temperature": 0, "num_predict": 64}}).encode()
-    request = urllib.request.Request('http://127.0.0.1:11434/api/chat', data=payload, headers={'Content-Type': 'application/json'})
+    request = urllib.request.Request(req['ollamaBaseUrl'].rstrip('/') + '/api/chat', data=payload, headers={'Content-Type': 'application/json'})
     # No proxy, no redirects to an outside host.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -112,7 +117,7 @@ async def browseruse(req, url, profile, *, browser_cls=None, profile_cls=None, i
 
 async def skyvern(req, url, profile, *, client_cls=None):
     # Explicit local provider configuration, before importing the SDK.
-    os.environ.update({'ENABLE_OLLAMA': 'true', 'LLM_KEY': 'OLLAMA', 'OLLAMA_MODEL': req['model'], 'OLLAMA_SERVER_URL': 'http://127.0.0.1:11434', 'OLLAMA_SUPPORTS_VISION': 'false'})
+    os.environ.update({'ENABLE_OLLAMA': 'true', 'LLM_KEY': 'OLLAMA', 'OLLAMA_MODEL': req['model'], 'OLLAMA_SERVER_URL': req['ollamaBaseUrl'], 'OLLAMA_SUPPORTS_VISION': 'false'})
     if client_cls is None:
         from skyvern import Skyvern
         client_cls = Skyvern
