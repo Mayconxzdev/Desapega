@@ -814,6 +814,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             b.status ??
             (b.decision === 'approved' || b.approved === true ? 'approved' : 'rejected');
           const outcome=decideOffer(store,approvalId,{status,note:b.decisionNote??b.note??null,channel:'ui'});
+          if(outcome?.blocked)return json(res,409,{error:'A notificação da proposta ainda está sendo enviada. Aguarde a confirmação e tente novamente.',reason:outcome.reason});
           return json(res,200,{...outcome.approval,queuedJobs:outcome.queuedJobs,duplicate:outcome.duplicate===true});
         }
 
@@ -830,6 +831,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           const listing = store.getListing(listSold[1]);
           if (!listing) throw new HttpError('Anúncio não encontrado', 404);
           const result = negotiation.markProductSold(listing.productId, { soldPlatform: listing.platform });
+          if(result?.blocked){const error=result.reason==='seller_notification_in_progress'?'A notificação de proposta ainda está sendo enviada. Aguarde e tente confirmar a venda novamente.':'Há uma resposta a comprador em execução ou sem confirmação de entrega. Reconcilie a conversa antes de confirmar a venda.';return json(res,409,{error,reason:result.reason});}
           return json(res, 200, result);
         }
 

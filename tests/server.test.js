@@ -37,3 +37,30 @@ test('API local: produto, fila, rascunhos e bloqueio de origem externa',async()=
     assert.equal(csrf.status,403);
   }finally {await app.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('API blocks sale during a reply and offer decisions while their notification is in flight',async()=>{
+  const dir=mkdtempSync(path.join(tmpdir(),'desapega-http-sale-outbox-'));
+  const app=createApplication(appConfig({port:0,dataDir:dir,disableBackgroundWorker:true,disableAutoRestore:true}));
+  try{
+    await app.listen();
+    const base='http://127.0.0.1:'+app.server.address().port;
+    const init=await fetch(base+'/');const cookie=init.headers.get('set-cookie').split(';')[0];
+    const fetchAuth=(route,opts={})=>fetch(base+route,{...opts,headers:{...opts.headers,cookie}});
+    const product=app.store.addProduct({title:'iPhone 13',price:1900,description:'Fixture'});
+    const listing=app.store.saveListingDraft(product.id,'olx',{title:product.title,priceCents:190000});
+    const approval=app.store.createApproval({type:'discount',productId:product.id,listingId:listing.id,summary:'Proposta fixture',payload:{platform:'olx',offeredCents:180000}});
+    const replyJob=app.store.addJob({productId:product.id,platform:'olx',kind:'reply-buyer',idempotencyKey:'reply-in-flight-http',payload:{conversationId:'fixture'}});
+    app.store.setJobStatus(replyJob.id,'running');
+    const saleDuringReply=await fetchAuth('/api/listings/'+listing.id+'/sold',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    assert.equal(saleDuringReply.status,409);assert.equal((await saleDuringReply.json()).reason,'buyer_reply_in_progress');
+    assert.equal(app.store.getSetting('sales.confirmed-sold.'+product.id,false),false);app.store.setJobStatus(replyJob.id,'completed');
+    app.store.enqueueOutbox({topic:'seller-notification',target:'authorized-seller',payload:{text:'Nova proposta fixture'},idempotencyKey:'approval:'+approval.id});
+    const [outbox]=app.store.claimPendingOutbox(1,'seller-notification');
+    const resolve=()=>fetchAuth('/api/approvals/'+approval.id+'/resolve',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({status:'rejected'})});
+    const decision=await resolve();assert.equal(decision.status,409);
+    const sale=await fetchAuth('/api/listings/'+listing.id+'/sold',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    assert.equal(sale.status,409);assert.equal(app.store.getApproval(approval.id).status,'pending');assert.equal(app.store.getSetting('sales.confirmed-sold.'+product.id,false),false);
+    app.store.markOutboxFailed(outbox.id,'Fixture send resolved',{retryable:false});
+    const after=await resolve();assert.equal(after.status,200);assert.equal(app.store.getApproval(approval.id).status,'rejected');assert.equal(app.store.getOutboxByIdempotencyKey('approval:'+approval.id).status,'failed');
+  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
+});

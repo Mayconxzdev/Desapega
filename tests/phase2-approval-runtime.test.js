@@ -18,6 +18,15 @@ test('stale offer, sold product and failure to enqueue cannot leave an approved 
  f.state().latest='m1';f.state().sold=true;assert.throws(()=>decideOffer(f.store,'abc12345-test',{status:'approved'}),/confirmada/);
  f.state().sold=false;f.store.addJob=()=>{throw Error('disk');};assert.throws(()=>decideOffer(f.store,'abc12345-test',{status:'approved'}),/disk/);assert.equal(f.state().approval.status,'pending');
 });
+
+test('an offer approval is rejected when its conversation points to another product or platform',()=>{
+ const wrongProduct=fixture();wrongProduct.store.getConversation=()=>({id:'c',platform:'olx',productId:'other'});
+ assert.throws(()=>decideOffer(wrongProduct.store,'abc12345-test',{status:'approved'}),/divergente/);
+ assert.equal(wrongProduct.state().approval.status,'pending');assert.equal(wrongProduct.state().jobs.length,0);
+ const wrongPlatform=fixture();wrongPlatform.store.getConversation=()=>({id:'c',platform:'facebook',productId:'p'});
+ assert.throws(()=>decideOffer(wrongPlatform.store,'abc12345-test',{status:'approved'}),/divergente/);
+ assert.equal(wrongPlatform.state().approval.status,'pending');assert.equal(wrongPlatform.state().jobs.length,0);
+});
 test('amount ambiguity requires reference or unique product and ignores non-offer approvals',()=>{
  const a={id:'abcd1234-first',type:'closing',status:'pending',productId:'p1',payload:{offeredCents:180000}},b={...a,id:'efgh1234-second',productId:'p2'},c={...a,id:'aaaa1111-third',type:'publish'};
  assert.equal(matchOffer([a,b,c],{amountCents:180000}),null);

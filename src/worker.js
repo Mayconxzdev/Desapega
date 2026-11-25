@@ -1,7 +1,7 @@
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
-import {reconcileLatePublication,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
+import {reconcileLatePublication,availabilityJobCurrent,availabilityIntent,isPublicationHeld} from './sales/inventory-runtime.js';
 import {editJobCurrent,applyVerifiedEdit} from './sales/edit-requests.js';
 
 const SUPPORTED_KINDS = new Set([
@@ -157,6 +157,20 @@ export class WorkerQueue {
         }
       }
 
+      if(job.kind==='update-listing'&&!availabilityJobCurrent(this.store,job)){
+        if(alreadyDone){
+          this.store.setJobStatus(job.id,'completed','Efeito antigo reconciliado; solicitação mais recente permanece como estado desejado.');
+          this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled-stale-update-listing',status:'verified',details:{platform:job.platform,listingId:job.payload?.listingId,revision:job.payload?.revision,currentIntent:availabilityIntent(this.store,job.payload?.listingId)}});
+          reconciled.push({job:this.store.getJob(job.id),outcome:'superseded_verified'});
+        }else if(confirmedAbsent){
+          this.store.setJobStatus(job.id,'cancelled','Solicitação obsoleta; ausência confirmada e atualização não repetida.');
+          this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled-stale-update-listing',status:'confirmed_absent',details:{platform:job.platform,listingId:job.payload?.listingId,revision:job.payload?.revision,currentIntent:availabilityIntent(this.store,job.payload?.listingId)}});
+          reconciled.push({job:this.store.getJob(job.id),outcome:'superseded_absent'});
+        }else{
+          reconciled.push({job:this.store.getJob(job.id),outcome:'still_uncertain'});
+        }
+        continue;
+      }
       if (alreadyDone) {
         if (job.kind === 'publish-listing' && job.productId) {
           const draft = this.store.getListingByProductAndPlatform(job.productId, job.platform);
@@ -660,7 +674,9 @@ export class WorkerQueue {
       const result = await this.handlers.updateListing(job, { store: this.store, config: this.config });
       const verified=result?.status === 'availability_updated' && result?.verified === true;
       if(verified&&job.payload?.listingId&&['active','paused','sold'].includes(job.payload?.availability)){
-        this.store.updateListingStatus(job.payload.listingId,job.payload.availability==='active'?'published':job.payload.availability);
+        if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){
+          this.store.recordEvidence({entityType:'job',entityId:job.id,action:'update-listing-superseded',status:'verified',details:{listingId:job.payload.listingId,revision:job.payload.revision,currentIntent:availabilityIntent(this.store,job.payload.listingId)}});
+        }else this.store.updateListingStatus(job.payload.listingId,job.payload.availability==='active'?'published':job.payload.availability);
       }
       return this._finishExternal(job,result,verified);
     }
@@ -684,6 +700,10 @@ export class WorkerQueue {
     });
 
     if (res?.status !== 'availability_updated' || res?.verified !== true) return this._finishExternal(job, res, false);
+    if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){
+      this.store.recordEvidence({entityType:'job',entityId:job.id,action:'update-listing-superseded',status:'verified',details:{listingId:job.payload.listingId,revision:job.payload.revision,currentIntent:availabilityIntent(this.store,job.payload.listingId)}});
+      return this._finishExternal(job,res,true);
+    }
     if (job.payload?.listingId) {
       const mappedStatus = availability === 'active' ? 'published' : availability;
       if (['published', 'paused', 'sold'].includes(mappedStatus)) {

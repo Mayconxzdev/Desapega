@@ -7,6 +7,8 @@ export function decideOffer(store,id,{status,note=null,channel='ui'}={}){
   if(!approval)throw Error('Proposta não encontrada.');
   if(approval.status===status)return {approval,queuedJobs:[],duplicate:true};
   if(approval.status!=='pending')throw Error('Proposta já decidida.');
+  const notice=store.getOutboxByIdempotencyKey?.('approval:'+id);
+  if(notice?.status==='sending')return {approval,queuedJobs:[],blocked:true,reason:'seller_notification_in_progress'};
   if(!offerTypes.has(approval.type)||status==='expired')return {approval:store.resolveApproval(id,{status,decisionNote:note}),queuedJobs:[]};
   const productId=approval.productId??approval.product_id,conversationId=approval.conversationId??approval.conversation_id;
   const payload=approval.payload??JSON.parse(approval.payload_json||'{}');

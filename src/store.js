@@ -1244,15 +1244,20 @@ export class Store {
     if (!['approved', 'rejected', 'expired'].includes(status)) {
       throw new Error('Status de aprovação inválido.');
     }
-    const existing = this.getApproval(id);
-    if (!existing) throw new Error('Solicitação de aprovação não encontrada.');
-    if (existing.status !== 'pending') throw new Error('Solicitação já foi resolvida.');
-
-    this.db
-      .prepare('UPDATE approvals SET status = ?, decision_note = ?, resolved_at = ? WHERE id = ?')
-      .run(status, decisionNote, now(), id);
-    this.audit('approval.resolved', { approvalId: id, status });
-    return this.getApproval(id);
+    return this.transaction(()=>{
+      const existing = this.getApproval(id);
+      if (!existing) throw new Error('Solicitação de aprovação não encontrada.');
+      if (existing.status !== 'pending') throw new Error('Solicitação já foi resolvida.');
+      const isOffer=existing.type==='closing'||existing.type==='discount';
+      const notice=isOffer?this.getOutboxByIdempotencyKey('approval:'+id):null;
+      if(notice?.status==='sending')throw Error('Notificação da proposta em envio; aguarde a confirmação antes de decidir.');
+      if(notice?.status==='pending')this.cancelOutbox(notice.id,'Proposta resolvida antes da entrega.');
+      this.db
+        .prepare('UPDATE approvals SET status = ?, decision_note = ?, resolved_at = ? WHERE id = ?')
+        .run(status, decisionNote, now(), id);
+      this.audit('approval.resolved', { approvalId: id, status });
+      return this.getApproval(id);
+    });
   }
 
   // ==================== EVIDÊNCIAS (EVIDENCE) ====================
@@ -1497,6 +1502,18 @@ export class Store {
       )
       .run(id, topic, target, JSON.stringify(redactSecrets(payload)), key, date);
     return inflateOutbox(this.db.prepare('SELECT * FROM outbox WHERE idempotency_key = ?').get(key));
+  }
+
+  getOutboxByIdempotencyKey(key) {
+    return inflateOutbox(this.db.prepare('SELECT * FROM outbox WHERE idempotency_key = ?').get(String(key)));
+  }
+
+  cancelOutbox(id,reason,{claimed=false}={}) {
+    const expected=claimed?'sending':'pending';
+    const result=this.db.prepare('UPDATE outbox SET status = ?, last_error = ? WHERE id = ? AND status = ?')
+      .run('cancelled',String(reason||'Cancelado.'),id,expected);
+    if(result.changes)this.audit('outbox.cancelled',{outboxId:id,reason:String(reason||'Cancelado.'),claimed});
+    return inflateOutbox(this.db.prepare('SELECT * FROM outbox WHERE id = ?').get(id));
   }
 
   claimPendingOutbox(limit = 10, topic = null) {

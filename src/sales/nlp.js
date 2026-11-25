@@ -398,6 +398,7 @@ export class SalesNlpProcessor {
       if(matches.length!==1)return {ok:false,action:'clarification_needed',reply:'Informe qual aparelho foi vendido pelo modelo ou pelo código # do produto. Nenhuma venda foi confirmada.'};
       const platform=/\bna\s+olx\b/i.test(cleanText)?'olx':/\bno\s+(?:facebook|marketplace)\b/i.test(cleanText)?'facebook':null;
       const result=confirmProductSale(this.store,matches[0].id,{soldPlatform:platform});
+      if(result?.blocked){const reply=result.reason==='seller_notification_in_progress'?'Uma notificação de proposta está sendo enviada. Aguarde a confirmação e repita a confirmação da venda.':'Há uma resposta a comprador em execução ou sem confirmação de entrega. Vou aguardar a reconciliação antes de confirmar a venda.';return {ok:false,action:'sale_confirmation_blocked',reason:result.reason,reply};}
       const pending=result.listings.filter(l=>l.jobId).length;
       return {ok:true,action:'sale_confirmed',...result,reply:'Venda confirmada de '+result.product.title+'. Atendimento automático encerrado. '+pending+' alteração(ões) externa(s) solicitada(s); aguardando confirmação das plataformas.'};
     }
@@ -430,7 +431,9 @@ export class SalesNlpProcessor {
       const decision=intent==='accept_offer'?'approved':'rejected';
       let resolved,queuedJobs;
       try{
-        ({approval:resolved,queuedJobs}=decideOffer(this.store,target.id,{status:decision,note:cleanText,channel:senderKey.startsWith('tg:')?'telegram':'whatsapp'}));
+        const outcome=decideOffer(this.store,target.id,{status:decision,note:cleanText,channel:senderKey.startsWith('tg:')?'telegram':'whatsapp'});
+        if(outcome?.blocked)return {ok:false,action:'offer_decision_blocked',reason:outcome.reason,reply:'A notificação desta proposta está sendo enviada. Aguarde a confirmação e repita sua decisão.'};
+        ({approval:resolved,queuedJobs}=outcome);
       }catch(err){return {ok:false,action:'clarification_needed',reply:err.message};}
       return {
         ok: true,

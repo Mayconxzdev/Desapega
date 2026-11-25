@@ -46,6 +46,13 @@ export function confirmProductSale(store,productId,{soldPlatform=null}={}){
  if(soldPlatform!==null&&!['olx','facebook','lab'].includes(soldPlatform))throw Error('Plataforma da venda inválida.');
  return store.transaction(()=>{
   const product=store.getProduct(productId);if(!product)throw Error('Produto não encontrado.');
+  if(store.listJobs({status:'running'}).some(job=>job.productId===productId&&job.kind==='reply-buyer'))
+   return {blocked:true,reason:'buyer_reply_in_progress'};
+  if(store.listJobs({status:'awaiting_verification'}).some(job=>job.productId===productId&&job.kind==='reply-buyer'))
+   return {blocked:true,reason:'buyer_reply_unresolved'};
+  const inFlightNotice=store.listApprovals({status:'pending'}).filter(approval=>approval.productId===productId)
+   .some(approval=>store.getOutboxByIdempotencyKey?.('approval:'+approval.id)?.status==='sending');
+  if(inFlightNotice)return {blocked:true,reason:'seller_notification_in_progress'};
   const old=store.getSetting(saleRecordKey(productId),null);
   if(old&&old.soldPlatform!==soldPlatform)throw Error('Venda já confirmada em outra origem.');
   if(!old)store.setSetting(saleRecordKey(productId),{soldPlatform,confirmedAt:new Date().toISOString()});

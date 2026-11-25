@@ -37,6 +37,11 @@ export class NotificationRuntime {
    const items=this.store.claimPendingOutbox(20,'seller-notification');
    for(const item of items){
     onProgress();
+    const approvalId=item.idempotencyKey?.startsWith('approval:')?item.idempotencyKey.slice('approval:'.length):null;
+    if(approvalId&&this.store.getApproval(approvalId)?.status!=='pending'){
+     this.store.cancelOutbox(item.id,'Proposta resolvida antes da entrega.',{claimed:true});
+     continue;
+    }
     const route=this._resolve(item.payload.route);
     if(!route?.ready){this.store.markOutboxFailed(item.id,route?'Canal autorizado temporariamente desconectado.':'Destinatário original não disponível; aguardando revisão.',{retryable:!item.payload.route||Boolean(route)});continue;}
     try{
