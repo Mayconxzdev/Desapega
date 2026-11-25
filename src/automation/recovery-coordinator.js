@@ -5,9 +5,11 @@ const clean=(value={})=>{
  const attempts=Math.floor(clamp(value.attempts,0,1e9,0));
  return {attempts,successes:Math.floor(clamp(value.successes,0,attempts,0)),failures:Math.floor(clamp(value.failures,0,attempts,0)),timeouts:Math.floor(clamp(value.timeouts,0,attempts,0)),meanMs:clamp(value.meanMs,0,120000,0),consecutiveFailures:Math.floor(clamp(value.consecutiveFailures,0,100,0)),retryAt:clamp(value.retryAt,0,Number.MAX_SAFE_INTEGER,0),lastAt:clamp(value.lastAt,0,Number.MAX_SAFE_INTEGER,0)};
 };
-async function bounded(task,ms){
+async function bounded(task,ms,parentSignal=null){
  const controller=new AbortController();let timer;const error=Object.assign(Error('Executor excedeu o tempo limite.'),{code:'EXECUTOR_TIMEOUT'});
- try{return await Promise.race([Promise.resolve().then(()=>task(controller.signal)),new Promise((_,reject)=>{timer=setTimeout(()=>{reject(error);controller.abort(error);},ms);})]);}finally{clearTimeout(timer);}
+ const onParentAbort=()=>{controller.abort(parentSignal.reason??error);};
+ if(parentSignal){if(parentSignal.aborted){controller.abort(parentSignal.reason??error);}else parentSignal.addEventListener('abort',onParentAbort,{once:true});}
+ try{return await Promise.race([Promise.resolve().then(()=>task(controller.signal)),new Promise((_,reject)=>{timer=setTimeout(()=>{reject(error);controller.abort(error);},ms);})]);}finally{clearTimeout(timer);if(parentSignal)parentSignal.removeEventListener('abort',onParentAbort);}
 }
 export class RecoveryCoordinator {
  constructor({clock=Date.now,load=()=>[],save=()=>{},budgetMs=15000,strategyTimeoutMs=3000}={}){
@@ -57,17 +59,35 @@ export class RecoveryCoordinator {
   try{
    for(let i=0;i<ordered.length;){
     const tier=ordered[i].tier,group=[];
-    while(i<ordered.length&&ordered[i].tier===tier&&group.length<2){const s=ordered[i++];if(s.eligible&&!s.eligible(context))continue;const h=this.stats.get(key(s));if(h?.retryAt>this.clock()&&h.retryAt-this.clock()<=300000)continue;group.push(s);}
+    while(i<ordered.length&&ordered[i].tier===tier&&group.length<2){
+     const s=ordered[i++];
+     if(s.eligible&&!s.eligible(context))continue;
+     if(s.dependencyGroup&&context.capabilityRegistry&&!context.capabilityRegistry.isGroupHealthy(s.dependencyGroup))continue;
+     const h=this.stats.get(key(s));
+     if(h?.retryAt>this.clock()&&h.retryAt-this.clock()<=300000)continue;
+     group.push(s);
+    }
     if(!group.length)continue;
     const remaining=Math.floor(deadline-performance.now());if(remaining<1)break;
     if(context.beforeAttempt)await bounded(()=>context.beforeAttempt(group.map(s=>s.id).join('+')),Math.min(remaining,2000));
+    const groupAbort=new AbortController();
+    const seenIdentities=new Set();
     const results=await Promise.all(group.map(async s=>{
      const id=key(s),stats=this.stats.get(id)||clean(),started=this.clock();let result=null,identity=null,error=null;
      try{const ms=Math.min(clamp(s.timeoutMs??this.strategyTimeoutMs,1,60000,3000),Math.floor(deadline-performance.now()));if(ms<1)throw Object.assign(Error('Budget exhausted'),{code:'EXECUTOR_TIMEOUT'});
-      const observed=await bounded(async signal=>{const c=await s.resolve({...context,signal});if(signal.aborted||!c||typeof c.locator?.count!=='function'||await c.locator.count()!==1)return null;const identity=await context.identify(c);return !signal.aborted&&typeof identity==='string'&&identity.length>0?{candidate:c,identity}:null;},ms);
+      const observed=await bounded(async signal=>{const c=await s.resolve({...context,signal});if(signal.aborted||!c||typeof c.locator?.count!=='function'||await c.locator.count()!==1)return null;const identity=await context.identify(c);return !signal.aborted&&typeof identity==='string'&&identity.length>0?{candidate:c,identity}:null;},ms,groupAbort.signal);
       result=observed?.candidate??null;identity=observed?.identity??null;stats.consecutiveFailures=0;stats.retryAt=0;
-     }catch(e){error=e;stats.failures++;stats.consecutiveFailures++;if(e?.code==='EXECUTOR_TIMEOUT')stats.timeouts++;if(stats.consecutiveFailures>=3)stats.retryAt=this.clock()+Math.min(300000,30000*2**Math.min(3,stats.consecutiveFailures-3));}
-     stats.attempts++;stats.meanMs+=(Math.max(0,this.clock()-started)-stats.meanMs)/stats.attempts;stats.lastAt=this.clock();
+      if(identity){
+       seenIdentities.add(identity);
+       if(seenIdentities.size>1)groupAbort.abort(Object.assign(Error('Conflito de observação'),{code:'OBSERVATION_CONFLICT'}));
+       if(context.observationStore&&context.operationId&&context.snapshotId){
+        try{context.observationStore.record(context.operationId,{producer:s.id,snapshotId:context.snapshotId,targetKind:context.kind||'field',semanticRole:context.semanticRole||'unknown',candidateRef:identity,confidenceEvidence:{tier:s.tier}});}catch{}
+       }
+      }
+     }catch(e){error=e;if(['SECURITY_CHALLENGE','PERMISSION_DENIED'].includes(e?.code))groupAbort.abort(e);stats.failures++;stats.consecutiveFailures++;if(e?.code==='EXECUTOR_TIMEOUT')stats.timeouts++;if(stats.consecutiveFailures>=3)stats.retryAt=this.clock()+Math.min(300000,30000*2**Math.min(3,stats.consecutiveFailures-3));}
+     const elapsed=Math.max(0,this.clock()-started);
+     stats.attempts++;stats.meanMs+=(elapsed-stats.meanMs)/stats.attempts;stats.lastAt=this.clock();
+     context.capabilityRegistry?.recordOutcome(s.id,{ok:Boolean(result),latencyMs:elapsed,errorClass:error?.code==='EXECUTOR_TIMEOUT'?'network_transient':error?'dependency_unhealthy':null});
      return {id,stats,result,identity,error,executor:s.id};
     }));
     const fatal=results.find(r=>['SECURITY_CHALLENGE','PERMISSION_DENIED'].includes(r.error?.code));

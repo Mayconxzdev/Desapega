@@ -451,6 +451,14 @@ export function createApplication(config = appConfig(), deps = {}) {
           const model=registry?.getVerifiedModel?.();
           return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:{...(engine.optionalObservers?.status?.()??{}),...(engine.agentBrowserObserver?{agentBrowser:engine.agentBrowserObserver.status()}: {})},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
         }
+        if (route === '/api/cooperative/status') {
+          return json(res, 200, {
+            capabilities: engine.capabilityRegistry?.snapshot?.() ?? null,
+            observations: engine.observationStore?.status?.() ?? null,
+            operationalMemory: engine.operationalMemory?.status?.() ?? null,
+            recovery: engine.recoveryCoordinator?.snapshot?.() ?? [],
+          });
+        }
         if (route === '/api/teach/active') return json(res, 200, teach.active());
 
         // Diagnósticos e Provisionamento automático

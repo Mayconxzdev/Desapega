@@ -1,5 +1,5 @@
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
-import { classifyFailureCause, getRetryPolicy } from './contracts.js';
+import { classifyFailureCause, classifyNormativeFailure, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
 import { createMarketplaceAutomationPolicy } from './platforms/automation-policy.js';
 import {reconcileLatePublication,availabilityJobCurrent,availabilityIntent,isPublicationHeld,reapplyCurrentAvailabilityAfterStaleEffect} from './sales/inventory-runtime.js';
@@ -373,8 +373,17 @@ export class WorkerQueue {
         entityId: job.id,
         action: job.kind,
         status: nextStatus,
-        details: redactSecrets({ error: msg, cause, attempts: job.attempts, retryable: retryPolicy.retryable }),
+        details: redactSecrets({ error: msg, cause, errorClass: classifyNormativeFailure(error), attempts: job.attempts, retryable: retryPolicy.retryable }),
       });
+      if (typeof this.store.emitDomainEvent === 'function') {
+        this.store.emitDomainEvent({
+          type: nextStatus === 'awaiting_verification' ? 'EffectUncertain' : 'TechnicalFailure',
+          resourceId: job.productId || job.id,
+          resourceVersion: Math.max(1, job.attempts || 1),
+          correlationId: job.id,
+          payload: { platform: job.platform, kind: job.kind, cause, errorClass: classifyNormativeFailure(error), nextStatus },
+        });
+      }
       return { job: this.store.getJob(job.id), error: msg, cause };
     }finally{clearInterval(renewal);}
     return null;
@@ -563,6 +572,15 @@ export class WorkerQueue {
       status: 'published',
       details: { externalUrl: listing.externalUrl, deduplicated: Boolean(pubResult?.deduplicated) },
     });
+    if (typeof this.store.emitDomainEvent === 'function') {
+      this.store.emitDomainEvent({
+        type: 'ListingVerified',
+        resourceId: listing.id,
+        resourceVersion: Math.max(1, job.attempts || 1),
+        correlationId: job.id,
+        payload: { platform: job.platform, productId: product.id, externalUrl: listing.externalUrl, deduplicated: Boolean(pubResult?.deduplicated) },
+      });
+    }
     await this._notifySeller(`Anúncio publicado em ${job.platform}: "${product.title}" (${externalUrl || 'sem URL'}).`);
     return {
       job: this.store.getJob(job.id),

@@ -5,7 +5,7 @@ import { now, uid, safeJsonParse } from './utils.js';
 import { validateProduct } from './policy.js';
 import { getPlatform } from './platforms/registry.js';
 import { encryptSecret, decryptSecret, redactSecrets } from './security.js';
-import { createOperation, createCapability, OPERATION_STATUSES } from './contracts.js';
+import { createOperation, createCapability, createDomainEvent, OPERATION_STATUSES } from './contracts.js';
 
 const CURRENT_SCHEMA_VERSION = 6;
 const EXTERNAL_JOB_KINDS=new Set(['publish-listing','reply-buyer','update-listing','edit-listing']);
@@ -1668,5 +1668,34 @@ export class Store {
       return this.db.prepare('SELECT * FROM outbox WHERE status = ? ORDER BY created_at DESC').all(status).map(inflateOutbox);
     }
     return this.db.prepare('SELECT * FROM outbox ORDER BY created_at DESC').all().map(inflateOutbox);
+  }
+
+  /**
+   * Emite um evento de domínio tipado no padrão Transactional Outbox
+   * (docs/CONTRATOS_E_ARQUITETURA.md §2), gravando auditoria e outbox na mesma transação.
+   */
+  emitDomainEvent(eventInput, { outboxTarget = null, idempotencyKey = null } = {}) {
+    const event = createDomainEvent(eventInput);
+    return this.transaction(() => {
+      this.audit(`event.${event.type}`, {
+        eventId: event.eventId,
+        schemaVersion: event.schemaVersion,
+        causationId: event.causationId,
+        correlationId: event.correlationId,
+        resourceId: event.resourceId,
+        resourceVersion: event.resourceVersion,
+        payload: event.payload,
+      });
+      let outboxEntry = null;
+      if (outboxTarget) {
+        outboxEntry = this.enqueueOutbox({
+          topic: `domain.${event.type}`,
+          target: String(outboxTarget),
+          payload: event,
+          idempotencyKey: idempotencyKey || `event:${event.type}:${event.resourceId}:${event.resourceVersion}:${event.eventId}`,
+        });
+      }
+      return { event, outbox: outboxEntry };
+    });
   }
 }

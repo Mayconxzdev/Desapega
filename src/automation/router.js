@@ -17,6 +17,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserCapabilityManager, classifyBrowserFailure } from './browser-manager.js';
 import {locateWithTestingLibrary} from './semantic-library.js';
+import { CapabilityRegistry, registerBuiltinCapabilities } from './capability-registry.js';
+import { SharedObservationStore } from './observation-store.js';
+import { SharedOperationalMemory } from './operational-memory.js';
+import { ExperienceLearningEngine } from '../browser/experience-learning.js';
+import { uid } from '../utils.js';
 
 /**
  * Capacidades reais do motor de automação híbrido.
@@ -223,6 +228,15 @@ export class HybridAutomationEngine {
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
     this.sharedFieldMemory=new SharedFieldMemory({store});
+    this.operationalMemory=new SharedOperationalMemory({store});
+    this.learningEngine=new ExperienceLearningEngine({operationalMemory:this.operationalMemory});
+    this.observationStore=new SharedObservationStore();
+    this.capabilityRegistry=registerBuiltinCapabilities(new CapabilityRegistry(),{
+      agentBrowserReady:this.agentBrowserObserver.status()?.installed===true,
+      optionalObservers:this.optionalObservers,
+      nativeDialogReady:process.platform==='win32',
+      localVisionReady:false,
+    });
     this.recoveryCoordinator = new RecoveryCoordinator({load:()=>store?.getSetting('automation.recovery.metrics.v1',[])??[],save:rows=>store?.setSetting('automation.recovery.metrics.v1',rows)});
     const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? os.totalmem()/1024**3);
     this.lowMemoryProfile = ramGb <= 8;
@@ -266,7 +280,7 @@ export class HybridAutomationEngine {
   async acquirePageLease(platform,context,options={}) { return acquireSessionPage(this,platform,context,options); }
 
   getRuntimeStatus(){
-    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,optionalObservers:{...this.optionalObservers.status(),agentBrowser:this.agentBrowserObserver.status()},sharedFieldMemory:this.sharedFieldMemory.status(),recovery:this.recoveryCoordinator.snapshot()};
+    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,optionalObservers:{...this.optionalObservers.status(),agentBrowser:this.agentBrowserObserver.status()},sharedFieldMemory:this.sharedFieldMemory.status(),operationalMemory:this.operationalMemory.status(),observationStore:this.observationStore.status(),capabilityRegistry:this.capabilityRegistry.snapshot(),recovery:this.recoveryCoordinator.snapshot()};
   }
 
   async selectNativePhotos(page,platform,photos){
@@ -493,18 +507,21 @@ export class HybridAutomationEngine {
         observedHandles.set(locator,{handle,identity});handle=null;return identity;
       }catch{return null;}finally{await handle?.dispose().catch(()=>{});}
     };
+    const operationId=`resolve:${platform}:${uid()}`;
+    const snapshotId=`snap:${Date.now()}:${uid()}`;
+    this.observationStore.setActiveSnapshot(operationId,snapshotId);
     let semanticMatch;
     try{
     semanticMatch = await this.recoveryCoordinator.resolve([
-      {id:'playwright-accessibility',tier:1,resolve:()=>verified(()=>this.#semanticObserveLocator(page,step))},
-      {id:'testing-library-dom',tier:1,resolve:({signal})=>verified(()=>locateWithTestingLibrary(page,step,platform,{signal}))},
-      {id:'chromium-cdp',tier:1,resolve:({signal})=>verified(()=>locateWithCdp(page,step,{signal}))},
-      {id:'extension-observer',tier:1,eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>verified(()=>locateWithExtensionObserver(page,step))},
-      {id:'bounded-form-observer',tier:1,resolve:()=>verified(()=>locateWithFormObserver(page,step))},
-      {id:'agent-browser',tier:2,timeoutMs:24000,eligible:()=>this.agentBrowserObserver.eligible(platform,step),resolve:({signal})=>verified(()=>this.agentBrowserObserver.locate(page,step,platform,{signal}))},
-    ],{platform,kind:step.kind,beforeAttempt:guard,budgetMs:this.agentBrowserObserver.eligible(platform,step)?30000:15000,cooperative,identify:identifyGeneration,onConflict:()=>{observationConflict=true;}});
+      {id:'playwright-accessibility',tier:1,dependencyGroup:'chromium-cdp',resolve:()=>verified(()=>this.#semanticObserveLocator(page,step))},
+      {id:'testing-library-dom',tier:1,dependencyGroup:'chromium-dom',resolve:({signal})=>verified(()=>locateWithTestingLibrary(page,step,platform,{signal}))},
+      {id:'chromium-cdp',tier:1,dependencyGroup:'chromium-cdp',resolve:({signal})=>verified(()=>locateWithCdp(page,step,{signal}))},
+      {id:'extension-observer',tier:1,dependencyGroup:'chromium-extension',eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>verified(()=>locateWithExtensionObserver(page,step))},
+      {id:'bounded-form-observer',tier:1,dependencyGroup:'chromium-dom',resolve:()=>verified(()=>locateWithFormObserver(page,step))},
+      {id:'agent-browser',tier:2,dependencyGroup:'chromium-cdp',timeoutMs:24000,eligible:()=>this.agentBrowserObserver.eligible(platform,step),resolve:({signal})=>verified(()=>this.agentBrowserObserver.locate(page,step,platform,{signal}))},
+    ],{platform,kind:step.kind,semanticRole:step.input||step.selector?.label||'unknown',operationId,snapshotId,observationStore:this.observationStore,capabilityRegistry:this.capabilityRegistry,beforeAttempt:guard,budgetMs:this.agentBrowserObserver.eligible(platform,step)?30000:15000,cooperative,identify:identifyGeneration,onConflict:()=>{observationConflict=true;}});
     if(semanticMatch&&cooperative){await guard();if(!observedHandles.has(semanticMatch.locator)||!await identifyGeneration(semanticMatch))observationDrift=true;}
-    }finally{observationClosed=true;await Promise.allSettled([...observedHandles.values()].map(x=>x.handle.dispose()));}
+    }finally{observationClosed=true;this.observationStore.clearOperation(operationId);await Promise.allSettled([...observedHandles.values()].map(x=>x.handle.dispose()));}
     if(observationDrift)throw Object.assign(Error('Elemento mudou durante a observação; nenhuma ação executada.'),{code:'OBSERVATION_DRIFT'});
     if(observationConflict)throw Object.assign(Error('Observações discordam sobre o elemento; nenhuma ação executada.'),{code:'OBSERVATION_CONFLICT'});
     if (semanticMatch) {
