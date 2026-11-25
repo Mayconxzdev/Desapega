@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { ManagedOllama, downloadVerifiedRelease, tcpListenerOwnedBy } from '../src/runtime/ollama-runtime.js';
+import { createVerifiedLoopbackFetch } from '../src/runtime/managed-http.js';
+import { tcpConnectionOwnedBy } from '../src/runtime/windows-tcp-owner.js';
 const bytes=Buffer.from('fixture archive'),sha256=createHash('sha256').update(bytes).digest('hex');
 const release={version:'1.2.3',asset:'ollama-windows-amd64.zip',sha256,maxBytes:100,minDiskBytes:200};
 const response=()=>new Response(bytes);
@@ -71,4 +75,56 @@ if(process.platform==='win32')test('Windows listener ownership resolves the PID 
  const port=server.address().port;
  assert.equal(await tcpListenerOwnedBy(process.pid,port),true);
  assert.equal(await tcpListenerOwnedBy(process.pid+1,port),false);
+});
+
+test('verified loopback fetch sends no HTTP bytes until the established connection owner is accepted',async t=>{
+ let requests=0;
+ const server=http.createServer((req,res)=>{requests++;req.resume();res.writeHead(200,{'content-type':'application/json'});res.end('{"ok":true}');});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const port=server.address().port;
+ const fetcher=createVerifiedLoopbackFetch({port,platform:'win32',getOwnerPid:()=>4242,isOwnerCurrent:pid=>pid===4242,verifyConnection:async()=>false});
+ await assert.rejects(fetcher('http://127.0.0.1:'+port+'/api/pull',{method:'POST',body:'{"model":"fixture"}'}),/owner|propriet|runtime/i);
+ assert.equal(requests,0);
+});
+
+test('verified loopback fetch sends request bytes over the socket that passed PID verification',async t=>{
+ const received=[];
+ const server=http.createServer((req,res)=>{let body='';req.setEncoding('utf8');req.on('data',chunk=>body+=chunk);req.on('end',()=>{received.push(body);res.writeHead(200,{'content-type':'application/json'});res.end('{"ok":true}');});});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const port=server.address().port;let checked=null;
+ const fetcher=createVerifiedLoopbackFetch({port,platform:'win32',getOwnerPid:()=>4242,isOwnerCurrent:pid=>pid===4242,verifyConnection:async(pid,tuple)=>{checked={pid,...tuple};return true;}});
+ const response=await fetcher('http://127.0.0.1:'+port+'/api/chat',{method:'POST',headers:{'content-type':'application/json'},body:'{"prompt":"fixture"}'});
+ assert.equal(response.status,200);assert.deepEqual(await response.json(),{ok:true});
+ assert.equal(checked.pid,4242);assert.equal(checked.localPort,port);assert.ok(checked.remotePort>0);
+ assert.deepEqual(received,['{"prompt":"fixture"}']);
+});
+
+test('verified loopback fetch applies request and response byte limits',async t=>{
+ let connections=0;
+ const server=http.createServer((req,res)=>{connections++;res.writeHead(200,{'content-type':'application/json','content-length':String(33*1024)});res.flushHeaders();setTimeout(()=>res.destroy(),100);});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const port=server.address().port;
+ const fetcher=createVerifiedLoopbackFetch({port,platform:'win32',getOwnerPid:()=>4242,isOwnerCurrent:pid=>pid===4242,verifyConnection:async()=>true,maxRequestBytes:4});
+ await assert.rejects(fetcher('http://127.0.0.1:'+port+'/api/chat',{method:'POST',body:'too-large'}),/request_too_large/);
+ assert.equal(connections,0);
+ const responseFetcher=createVerifiedLoopbackFetch({port,platform:'win32',getOwnerPid:()=>4242,isOwnerCurrent:pid=>pid===4242,verifyConnection:async()=>true});
+ await assert.rejects(responseFetcher('http://127.0.0.1:'+port+'/api/version'),/response_too_large/);
+ assert.equal(connections,1);
+});
+
+if(process.platform==='win32')test('Windows resolves the PID on the server side of an established loopback connection',async t=>{
+ const server=net.createServer();await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ let accepted;
+ const connected=new Promise(resolve=>server.once('connection',socket=>{accepted=socket;resolve(socket);}));
+ const port=server.address().port;
+ const child=spawn(process.execPath,['-e',"const s=require('node:net').connect("+port+",'127.0.0.1');s.on('error',()=>process.exit(2));s.on('close',()=>process.exit(0));"],{stdio:'ignore',windowsHide:true});
+ t.after(()=>{accepted?.destroy();if(child.exitCode===null)child.kill();});
+ const socket=await connected;
+ const tuple={localAddress:'127.0.0.1',localPort:port,remoteAddress:'127.0.0.1',remotePort:socket.remotePort};
+ assert.equal(await tcpConnectionOwnedBy(process.pid,tuple),true);
+ assert.equal(await tcpConnectionOwnedBy(child.pid,tuple),false);
+ socket.destroy();await new Promise(resolve=>child.once('exit',resolve));
 });

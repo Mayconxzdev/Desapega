@@ -55,6 +55,32 @@ test('provisioner refuses an unowned runtime before inventory',async t=>{
   assert.equal(f.tags(),0);assert.equal(f.pulls(),0);assert.equal(f.benchmarks(),0);
 });
 
+test('default Ollama port never falls back to an unverified fetch transport',async()=>{
+  let fetchCalls=0;
+  const registry={getCatalog:()=>[{id:'small',runtimeTags:['small:local'],runtimeDigests:{'small:local':digest},minFreeMemoryMb:1000}],hasActiveSwapLocks:()=>false,setActiveModel:()=>{}};
+  const instance=new LocalModelProvisioner({registry,endpoint:()=> 'http://127.0.0.1:11434/v1',runtimeOwned:async()=>true,memoryMb:()=>4000,diskMb:()=>10000,fetcher:async()=>{fetchCalls++;throw Error('unverified transport must not be called');}});
+  const result=await instance.provision({allowDownload:true});
+  assert.equal(result.reason,'runtime_missing');
+  assert.equal(fetchCalls,0);
+});
+
+test('default Ollama inventory and pull use only the injected connection-attested fetcher',async()=>{
+  let installed=false,fallbackCalls=0;const requests=[];
+  const registry={getCatalog:()=>[{id:'small',runtimeTags:['small:local'],runtimeDigests:{'small:local':digest},minFreeMemoryMb:1000}],hasActiveSwapLocks:()=>false,setActiveModel:()=>{}};
+  const managedFetcher=async(url,options={})=>{
+    requests.push({path:url.pathname,method:options.method||'GET'});
+    if(url.pathname==='/api/version')return Response.json({version:'fixture'});
+    if(url.pathname==='/api/tags')return Response.json({models:installed?[{name:'small:local',digest}]:[]});
+    if(url.pathname==='/api/pull'){installed=true;return Response.json({status:'success'});}
+    return new Response('',{status:404});
+  };
+  const instance=new LocalModelProvisioner({registry,endpoint:()=> 'http://127.0.0.1:11434/v1',managedFetcher,fetcher:async()=>{fallbackCalls++;throw Error('unverified fetch must not be used');},runtimeOwned:async()=>true,memoryMb:()=>4000,diskMb:()=>10000,benchmark:async()=>({passed:true,realRuntime:true,modelId:'small:local',policyViolations:0,accuracy:1,p95Ms:100})});
+  const result=await instance.provision({allowDownload:true});
+  assert.equal(result.state,'ready');assert.equal(fallbackCalls,0);
+  assert.ok(requests.some(request=>request.path==='/api/pull'&&request.method==='POST'));
+  assert.ok(requests.filter(request=>request.path==='/api/tags').length>=2);
+});
+
 test('provisioner rechecks ownership immediately before pulling a model',async t=>{
   let checks=0;const f=await fixture(t,{runtimeOwned:async()=>++checks===1});
   const result=await f.instance.provision({allowDownload:true});

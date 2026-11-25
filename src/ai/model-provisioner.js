@@ -12,18 +12,21 @@ function localOrigin(endpoint) {
 }
 
 export class LocalModelProvisioner {
-  constructor({ registry, store = null, endpoint, dataDir, benchmark, resolveManifest = null, runtimeOwned = () => false, fetcher = fetch, memoryMb = () => Math.floor(os.freemem() / 1048576), diskMb = () => {
+  constructor({ registry, store = null, endpoint, dataDir, benchmark, resolveManifest = null, runtimeOwned = () => false, managedFetcher = null, fetcher = fetch, memoryMb = () => Math.floor(os.freemem() / 1048576), diskMb = () => {
     const s = fs.statfsSync(dataDir || os.homedir());
     return Math.floor(s.bavail * s.bsize / 1048576);
   } } = {}) {
     this.registry = registry; this.store = store; this.endpoint = endpoint; this.benchmark = benchmark;
-    this.fetcher = fetcher; this.memoryMb = memoryMb; this.diskMb = diskMb; this.resolveManifest = resolveManifest; this.runtimeOwned = runtimeOwned;
+    this.fetcher = fetcher; this.managedFetcher=managedFetcher; this.memoryMb = memoryMb; this.diskMb = diskMb; this.resolveManifest = resolveManifest; this.runtimeOwned = runtimeOwned;
     this.active = null; this.last = null;
   }
   status() { return { active: this.active?.modelId ?? null, last: this.last || this.store?.getSetting('ai.provision.last', null) || null }; }
   async request(path, { method = 'GET', body, timeout = 5000 } = {}) {
     const url = new URL(path, localOrigin(this.endpoint()));
-    const response = await this.fetcher(url, { method, redirect: 'error', signal: AbortSignal.timeout(timeout), ...(body ? { headers: {'content-type':'application/json'}, body: JSON.stringify(body) } : {}) });
+    const managedOllamaPort=url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&url.port==='11434';
+    if(managedOllamaPort&&!this.managedFetcher)throw new Error('Transporte do runtime gerenciado indisponível.');
+    const fetcher=managedOllamaPort?this.managedFetcher:this.fetcher;
+    const response = await fetcher(url, { method, redirect: 'error', signal: AbortSignal.timeout(timeout), ...(body ? { headers: {'content-type':'application/json'}, body: JSON.stringify(body) } : {}) });
     if (!response.ok) throw new Error('Runtime local HTTP ' + response.status);
     return response.json();
   }

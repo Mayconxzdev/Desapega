@@ -6,12 +6,13 @@ function fixture({models=[],failManifest=[],failBench=[],failPull=false}={}){
  let installed=[...models],activated=null,pulls=[],benchmarks=[],lookups=[];
  const settings=new Map();
  const registry={getCatalog:()=>[{id:'small',minFreeMemoryMb:1000,runtimeTags:['small:missing','small:ok','small:alt']}],hasActiveSwapLocks:()=>false,setActiveModel:id=>{activated=id;}};
- const p=new LocalModelProvisioner({registry,store:{setSetting:(k,v)=>settings.set(k,v),getSetting:(k,d)=>settings.get(k)??d},endpoint:()=> 'http://127.0.0.1:11434',memoryMb:()=>4000,diskMb:()=>10000,runtimeOwned:async()=>true,resolveManifest:async tag=>{lookups.push(tag);if(failManifest.includes(tag))throw Error('missing');return {tag,digest,sizeBytes:1000};},benchmark:async({modelId})=>{benchmarks.push(modelId);return {passed:!failBench.includes(modelId),realRuntime:true,modelId,policyViolations:0,accuracy:1,p95Ms:10};},fetcher:async(url,opts)=>{
+ const runtimeFetch=async(url,opts)=>{
   if(url.pathname==='/api/version')return Response.json({version:'test'});
   if(url.pathname==='/api/tags')return Response.json({models:installed.map(name=>({name,digest}))});
   if(url.pathname==='/api/pull'){const tag=JSON.parse(opts.body).model;pulls.push(tag);if(failPull)return new Response('',{status:503});installed.push(tag);return Response.json({status:'success'});}
   return new Response('',{status:404});
- }});
+ };
+ const p=new LocalModelProvisioner({registry,store:{setSetting:(k,v)=>settings.set(k,v),getSetting:(k,d)=>settings.get(k)??d},endpoint:()=> 'http://127.0.0.1:11434',memoryMb:()=>4000,diskMb:()=>10000,runtimeOwned:async()=>true,resolveManifest:async tag=>{lookups.push(tag);if(failManifest.includes(tag))throw Error('missing');return {tag,digest,sizeBytes:1000};},benchmark:async({modelId})=>{benchmarks.push(modelId);return {passed:!failBench.includes(modelId),realRuntime:true,modelId,policyViolations:0,accuracy:1,p95Ms:10};},managedFetcher:runtimeFetch,fetcher:runtimeFetch});
  return {p,pulls,benchmarks,lookups,settings,activated:()=>activated};
 }
 test('installed model is preferred and failing benchmark falls back to another installed variant',async()=>{

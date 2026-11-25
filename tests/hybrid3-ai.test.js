@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
-import { AiRouter } from '../src/ai/router.js';
+import { AiRouter, callOllamaNative } from '../src/ai/router.js';
 import { EvalEngine } from '../src/ai/eval-engine.js';
+import { VERIFIED_MANAGED_FETCH } from '../src/runtime/managed-http.js';
 
 async function fixture(fn, respond, models=['configured-model']) {
   const server=http.createServer((req,res)=>{
@@ -226,6 +227,44 @@ test('text inference rechecks default runtime ownership immediately before sendi
     assert.equal(result.provider,'deterministic');
     assert.equal(statusCalls,3);
     assert.equal(chatRequests,0);
+  }finally{
+    globalThis.fetch=originalFetch;
+    os.totalmem=originalTotalmem;
+  }
+});
+
+test('default managed Ollama chat uses only a connection-verified transport',async()=>{
+  const originalTotalmem=os.totalmem,originalFetch=globalThis.fetch;
+  os.totalmem=()=>16*1024**3;
+  let unsafeFetches=0,secureRequests=0;
+  globalThis.fetch=async input=>{
+    const pathname=new URL(typeof input==='string'?input:input.url).pathname;
+    if(pathname.endsWith('/models'))return Response.json({data:[{id:'approved:local'}]});
+    unsafeFetches++;throw Error('unverified default Ollama inference is forbidden');
+  };
+  try{
+    const router=new AiRouter({dataDir:'unused-test-data'});
+    router._loadConfig=()=>({preferredMode:'auto',ollamaUrl:'http://127.0.0.1:11434/v1',lmstudioUrl:'http://127.0.0.1:1234/v1',llamaCppEnabled:false,cloudOptIn:false,keys:{},ollamaModel:'approved:local'});
+    router.managedRuntime.ownsEndpoint=async()=>true;
+    router.getStatus=async()=>({local:{ollama:{available:true,models:['approved:local']},lmstudio:{available:false,models:[]},llamacpp:{available:false,models:[]}},activeProvider:'ollama'});
+    const digest='d'.repeat(64);
+    const catalogEntry={id:'approved-model',runtimeTags:['approved:local'],runtimeDigests:{'approved:local':digest},minFreeMemoryMb:0};
+    router.registry.getCatalog=()=>[catalogEntry];router.registry.getModel=id=>id==='approved-model'?catalogEntry:null;
+    router.registry.getVerifiedModel=()=>({state:'ready',modelId:'approved-model',tag:'approved:local',digest});
+    router.registry.getActiveModelId=()=> 'approved-model';
+    router.modelProvisioner.inventory=async()=>({available:true,models:[{tag:'approved:local',digest}]});
+    const secureFetcher=async(input,options)=>{
+      secureRequests++;
+      assert.equal(new URL(input).pathname,'/api/chat');
+      assert.equal(JSON.parse(options.body).model,'approved:local');
+      return Response.json({model:'approved:local',message:{content:'Ainda está disponível.'}});
+    };
+    Object.defineProperty(secureFetcher,VERIFIED_MANAGED_FETCH,{value:true});
+    router.managedRuntime.fetch=secureFetcher;
+    const result=await router.chat([{role:'user',content:'Tem esse aparelho?'}],{provider:'ollama',strictProvider:true,requireVerifiedModel:true,totalRamBytes:16*1024**3});
+    assert.equal(result.provider,'ollama',JSON.stringify({result,secureRequests,unsafeFetches}));assert.equal(result.model,'approved:local');assert.equal(result.text,'Ainda está disponível.');
+    assert.equal(secureRequests,1);assert.equal(unsafeFetches,0);
+    await assert.rejects(callOllamaNative('http://127.0.0.1:11434/v1','approved:local',[],1000),/Transporte Ollama gerenciado obrigatório/);
   }finally{
     globalThis.fetch=originalFetch;
     os.totalmem=originalTotalmem;

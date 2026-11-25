@@ -7,23 +7,16 @@ import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import net from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createVerifiedLoopbackFetch } from './managed-http.js';
+import { tcpConnectionOwnedBy, tcpListenerOwnedBy } from './windows-tcp-owner.js';
+
+export { tcpConnectionOwnedBy, tcpListenerOwnedBy };
 
 // Pinned upstream release: https://github.com/ollama/ollama/releases/expanded_assets/v0.40.8
 export const RELEASE = Object.freeze({version:'0.40.8',asset:'ollama-windows-amd64.zip',sha256:'04d1d43ac62c2deb0393307bb49fed7caf6b192de41bdd497aaa9488089d5552',maxBytes:2*1024**3,minDiskBytes:8*1024**3});
 const URL_ROOT='https://github.com/ollama/ollama/releases/download/v';
 const ORIGIN='http://127.0.0.1:11434';
 const execute=promisify(execFile);
-export async function tcpListenerOwnedBy(pid,port=11434){
- if(process.platform!=='win32'||!Number.isSafeInteger(Number(pid))||Number(pid)<=0||!Number.isInteger(port)||port<1||port>65535)return false;
- const netstat=path.join(process.env.SystemRoot||'C:\\Windows','System32','netstat.exe');
- try{
-  const {stdout}=await execute(netstat,['-ano','-p','tcp'],{windowsHide:true,timeout:2000,maxBuffer:4*1024*1024});
-  return stdout.split(/\r?\n/).some(line=>{
-   const match=line.trim().match(/^TCP\s+(\S+)\s+\S+\s+LISTENING\s+(\d+)$/i);
-   return Boolean(match&&Number(match[2])===Number(pid)&&[`127.0.0.1:${port}`,`[::1]:${port}`].includes(match[1]));
-  });
- }catch{return false;}
-}
 const fileHash=async file=>{const h=createHash('sha256');for await(const chunk of fs.createReadStream(file))h.update(chunk);return h.digest('hex');};
 // Record the entire extracted runtime, not only the primary executable.
 async function runtimeManifest(folder){
@@ -88,9 +81,13 @@ async function portBusy(){return new Promise(resolve=>{const socket=net.connect(
 async function probe(){try{const r=await fetch(ORIGIN+'/api/version',{redirect:'error',signal:AbortSignal.timeout(1200)});const v=await r.json();return r.ok&&typeof v.version==='string'?v.version:null;}catch{return null;}}
 
 export class ManagedOllama {
-  constructor({dataDir,release=RELEASE,platform=process.platform,arch=process.arch,fetcher=fetch,extract=extractWindows,spawnProcess=spawn,probeRuntime=probe,isPortBusy=portBusy,isListenerOwnedBy=tcpListenerOwnedBy,freeDisk=dir=>{const s=fs.statfsSync(dir);return s.bavail*s.bsize;},clock=Date.now,sleep=delay}={}){
-    this.root=path.join(dataDir,'runtimes','ollama');this.folder=path.join(this.root,release.version);this.release=release;this.platform=platform;this.arch=arch;this.fetcher=fetcher;this.extract=extract;this.spawnProcess=spawnProcess;this.probeRuntime=probeRuntime;this.isPortBusy=isPortBusy;this.isListenerOwnedBy=isListenerOwnedBy;this.freeDisk=freeDisk;this.clock=clock;this.sleep=sleep;
+  constructor({dataDir,release=RELEASE,platform=process.platform,arch=process.arch,fetcher=fetch,extract=extractWindows,spawnProcess=spawn,probeRuntime=probe,isPortBusy=portBusy,isListenerOwnedBy=tcpListenerOwnedBy,isConnectionOwnedBy=tcpConnectionOwnedBy,freeDisk=dir=>{const s=fs.statfsSync(dir);return s.bavail*s.bsize;},clock=Date.now,sleep=delay}={}){
+    this.root=path.join(dataDir,'runtimes','ollama');this.folder=path.join(this.root,release.version);this.release=release;this.platform=platform;this.arch=arch;this.fetcher=fetcher;this.extract=extract;this.spawnProcess=spawnProcess;this.probeRuntime=probeRuntime;this.isPortBusy=isPortBusy;this.isListenerOwnedBy=isListenerOwnedBy;this.isConnectionOwnedBy=isConnectionOwnedBy;this.freeDisk=freeDisk;this.clock=clock;this.sleep=sleep;
     this.child=null;this.listenerPid=null;this.installing=null;this.starting=null;this.stopping=false;this.timer=null;this.attempts=[];this.misses=0;this.state='idle';this.abort=new AbortController();
+    this.fetch=createVerifiedLoopbackFetch({port:11434,platform,getOwnerPid:()=>this.child?.pid,
+      isOwnerCurrent:pid=>{const child=this.child;return !this.stopping&&Number(child?.pid)===Number(pid)&&
+        (child.exitCode===undefined||child.exitCode===null)&&(child.signalCode===undefined||child.signalCode===null);},
+      verifyConnection:(pid,tuple)=>this.isConnectionOwnedBy(pid,tuple)});
   }
   status(){return {state:this.state,owned:Boolean(this.child&&this.listenerPid===this.child.pid),version:this.release.version,installing:Boolean(this.installing),supported:this.platform==='win32'&&this.arch==='x64'};}
   async ownsEndpoint(){
