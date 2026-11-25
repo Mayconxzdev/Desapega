@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import {agentBrowserInstalled,agentBrowserBinary} from '../src/automation/agent-browser-observer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -124,6 +125,17 @@ async function main() {
     }
     const pruned = pruneNodeModules(destModules);
     console.log(`[sidecar] node_modules de produção copiado (${pruned} itens desnecessários removidos).`);
+  }
+
+  // Optional audited native observer; copy only runtime, manifests and licenses.
+  const agentRoot=process.env.DESAPEGA_AGENT_BROWSER_BUILD_ROOT;
+  if(agentRoot){
+    if(!path.isAbsolute(agentRoot)||!agentBrowserInstalled(agentRoot))throw Error('Agent Browser source not audited or binary mismatch');
+    const destination=path.join(sidecarDir,'agent-browser');
+    const files=['package.json','package-lock.json','desapega-audit-v1.json','node_modules/agent-browser/package.json','node_modules/agent-browser/LICENSE','node_modules/agent-browser/cli/src/native/a11y/LICENSE-axe-core.txt','node_modules/agent-browser/cli/src/native/a11y/LICENSE-axe-core-THIRD-PARTY.txt','node_modules/@agent-browser/cli-win32-x64-msvc/package.json',path.relative(agentRoot,agentBrowserBinary(agentRoot))];
+    for(const rel of files){const dest=path.join(destination,rel);fs.mkdirSync(path.dirname(dest),{recursive:true});fs.copyFileSync(path.join(agentRoot,rel),dest);}
+    if(!agentBrowserInstalled(destination))throw Error('Bundled Agent Browser validation failed');
+    console.log('[sidecar] Agent Browser 0.44.0 audited binary and licenses included.');
   }
 
   // 5. Copia package.json mínimo (type: module) para ESM

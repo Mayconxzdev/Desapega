@@ -50,6 +50,7 @@ export const api = {
   provisionBrowser: (payload = {}) =>
     request('/api/provision/browser', { method: 'POST', body: JSON.stringify(payload) }),
   getSetupStatus: () => request('/api/setup/status'),
+  getSetupReadiness: () => request('/api/setup/readiness'),
   completeSetup: (payload = {}) =>
     request('/api/setup/complete', { method: 'POST', body: JSON.stringify(payload) }),
   saveSetupRules: (rules) =>

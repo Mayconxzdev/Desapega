@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {createServer} from 'node:http';
+import {AgentBrowserObserver,snapshotAgentBrowser} from '../src/automation/agent-browser-observer.js';
+import {resolveDataDir} from '../src/config.js';
+if(!process.argv.includes('--consent'))throw Error('Requires --consent');
+const dataDir=resolveDataDir();
+const chromiumPath=process.env.DESAPEGA_CHROMIUM_PATH||chromium.executablePath();
+const observer=new AgentBrowserObserver({dataDir,enabled:true,chromiumPath});
+assert.equal(observer.status().installed,true);
+const snapshot=await snapshotAgentBrowser({root:observer.root,chromiumPath,fields:[{ref:'F1',label:'Preço de venda'},{ref:'F2',label:'Título do produto'}]});
+assert.deepEqual(snapshot.sort(),['F1 Preço de venda','F2 Título do produto']);
+const server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end('<label for="new-price">Preço de venda</label><input id="new-price"><label for="title">Título do produto</label><input id="title"><label for="secret">Senha</label><input id="secret" type="password">');});
+let browser;
+try{
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ process.env.DESAPEGA_PORT=String(server.address().port);
+ browser=await chromium.launch({headless:true,executablePath:chromiumPath});
+ const page=await browser.newPage();
+ await page.goto('http://127.0.0.1:'+server.address().port+'/lab');
+ const step={kind:'fill',input:'price',selector:{label:'Preço de venda',css:'#old-price'}};
+ assert.equal(observer.eligible('lab',step),true);
+ assert.equal(observer.eligible('olx',step),false);
+ assert.equal(observer.eligible('lab',{...step,critical:true}),false);
+ const candidate=await observer.locate(page,step,'lab');
+ assert.equal(candidate?.descriptor.css,'#new-price');
+ assert.equal(candidate.source,'agent_browser_snapshot');
+ assert.equal(await page.locator('#new-price').inputValue(),'');
+ await page.setContent('<label for="a">Preço de venda</label><input id="a"><label for="b">Preço de venda</label><input id="b">');
+ assert.equal(await observer.locate(page,step,'lab'),null);
+ console.log(JSON.stringify({agentBrowser:'0.44.0',snapshot:true,liveBrowser:true,locator:candidate.descriptor.css,ambiguousRejected:true,externalDisabled:true,criticalRejected:true,noMutation:true}));
+}finally{await browser?.close();server.close();}

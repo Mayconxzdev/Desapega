@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api.js';
 import { StatusBadge } from './StatusBadge.jsx';
+import { AiProvisionProgress, aiProvisionMessage } from './AiProvisionProgress.jsx';
 
 const STEPS = [
   { id: 'A', title: 'Diagnóstico', icon: Cpu },
@@ -30,6 +31,7 @@ const DEFAULT_RULES = {
   noResidentialAddress: true,
   neverInventSpecs: true,
   requireApprovalForDiscountsAndClosing: true,
+  autoReplyEnabled: true,
   meetingNeighborhood: '',
 };
 
@@ -111,11 +113,29 @@ export function SetupWizard({ onFinished, initialRules }) {
 
   const [prepState, setPrepState] = useState('nao_iniciado');
   const [prepDetail, setPrepDetail] = useState(null);
+  const [readiness,setReadiness]=useState(null);
   const [provisionBusy, setProvisionBusy] = useState(false);
   const [aiConsent,setAiConsent]=useState(false);
   const [aiVision,setAiVision]=useState(false);
   const [aiBusy,setAiBusy]=useState(false);
   const [aiResult,setAiResult]=useState(null);
+  const [aiStatus,setAiStatus]=useState(null);
+  const aiRequestRef=useRef(false);
+  const aiPreparing=aiBusy||Boolean(aiStatus?.active||aiStatus?.runtime?.installing);
+  useEffect(()=>{
+    let disposed=false,timer;
+    const refresh=async()=>{
+      let pending=aiBusy;
+      try{
+        const status=await api.aiProvisionStatus();
+        if(disposed)return;
+        setAiStatus(status);pending=pending||Boolean(status?.active||status?.runtime?.installing);
+        if(!pending&&status.last)setAiResult(status.last);
+      }catch{}
+      if(!disposed&&pending)timer=setTimeout(refresh,2000);
+    };
+    void refresh();return ()=>{disposed=true;clearTimeout(timer);};
+  },[aiBusy]);
 
   const [accounts, setAccounts] = useState([]);
   const [platformStates, setPlatformStates] = useState({
@@ -147,6 +167,7 @@ export function SetupWizard({ onFinished, initialRules }) {
 
   const pollTimerRef = useRef(null);
   const autoPrepRef = useRef(false);
+  const autoAiRef=useRef(false);
   const preparationRef = useRef(false);
   const currentStep = STEPS[stepIndex];
 
@@ -185,6 +206,7 @@ export function SetupWizard({ onFinished, initialRules }) {
         for (const plat of ['olx', 'facebook']) {
           const found = arr.find((a) => a.platform === plat);
           if (found?.status === 'connected') next[plat] = 'conectado';
+          else if(next[plat]==='conectado') next[plat]='falha_recuperavel';
         }
         return next;
       });
@@ -288,6 +310,8 @@ export function SetupWizard({ onFinished, initialRules }) {
     }
   }, [currentStep.id]);
 
+  useEffect(()=>{if(currentStep.id==='G'){let active=true;api.getSetupReadiness().then(r=>{if(active)setReadiness(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};}},[currentStep.id,rulesConfirmed]);
+
   async function runPreparation() {
     if (preparationRef.current) return;
     preparationRef.current = true;
@@ -297,6 +321,7 @@ export function SetupWizard({ onFinished, initialRules }) {
     try {
       const prov = await api.runProvision();
       setPrepDetail(prov);
+      if(!autoAiRef.current){autoAiRef.current=true;void handlePrepareAI({automatic:true});}
       const fresh = await api.runDiagnostics();
       setDiag(fresh);
 
@@ -489,10 +514,12 @@ export function SetupWizard({ onFinished, initialRules }) {
     }
   }
 
-  async function handlePrepareAI(){
-    setError('');setAiBusy(true);
-    try{const result=await api.aiProvision({allowDownload:aiConsent,allowRuntimeInstall:aiConsent,requireVision:aiVision});setAiResult(result);setInfo(result.state==='ready'?'Modelo local verificado e preparado.':'IA local ainda não aprovada. O modo determinístico continua disponível.');}
-    catch(e){setError(e.message);}finally{setAiBusy(false);}
+  async function handlePrepareAI({automatic=false}={}){
+    if(aiRequestRef.current||aiPreparing)return;
+    aiRequestRef.current=true;
+    if(!automatic)setError('');setAiResult(null);setAiStatus(null);setAiBusy(true);
+    try{const result=await api.aiProvision({allowDownload:!automatic&&aiConsent,allowRuntimeInstall:!automatic&&aiConsent,requireVision:aiVision});setAiResult(result);if(!automatic)setInfo(result.state==='ready'?'Modelo local verificado e preparado.':'IA local ainda não aprovada. O modo determinístico continua disponível.');}
+    catch(e){if(!automatic)setError(e.message);else setAiResult({state:'failed',reason:'Falha ao verificar IA local.'});}finally{aiRequestRef.current=false;setAiStatus(null);setAiBusy(false);}
   }
 
   async function handleSaveTelegram() {
@@ -721,11 +748,12 @@ export function SetupWizard({ onFinished, initialRules }) {
 
               <section className="card stack" aria-label="IA local opcional">
                 <strong>Preparação inteligente do modelo local (opcional)</strong>
-                <p className="muted">O Desapega avalia a memória, verifica o runtime e só ativa um modelo após os testes. Sem modelo, os comandos comerciais determinísticos continuam disponíveis.</p>
-                <label className="row"><input type="checkbox" checked={aiConsent} onChange={e=>setAiConsent(e.target.checked)} disabled={aiBusy}/> Autorizo baixar o runtime e um modelo compatível, se necessário.</label>
-                <label className="row"><input type="checkbox" checked={aiVision} onChange={e=>setAiVision(e.target.checked)} disabled={aiBusy}/> Priorizar modelo com capacidade visual, se o computador suportar.</label>
-                <button className="btn" disabled={aiBusy||prepState==='preparando'} onClick={handlePrepareAI}>{aiBusy?'Verificando e preparando IA...':'Verificar e preparar IA local'}</button>
-                {aiResult&&<div className="muted" role="status">{aiResult.state==='ready'?'Modelo verificado: '+(aiResult.tag||aiResult.modelId||'local'):'Não ativado: '+(aiResult.reason||aiResult.state||'verificação pendente')}</div>}
+                <p className="muted">O Desapega procura automaticamente um modelo local utilizável. Se for necessário baixar, autorize abaixo. O modelo só é ativado após os testes. Sem modelo, os comandos comerciais determinísticos continuam disponíveis.</p>
+                <label className="row"><input type="checkbox" checked={aiConsent} onChange={e=>setAiConsent(e.target.checked)} disabled={aiPreparing}/> Autorizo baixar o runtime e um modelo compatível, se necessário.</label>
+                <label className="row"><input type="checkbox" checked={aiVision} onChange={e=>setAiVision(e.target.checked)} disabled={aiPreparing}/> Priorizar modelo com capacidade visual, se o computador suportar.</label>
+                <button className="btn" disabled={aiPreparing||prepState==='preparando'} onClick={()=>handlePrepareAI()}>{aiPreparing?'Verificando e preparando IA...':'Verificar e preparar IA local'}</button>
+                {aiPreparing&&<AiProvisionProgress status={aiStatus}/>}
+                {!aiPreparing&&aiResult&&<div className="muted" role="status">{aiResult.state==='ready'?'Modelo verificado: '+(aiResult.tag||aiResult.modelId||'local'):aiProvisionMessage(aiResult.reason)}</div>}
               </section>
               {prepDetail && (
                 <details className="tech-details">
@@ -931,7 +959,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                 <label className="row"><input type="checkbox" checked={rules.noPaidBoosts} onChange={(e) => setRules({ ...rules, noPaidBoosts: e.target.checked })} /> Nunca contratar anúncios pagos ou impulsionamentos</label>
                 <label className="row"><input type="checkbox" checked={rules.noResidentialAddress} onChange={(e) => setRules({ ...rules, noResidentialAddress: e.target.checked })} /> Nunca informar endereço residencial, telefone pessoal ou documentos</label>
                 <label className="row"><input type="checkbox" checked={rules.neverInventSpecs} onChange={(e) => setRules({ ...rules, neverInventSpecs: e.target.checked })} /> Nunca inventar especificações, bateria ou nota fiscal</label>
-                <label className="row"><input type="checkbox" checked={rules.requireApprovalForDiscountsAndClosing} onChange={(e) => setRules({ ...rules, requireApprovalForDiscountsAndClosing: e.target.checked })} /> Descontos e fechamento de venda exigem aprovação humana explícita</label>
+                <label className="row"><input type="checkbox" checked={rules.requireApprovalForDiscountsAndClosing} onChange={(e) => setRules({ ...rules, requireApprovalForDiscountsAndClosing: e.target.checked })} /> Descontos fora da faixa autorizada e fechamento exigem decisão humana</label>
                 <div className="field">
                   <label>Região / Shopping preferido para entrega (opcional)</label>
                   <input className="input" placeholder="Ex: Shopping Eldorado ou metrô próximo" value={rules.meetingNeighborhood} onChange={(e) => setRules({ ...rules, meetingNeighborhood: e.target.value })} />
@@ -976,6 +1004,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                   </div>
                 </div>
                 <div>
+                  {readiness&&<div className="stack" role="status"><strong>{readiness.commercialReady?'Requisitos comerciais verificados':'Configuração ainda não habilita vendas externas'}</strong>{Object.entries(readiness.platforms).map(([id,p])=><div key={id} className="muted">{id==='olx'?'OLX':'Marketplace'}: {p.ready?'operações autorizadas e homologadas':({login_required:'login necessário',live_disabled:'operações externas desativadas',authorization_required:'autorização necessária',homologation_required:'homologação necessária'}[p.reason]||'pendente')} ({Object.keys(p.operations).length-p.pending.length}/{Object.keys(p.operations).length})</div>)}<div className="muted">Canal do vendedor: {readiness.channels.ready?'conectado':'pendente'} • IA: {readiness.ai.provider}</div></div>}
                   <button className="btn btn-primary" onClick={handleFinishWizard}>
                     Ir para o Painel Principal
                   </button>

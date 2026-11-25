@@ -30,7 +30,7 @@ test('publicação e verificação independente de OLX e Facebook em Chromium re
    const skill={platform,operation:'publish',status:'reviewed',steps:['title','price','description','photos'].map(input=>({input,kind:input==='photos'?'upload':'fill',selector:{css:'#'+input},url:p.publishUrl}))};
    skill.steps.push({kind:'click',critical:true,selector:{name:'Publicar',css:'#publish'},url:p.publishUrl});
    await page.goto(p.publishUrl);
-   const a=createAdapter(platform,{dataDir:dir,config:{dataDir:dir}});
+   const a=createAdapter(platform,{dataDir:dir,config:{dataDir:dir},operationAuthorizationPolicy:(p,o)=>({allowed:p===platform&&['publish','uploadPhotos','prepareForm','listListings','verifyOperation','inspectCurrentPage'].includes(o),mode:'intercepted-fixture'})});
    const result=await a.publish({page,skill,draft:{title:'Celular de laboratório',priceCents:300000,description:'Teste isolado',photos:[photo]},...auth,beforeCommit:()=>{ledger++;assert.equal(submitted,0);}});
    assert.equal(result.status,'published',JSON.stringify(result));
    assert.equal(result.evidence.verified,true);assert.equal(result.listingUrl,listing);assert.equal(ledger,1);assert.equal(submitted,1);

@@ -114,7 +114,7 @@ function isLoopbackEndpoint(value) {
 }
 
 function usesDefaultOllamaPort(value) {
-  try { const u=new URL(value); return ['localhost','127.0.0.1','[::1]'].includes(u.hostname) && u.port==='11434'; } catch { return false; }
+  try { const u=new URL(value); return ['localhost','127.0.0.1','[::1]'].includes(u.hostname) && ['11434','11435'].includes(u.port); } catch { return false; }
 }
 
 function isManagedOllamaEndpoint(value) {
@@ -157,7 +157,7 @@ async function callOpenAiCompatible(baseUrl, model, messages, apiKey = null, tim
 export async function callOllamaNative(baseUrl,model,messages,timeoutMs=20000,{strictIdentity=false,signal=null,fetcher=fetch}={}) {
   const endpoint=new URL(baseUrl);
   if (!['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname) || endpoint.username || endpoint.password) throw new Error('Ollama local inválido');
-  if(endpoint.port==='11434'&&!isVerifiedManagedFetch(fetcher))throw new Error('Transporte Ollama gerenciado obrigatório.');
+  if(usesDefaultOllamaPort(endpoint)&&!isVerifiedManagedFetch(fetcher))throw new Error('Transporte Ollama gerenciado obrigatório.');
   const converted=messages.map(m=>{
     if (!Array.isArray(m.content)) return m;
     return {role:m.role,content:m.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'),
@@ -241,8 +241,8 @@ export class AiRouter {
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
     this.inferenceGate = new InferenceGate();
-    this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir}) : null;
-    this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._loadConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest,runtimeOwned:()=>this.isManagedRuntimeOwned(),managedFetcher:this.managedRuntime?.fetch||null});
+    this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir,alternatePort:11435}) : null;
+    this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._effectiveConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest,runtimeOwned:()=>this.isManagedRuntimeOwned(),managedFetcher:this.managedRuntime?.fetch||null});
   }
 
   async provisionModel(opts = {}) {
@@ -276,6 +276,11 @@ export class AiRouter {
 
   selectLocalModel(opts = {}) {
     return this.registry.selectCandidate(opts);
+  }
+
+  _effectiveConfig(){
+    const cfg=this._loadConfig();
+    return isManagedOllamaEndpoint(cfg.ollamaUrl)&&this.managedRuntime?.endpoint?{...cfg,ollamaUrl:this.managedRuntime.endpoint}:cfg;
   }
 
   _loadConfig() {
@@ -367,7 +372,7 @@ export class AiRouter {
   }
 
   async getStatus({ skipProbes = false, totalRamBytes = os.totalmem() } = {}) {
-    const cfg = this._loadConfig();
+    const cfg = this._effectiveConfig();
     const canProbeOllama=!usesDefaultOllamaPort(cfg.ollamaUrl)||await this.isManagedRuntimeOwned();
     const [ollama, lmstudio, llamacpp] = skipProbes
       ? Array.from({length:3},()=>({available:false,models:[]}))
@@ -442,7 +447,7 @@ export class AiRouter {
   }
 
   async _chat(messages, opts = {}) {
-    const cfg = this._loadConfig();
+    const cfg = this._effectiveConfig();
     const totalRamBytes = opts.totalRamBytes ?? os.totalmem();
     const skipProbes = opts.skipProbes ?? false;
     let verifiedModelForRequest=null;
@@ -515,7 +520,7 @@ export class AiRouter {
               model=candidate;
               const managedFetcher=provider==='ollama'&&usesDefaultOllamaPort(endpointUrl)?this.managedRuntime?.fetch:null;
               if(provider==='ollama'&&usesDefaultOllamaPort(endpointUrl)&&!managedFetcher)continue;
-              text=provider==='ollama' && new URL(endpointUrl).port==='11434'
+              text=provider==='ollama' && usesDefaultOllamaPort(endpointUrl)
                 ? await callOllamaNative(endpointUrl,model,messages,timeout(),{strictIdentity:opts.strictModel===true||opts.requireVerifiedModel===true,fetcher:managedFetcher||fetch})
                 : await callOpenAiCompatible(endpointUrl,model,messages,null,timeout(),{strictIdentity:opts.strictModel===true||opts.requireVerifiedModel===true,fetcher:managedFetcher||fetch});
               if(provider==='ollama'&&usesDefaultOllamaPort(endpointUrl)&&await this.isManagedRuntimeOwned()!==true)text=null;
@@ -555,7 +560,7 @@ export class AiRouter {
 
   async _suggestSelector({step,snapshot,screenshotBase64,platform,signal=null}) {
     if (signal?.aborted || !screenshotBase64 || screenshotBase64.length > 8_000_000 || step?.critical || !['fill','select','upload'].includes(step?.kind)) return null;
-    const cfg=this._loadConfig();
+    const cfg=this._effectiveConfig();
     if(usesDefaultOllamaPort(cfg.ollamaUrl)&&await this.isManagedRuntimeOwned()!==true)return null;
     const saved=this.store?.getSetting('ai.config',{}) || {};
     if (cfg.preferredMode==='deterministic') return null;

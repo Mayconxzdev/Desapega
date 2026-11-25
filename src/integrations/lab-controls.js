@@ -8,11 +8,12 @@ export function loadLabControls(config,store){
 }
 export function updateLabControls({config,store,engine,localMcp},requested){
  if(!requested||typeof requested!=='object'||Array.isArray(requested)||Object.keys(requested).length!==FLAGS.length||FLAGS.some(flag=>typeof requested[flag]!=='boolean')||Object.keys(requested).some(flag=>!FLAGS.includes(flag)))throw Error('Configuração de laboratório inválida.');
- if(engine?.optionalObservers?.active||engine?.nativeFileDialog?.busy||localMcp?.busy)throw Error('Aguarde o teste em andamento.');
+ if(engine?.optionalObservers?.active||engine?.agentBrowserObserver?.active||engine?.nativeFileDialog?.busy||localMcp?.busy)throw Error('Aguarde o teste em andamento.');
  const next=Object.fromEntries(FLAGS.map(flag=>[flag,requested[flag]]));
  store.setSetting(KEY,next);
  Object.assign(config,next);
  if(engine?.optionalObservers)engine.optionalObservers.enabled=next.externalObserversEnabled;
+ if(engine?.agentBrowserObserver)engine.agentBrowserObserver.enabled=next.externalObserversEnabled;
  if(localMcp)localMcp.enabled=next.localMcpEnabled;
  return next;
 }

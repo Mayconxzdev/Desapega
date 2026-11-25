@@ -1,8 +1,8 @@
 import React,{useEffect,useState} from 'react';
 import {api} from '../api.js';
 
-const names={stagehand:'Stagehand',midscene:'Midscene',browseruse:'Browser Use',skyvern:'Skyvern',marketplace:'Marketplace Lister MCP',browserlearn:'BrowserLearn MCP'};
-const labels={externalObserversEnabled:'Permitir observadores opcionais no laboratório (requer broker verificado)',localMcpEnabled:'Permitir MCP local e compilador BrowserLearn',flauiEnabled:'Permitir FlaUI no diálogo de arquivos do laboratório'};
+const names={agentBrowser:'Agent Browser',stagehand:'Stagehand',midscene:'Midscene',browseruse:'Browser Use',skyvern:'Skyvern',marketplace:'Marketplace Lister MCP',browserlearn:'BrowserLearn MCP'};
+const labels={externalObserversEnabled:'Permitir observadores opcionais no laboratório (SDKs de IA requerem broker verificado)',localMcpEnabled:'Permitir MCP local e compilador BrowserLearn',flauiEnabled:'Permitir FlaUI no diálogo de arquivos do laboratório'};
 const isFillOnly=skill=>skill?.platform==='lab'&&skill.steps?.length>0&&skill.steps.every(step=>step.kind==='fill'&&!step.critical&&['title','price','description'].includes(step.input)&&step.selector?.css==='#lab-'+step.input);
 
 export function LabIntegrationsPanel({skills,onRefresh}){
@@ -28,7 +28,7 @@ export function LabIntegrationsPanel({skills,onRefresh}){
     <tr><td>UI.Vision</td><td>Exportador integrado</td><td>Somente laboratório</td><td>Execução externa necessária</td></tr>
    </tbody></table></div>
    <div className="muted" style={{fontSize:12}}>Modelo: {status.model.tag||'Nenhum verificado'} • {status.model.visionBenchmarkRecorded?'Benchmark visual registrado (identidade atual conferida na execução)':'Benchmark visual não registrado'}</div>
-   {Object.entries(labels).map(([key,label])=><label key={key} className="row"><input type="checkbox" disabled={busy||(key==='externalObserversEnabled'&&observersBlocked)} checked={controls[key]===true} onChange={e=>setControls(c=>({...c,[key]:e.target.checked}))}/>{label}</label>)}
+   {Object.entries(labels).map(([key,label])=><label key={key} className="row"><input type="checkbox" disabled={busy} checked={controls[key]===true} onChange={e=>setControls(c=>({...c,[key]:e.target.checked}))}/>{label}</label>)}
    <button className="btn" disabled={busy} onClick={()=>run(async()=>{await api.integrationConfig(controls);await refresh();setMessage('Autorizações de laboratório salvas.');})}>Salvar autorizações</button>
    <div className="stack">
     <strong>Procedimento sintético de preenchimento</strong>

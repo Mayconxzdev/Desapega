@@ -30,7 +30,21 @@ export function renderBuyerReply(kind,product){
  if(kind==='availability')return 'Olá! O '+title+' está anunciado por '+price+'. Aceito Pix ou dinheiro na entrega em local público.';
  return 'Posso te ajudar com as informações do '+title+'. Preciso confirmar esse detalhe antes de responder com certeza.';
 }
+export function missingBuyerFact(text,product){
+ const s=String(text??'').toLowerCase();
+ if(privateData.test(s)||/\b(?:golpe|link|c[oó]digo|comprovante|dep[oó]sito)\b/i.test(s))return null;
+ if(/bateria/.test(s)&&!Number.isInteger(product.batteryHealth))return {key:'battery',label:'a saúde da bateria'};
+ if(/armazenamento|mem[óo]ria|quantos\s+gb/.test(s)&&!safeFact(product.storage))return {key:'storage',label:'o armazenamento'};
+ if(/nota\s+fiscal|\bnf\b/.test(s)&&!/nota\s+fiscal|\bnf\b/i.test(product.description||''))return {key:'invoice',label:'se acompanha nota fiscal'};
+ if(/carregador/.test(s)&&!/carregador/i.test(product.description||''))return {key:'charger',label:'se acompanha carregador'};
+ if(/garantia/.test(s)&&!/garantia/i.test(product.description||''))return {key:'warranty',label:'se existe garantia'};
+ if(/estado|conserva/.test(s)&&!safeFact(product.condition))return {key:'condition',label:'o estado de conservação'};
+ return null;
+}
 export async function safeBuyerReply({product,buyerText,aiRouter}){
+ const missing=missingBuyerFact(buyerText,product);
+ if(missing)return 'Vou confirmar '+missing.label+' antes de te responder com certeza.';
+ if(/^(?:oi[,! ]+)?(?:ainda\s+(?:est[áa]\s+)?dispon[ií]vel|ainda\s+tem)[?!. ]*$/i.test(String(buyerText).trim()))return 'Está disponível sim! O preço é '+formatBRL(product.priceCents)+'.';
  let kind=classifyBuyerQuestion(buyerText);
  if(!kind&&aiRouter&&!privateData.test(String(buyerText))){
   try{

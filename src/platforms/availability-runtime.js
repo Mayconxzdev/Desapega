@@ -13,11 +13,15 @@ async function findCard(page,platform,url){
  const target=listingIdentity(platform,url);
  if(!target)return null;
  const cards=page.locator(cardSelector);
- const matches=await cards.evaluateAll((els,expected)=>els.flatMap((e,i)=>{
-  const found=[...e.querySelectorAll('a[href]')].some(a=>{try{const u=new URL(a.href);return u.origin+u.pathname.replace(/\/$/,'')===expected;}catch{return false;}});
-  return found?[i]:[];
+ const matches=await cards.evaluateAll((els,expected)=>els.flatMap(e=>{
+  const found=[...e.querySelectorAll('a[href]')].find(a=>{try{const u=new URL(a.href);return u.origin+u.pathname.replace(/\/$/,'')===expected;}catch{return false;}});
+  const raw=found?.getAttribute('href');
+  return raw?[CSS.escape(raw)]:[];
  }),target.url);
- return matches.length===1?cards.nth(matches[0]):null;
+ if(matches.length!==1)return null;
+ // Bind by observed identity, never by the current position of a card.
+ const scoped=cards.filter({has:page.locator('a[href='+matches[0]+']')});
+ return await scoped.count()===1?scoped:null;
 }
 async function statusOf(card){
  return (await card.getAttribute('data-status'))||(await card.locator('[data-testid="listing-status"],[data-testid="ad-status"]').count()===1?await card.locator('[data-testid="listing-status"],[data-testid="ad-status"]').innerText():'');
@@ -36,11 +40,22 @@ export async function updateVerifiedAvailability({page,platform,listingUrl,listi
  }
  if(candidates.length!==1)return assisted('Ação de disponibilidade não localizada de forma única.');
  await beforeCommit();
- await candidates[0].click({timeout:10000});
- await page.reload({waitUntil:'domcontentloaded',timeout:30000});
+ // The page may have changed while the durable intent was recorded.
+ const current=new URL(page.url());
+ if(current.origin!==expected.origin||current.pathname!==expected.pathname||(await detectSecurityChallenge(page)).detected)return {status:'awaiting_verification',verified:false,reason:'Área de vendas mudou antes da ação.'};
+ const currentCard=await findCard(page,platform,listingUrl);
+ if(!currentCard)return {status:'awaiting_verification',verified:false,reason:'Identidade do anúncio mudou antes da ação.'};
+ const currentButtons=[];
+ for(const name of controls[availability]){
+  const button=currentCard.getByRole('button',{name,exact:true});
+  if(await button.count()===1&&await button.isVisible()&&await button.isEnabled())currentButtons.push(button);
+ }
+ if(currentButtons.length!==1)return {status:'awaiting_verification',verified:false,reason:'Ação de disponibilidade mudou antes do clique.'};
+ if(!states[availability].test((await statusOf(currentCard)).trim()))await currentButtons[0].click({timeout:10000});
+ // A fresh GET is a read-only verification; reloading a POST response can resubmit the mutation.
  if((await detectSecurityChallenge(page)).detected)return {status:'awaiting_verification',verified:false,reason:'Verificação de segurança após ação.'};
- const confirmed=await findCard(page,platform,listingUrl);
- const verified=!!confirmed&&states[availability].test((await statusOf(confirmed)).trim());
+ await page.goto(expected.href,{waitUntil:'domcontentloaded',timeout:30000});
+ const {verified}=await inspectVerifiedAvailability({page,platform,listingUrl,availability});
  return {status:verified?'availability_updated':'awaiting_verification',verified,listingId,availability};
 }
 

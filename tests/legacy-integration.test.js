@@ -49,7 +49,7 @@ test('fotos do vendedor persistem após reinício e intenção respeita homologa
     const run=store.createTeachRun('olx','publish');
     const skill=store.finishTeachRun(run.id,[{kind:'fill',selector:{css:'#title'},input:'title'}]);
     store.reviewSkill(skill.id);
-    const worker=new WorkerQueue({store,config:{livePublishingEnabled:true}});
+    const worker=new WorkerQueue({store,config:{livePublishingEnabled:true},operationAuthorizationPolicy: (platform,operation) => ({allowed:platform==='olx'&&['publish','uploadPhotos','readInbox','verifyOperation','listListings','prepareForm'].includes(operation),mode:'synthetic-fixture'}),});
     await worker.processNext();await worker.processNext();
     assert.equal(store.listJobs({kind:'publish-listing'}).length,0,'upload must also be homologated');
     store.setSetting('homologation.platforms',{olx:{homologatedOperations:['publish','uploadPhotos']}});

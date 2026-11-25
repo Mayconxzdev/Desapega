@@ -40,6 +40,24 @@ export function inspectFields(elements,kind){
   if(safeId(el.id))css='#'+el.id;
   else if(safeId(el.getAttribute('data-testid')))css='[data-testid='+JSON.stringify(el.getAttribute('data-testid'))+']';
   else if(safeId(el.getAttribute('name')))css=tag+'[name='+JSON.stringify(el.getAttribute('name'))+']';
+  else for(const attr of ['aria-label','placeholder']){
+   const value=el.getAttribute(attr);
+   if(value&&/^[-_\p{L} ]{1,100}$/u.test(value)){css=tag+'['+attr+'='+JSON.stringify(value)+']';break;}
+  }
+  // A native wrapping label or aria-labelledby may identify a field with no
+  // useful attribute. Derive a bounded structural selector only in light DOM;
+  // semantic identity and whole-form uniqueness are still checked independently.
+  if(!css&&human.length&&root===el.ownerDocument){
+   const parts=[];let node=el;
+   while(node&&node.nodeType===1&&parts.length<16){
+    const name=node.tagName.toLowerCase(),parent=node.parentElement;
+    if(!/^[a-z][a-z0-9-]{0,50}$/.test(name))break;
+    if(!parent){if(name==='html')css=[name,...parts.reverse()].join(' > ');break;}
+    const siblings=Array.from(parent.children).filter(s=>s.tagName===node.tagName);
+    parts.push(name+':nth-of-type('+(siblings.indexOf(node)+1)+')');node=parent;
+   }
+   if(css&&css.length>512)css=null;
+  }
   if(css||allowNoCss)fields.push({css:css||'__identity__',human,technical,tag,type});
  }
  return fields;
@@ -70,11 +88,12 @@ export async function locateWithFormObserver(page,step){
  try{
   const collection=page.locator('input,textarea,select,[contenteditable="true"]');
   if(typeof collection.evaluateAll!=='function')return null;
-  const field=chooseObservedField(await collection.evaluateAll(inspectFields,step.kind),step);
-  if(!field)return null;
+  const inspectOptions={kind:step.kind,allowNoCss:true};
+  const field=chooseObservedField(await collection.evaluateAll(inspectFields,inspectOptions),step);
+  if(!field||field.css==='__identity__')return null;
   const locator=page.locator(field.css);
   if(await locator.count()!==1)return null;
-  const current=await locator.evaluateAll(inspectFields,step.kind);
+  const current=await locator.evaluateAll(inspectFields,inspectOptions);
   if(current.length!==1||JSON.stringify(current[0])!==JSON.stringify(field))return null;
   return {locator,descriptor:{css:field.css},source:'bounded_form_observer'};
  }catch{return null;}

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, RotateCcw, Save } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
+import { AiProvisionProgress, aiProvisionMessage } from '../components/AiProvisionProgress.jsx';
 
 export function SettingsView({ data, onRefresh }) {
   const [aiMode, setAiMode] = useState(null);
@@ -17,6 +18,8 @@ export function SettingsView({ data, onRefresh }) {
   const [provisionVision,setProvisionVision]=useState(false);
   const [provisionBusy,setProvisionBusy]=useState(false);
   const [provisionResult,setProvisionResult]=useState(null);
+  const [provisionStatus,setProvisionStatus]=useState(null);
+  const preparing=provisionBusy||Boolean(provisionStatus?.active||provisionStatus?.runtime?.installing);
 
   const [sales,setSales]=useState(null);
   const [salesBusy,setSalesBusy]=useState(false);
@@ -38,7 +41,7 @@ export function SettingsView({ data, onRefresh }) {
       setLlamaCppModel(res?.llamaCppModel||'');
     }).catch((error) => setErr(error.message || 'Não foi possível carregar as configurações de IA.'));
     api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
-    api.aiProvisionStatus().then(res=>setProvisionResult(res.last)).catch(()=>{});
+    api.aiProvisionStatus().then(res=>{setProvisionStatus(res);setProvisionResult(res.last);}).catch(()=>{});
     api.listBackups().then((res) => setBackups(Array.isArray(res) ? res : res?.backups || [])).catch(() => {});
 
     const tauriInvoke = window.__TAURI__?.core?.invoke;
@@ -47,6 +50,22 @@ export function SettingsView({ data, onRefresh }) {
       tauriInvoke('get_autostart').then(setAutostart).catch(() => {});
     }
   }, []);
+
+  useEffect(()=>{
+    if(!preparing)return;
+    let disposed=false,timer;
+    const refresh=async()=>{
+      try{
+        const status=await api.aiProvisionStatus();
+        if(disposed)return;
+        setProvisionStatus(status);
+        if(!provisionBusy&&status.last)setProvisionResult(status.last);
+      }catch{}
+      if(!disposed)timer=setTimeout(refresh,2000);
+    };
+    void refresh();
+    return ()=>{disposed=true;clearTimeout(timer);};
+  },[preparing,provisionBusy]);
 
   async function handleSaveAi(e) {
     e.preventDefault();
@@ -72,43 +91,16 @@ export function SettingsView({ data, onRefresh }) {
   }
 
   async function prepareLocalModel() {
-    if (provisionBusy) return;
-    setProvisionBusy(true);setErr('');setMsg('');
+    if (preparing) return;
+    setProvisionBusy(true);setProvisionResult(null);setProvisionStatus(null);setErr('');setMsg('');
     try{
       const result=await api.aiProvision({allowDownload:provisionConsent,allowRuntimeInstall:provisionConsent,requireVision:provisionVision});
       setProvisionResult(result);
-      if(result.state==='ready'){setMsg('Modelo verificado e aprovado no benchmark.');setAiInfo(await api.aiStatus());setAiModels(await api.aiModels());}
+      if(result.state==='ready')setMsg('Modelo verificado e aprovado no benchmark.');
+      await Promise.allSettled([api.aiStatus().then(setAiInfo),api.aiModels().then(setAiModels)]);
     }catch(error){setErr(error.message);}
-    finally{setProvisionBusy(false);}
+    finally{setProvisionStatus(null);setProvisionBusy(false);}
   }
-  const provisioningMessages={
-    no_compatible_pinned_model:'Autorize a consulta ao registro e o download para preparar um modelo compatível.',
-    runtime_missing:'Ollama local indisponível. O modo determinístico continua disponível.',
-    runtime_consent_required:'Autorize a instalação do runtime portátil.',
-    runtime_install_failed:'Não foi possível baixar, verificar ou extrair o runtime.',
-    runtime_integrity_failed:'O runtime anterior não passou na verificação de integridade; não foi sobrescrito.',
-    runtime_start_failed:'O runtime instalado não respondeu.',
-    restart_limit:'Limite de recuperação atingido. O modo determinístico permanece disponível.',
-    port_occupied:'A porta do Ollama está ocupada por outro processo, que não foi alterado.',
-    external_runtime_unowned:'A porta padrão responde a um serviço que o Desapega não iniciou. Ele não será usado nem alterado; a IA permanece no modo determinístico.',
-    runtime_not_owned:'Não foi possível confirmar que o processo na porta pertence ao Desapega. A operação de IA foi bloqueada.',
-    runtime_listener_unowned:'O processo iniciado pelo Desapega não é o dono da porta local. Nenhum modelo será enviado para esse serviço.',
-    runtime_listener_unverified:'Não foi possível confirmar o proprietário da porta local. A IA local foi bloqueada.',
-    unsupported_platform:'Instalação automática disponível apenas em Windows x64; runtimes locais existentes podem ser usados.',
-    insufficient_memory:'Este perfil exige pelo menos 8 GB de RAM total; o modo determinístico permanece disponível.',
-    official_manifest_unavailable:'Registro oficial indisponível. Nenhum modelo não verificado foi ativado.',
-    official_manifest_invalid:'Manifesto inválido; nenhum modelo foi ativado.',
-    digest_mismatch:'Identidade do modelo não confere. Não foi ativado.',
-    digest_changed:'O modelo mudou durante a avaliação. Não foi ativado.',
-    insufficient_disk:'Espaço insuficiente para o download.',
-    benchmark_failed:'O modelo não passou na avaliação. O modo anterior foi preservado.',
-    active_negotiation:'Há atendimento em andamento. Tente novamente após sua conclusão.',
-    download_failed:'O download do modelo falhou. O modelo anterior foi preservado.',
-    runtime_inventory_failed:'Não foi possível verificar o inventário após o download.',
-    benchmark_execution_failed:'A avaliação do modelo não pôde ser executada.',
-    runtime_or_benchmark_error:'Falha na preparação. O modo anterior foi preservado.',
-    download_consent_required:'Autorize o download para continuar.'
-  };
 
   async function handleCreateBackup() {
     setErr('');
@@ -126,7 +118,7 @@ export function SettingsView({ data, onRefresh }) {
     setErr('');
     try {
       await api.restoreBackup(filePath);
-      setMsg('Backup restaurado com sucesso.');
+      setMsg('Backup restaurado. Fila e publicações pausadas: verifique as contas, revise as operações pendentes e confirme a retomada.');
       await onRefresh();
     } catch (error) {
       setErr(error.message);
@@ -252,15 +244,16 @@ export function SettingsView({ data, onRefresh }) {
             <strong>Preparar IA local automaticamente</strong>
             <p className="muted" style={{fontSize:12,margin:0}}>Detecta o Ollama, seleciona um modelo leve compatível, verifica sua identidade e testa antes de ativar. O modo atual continua disponível.</p>
             <label className="row" style={{fontSize:12}}>
-              <input type="checkbox" checked={provisionConsent} onChange={e=>setProvisionConsent(e.target.checked)} disabled={provisionBusy}/>
+              <input type="checkbox" checked={provisionConsent} onChange={e=>setProvisionConsent(e.target.checked)} disabled={preparing}/>
               Autorizar instalação portátil do Ollama (se ausente), consulta ao registro e download de um modelo. Pode usar vários GB; requer espaço livre.
             </label>
             <label className="row" style={{fontSize:12}}>
-              <input type="checkbox" checked={provisionVision} onChange={e=>setProvisionVision(e.target.checked)} disabled={provisionBusy}/>
+              <input type="checkbox" checked={provisionVision} onChange={e=>setProvisionVision(e.target.checked)} disabled={preparing}/>
               Preparar modelo com visão e exigir benchmark visual (necessário para homologar os observadores externos).
             </label>
-            <button type="button" className="btn btn-sm" disabled={provisionBusy} onClick={prepareLocalModel}>{provisionBusy?'Verificando e preparando…':'Preparar modelo local'}</button>
-            {provisionResult && <div role="status" className="muted" style={{fontSize:12}}>{provisionResult.state==='ready'?'Modelo preparado: '+provisionResult.tag:(provisioningMessages[provisionResult.reason]||'Preparação não concluída.')}</div>}
+            <button type="button" className="btn btn-sm" disabled={preparing} onClick={prepareLocalModel}>{preparing?'Verificando e preparando…':'Preparar modelo local'}</button>
+            {preparing && <AiProvisionProgress status={provisionStatus}/>}
+            {provisionResult && <div role="status" className="muted" style={{fontSize:12}}>{provisionResult.state==='ready'?'Modelo preparado: '+provisionResult.tag:aiProvisionMessage(provisionResult.reason)}{provisionResult.runtime?.download&&<div>Arquivo parcial: {Math.floor(provisionResult.runtime.download.bytes/1048576)} de {Math.ceil(provisionResult.runtime.download.total/1048576)} MiB. Ainda não verificado.</div>}</div>}
           </div>
         </form>
       </div>
@@ -274,7 +267,7 @@ export function SettingsView({ data, onRefresh }) {
             </button>
           </div>
           <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-            Backups incluem produtos, anúncios, habilidades e histórico, com verificação SHA-256 (sem expor cookies).
+            Backups incluem produtos, anúncios, habilidades e histórico, com verificação SHA-256. Não transferem credenciais ou autorizações de execução. A restauração exige nova verificação das contas.
           </p>
           {backups.length === 0 ? (
             <div className="muted">Nenhum backup criado ainda.</div>

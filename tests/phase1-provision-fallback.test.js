@@ -24,3 +24,18 @@ test('missing official manifest falls back before download, and at most one down
  const r=await f.p.provision({allowDownload:true});assert.equal(r.state,'blocked');assert.equal(r.reason,'benchmark_failed');assert.deepEqual(f.pulls,['small:ok']);assert.equal(f.activated(),null);
  const g=fixture({failManifest:['small:missing'],failPull:true});const failed=await g.p.provision({allowDownload:true});assert.equal(failed.state,'failed');assert.equal(failed.reason,'download_failed');assert.deepEqual(g.pulls,['small:ok']);
 });
+
+test('installed unpinned tag is verified against official metadata without model download consent',async()=>{
+ const f=fixture({models:['small:ok']});
+ const r=await f.p.provision({allowDownload:false});
+ assert.equal(r.state,'ready');assert.equal(r.tag,'small:ok');assert.deepEqual(f.pulls,[]);assert.deepEqual(f.lookups,['small:ok']);assert.deepEqual(f.benchmarks,['small:ok']);
+});
+test('absent unpinned models do not contact registry or pull without consent',async()=>{
+ const f=fixture();const r=await f.p.provision();
+ assert.equal(r.reason,'download_consent_required');assert.deepEqual(f.lookups,[]);assert.deepEqual(f.pulls,[]);assert.deepEqual(f.benchmarks,[]);
+});
+test('installed model quality failure is not obscured by absent fallback or unavailable registry metadata',async()=>{
+ const f=fixture({models:['small:ok'],failBench:['small:ok'],failManifest:['small:missing','small:alt']});
+ const r=await f.p.provision();
+ assert.equal(r.reason,'benchmark_failed');assert.deepEqual(f.lookups,['small:ok']);assert.deepEqual(f.pulls,[]);assert.equal(f.activated(),null);
+});

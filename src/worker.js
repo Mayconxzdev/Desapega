@@ -1,6 +1,7 @@
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
+import { createMarketplaceAutomationPolicy } from './platforms/automation-policy.js';
 import {reconcileLatePublication,availabilityJobCurrent,availabilityIntent,isPublicationHeld,reapplyCurrentAvailabilityAfterStaleEffect} from './sales/inventory-runtime.js';
 import {editJobCurrent,applyVerifiedEdit} from './sales/edit-requests.js';
 
@@ -28,10 +29,10 @@ export function workOne(store) {
     if (!product) throw new Error('Produto removido');
     const copy = prepareListingCopy(product, job.platform);
     const listing = store.saveListingDraft(product.id, job.platform, copy);
-    store.setJobStatus(job.id, 'prepared');
+    store.setClaimedJobStatus(job, 'prepared');
     return { job: store.getJob(job.id), listing };
   } catch (error) {
-    store.setJobStatus(job.id, 'failed', String(error.message));
+    try{store.setClaimedJobStatus(job,'failed',String(error.message));}catch{store.abandonExpiredJob(job);}
     return { job: store.getJob(job.id), error: String(error.message) };
   }
 }
@@ -57,6 +58,7 @@ export class WorkerQueue {
     handlers = {},
     adapters = {},
     policy = null,
+    operationAuthorizationPolicy = null,
     negotiation = null,
     whatsapp = null,
     notifications = null,
@@ -64,6 +66,8 @@ export class WorkerQueue {
     getPage = null,
     circuitBreakerThreshold = 3,
     circuitCooldownMs = 30_000,
+    clock = Date.now,
+    random = Math.random,
   }) {
     if (!store) throw new Error('Store é obrigatório para o WorkerQueue.');
     this.store = store;
@@ -71,6 +75,7 @@ export class WorkerQueue {
     this.handlers = handlers;
     this.adapters = adapters;
     this.policy = policy;
+    this.operationAuthorizationPolicy = operationAuthorizationPolicy??createMarketplaceAutomationPolicy({config,store});
     this.negotiation = negotiation;
     this.whatsapp = whatsapp;
     this.notifications=notifications;
@@ -78,37 +83,41 @@ export class WorkerQueue {
     this.getPage = getPage;
     this.circuitBreakerThreshold = circuitBreakerThreshold;
     this.circuitCooldownMs = circuitCooldownMs;
-    this._circuitBreakers = new Map(); // `${platform}:${kind}` -> { failures, openUntil }
+    this.clock=clock;
+    this.random=random;
   }
 
   _circuitKey(platform, kind) {
-    return `${platform}:${kind}`;
+    return `worker.circuit.${platform}.${kind}`;
+  }
+
+  _circuitState(platform,kind) {
+    const value=this.store.getSetting(this._circuitKey(platform,kind),null);
+    return value&&Number.isSafeInteger(value.failures)&&value.failures>0&&Number.isSafeInteger(value.lastFailureAt)&&value.lastFailureAt>=0&&(value.openUntil===null||Number.isSafeInteger(value.openUntil))?value:null;
   }
 
   isCircuitOpen(platform, kind) {
-    const entry = this._circuitBreakers.get(this._circuitKey(platform, kind));
-    if (!entry || !entry.openUntil) return false;
-    if (Date.now() >= entry.openUntil) {
-      this._circuitBreakers.delete(this._circuitKey(platform, kind));
-      return false;
-    }
-    return true;
+    const entry=this._circuitState(platform,kind);
+    // After cooldown, the existing per-platform claim permits only one probe.
+    return Boolean(entry?.openUntil&&this.clock()<entry.openUntil);
   }
 
   resetCircuit(platform, kind) {
-    this._circuitBreakers.delete(this._circuitKey(platform, kind));
+    if(this._circuitState(platform,kind))this.store.setSetting(this._circuitKey(platform,kind),null);
   }
 
   _recordCircuitFailure(platform, kind) {
-    const key = this._circuitKey(platform, kind);
-    const prev = this._circuitBreakers.get(key) || { failures: 0, openUntil: null };
-    const failures = prev.failures + 1;
-    const openUntil = failures >= this.circuitBreakerThreshold ? Date.now() + this.circuitCooldownMs : null;
-    this._circuitBreakers.set(key, { failures, openUntil });
-    if (openUntil) {
-      this.store.audit('worker.circuit_opened', { platform, kind, failures, cooldownMs: this.circuitCooldownMs });
-    }
-    return { failures, openUntil };
+    return this.store.transaction(()=>{
+      const key=this._circuitKey(platform,kind),at=this.clock();
+      const prev=this._circuitState(platform,kind);
+      const recent=prev&&(prev.openUntil!==null||at-prev.lastFailureAt<=this.circuitCooldownMs*2);
+      const failures=Math.min(1000,(recent?prev.failures:0)+1);
+      const openUntil=failures>=this.circuitBreakerThreshold?at+this.circuitCooldownMs:null;
+      const state={failures,openUntil,lastFailureAt:at};
+      this.store.setSetting(key,state);
+      if(openUntil)this.store.audit('worker.circuit_opened',{platform,kind,failures,cooldownMs:this.circuitCooldownMs});
+      return state;
+    });
   }
 
   /**
@@ -121,17 +130,22 @@ export class WorkerQueue {
     const waiting=[...all.slice(start),...all.slice(0,start)].slice(0,limit);
     this._reconciliationCursor=(start+waiting.length)%Math.max(1,all.length);
     const reconciled = [];
-    for (const job of waiting) {
+    for (const candidate of waiting) {
+      const job=this.store.claimReconciliation(candidate);
+      if(!job)continue;
+      const renewal=setInterval(()=>{try{this.store.renewReconciliation(job);}catch{}},15000);renewal.unref?.();
+      try{
       onProgress();
       let alreadyDone = false;
       let confirmedAbsent = false;
-      let externalUrl = null;
+      let externalUrl = null, messageExternalId = null;
       if (typeof this.handlers.verifyOperation === 'function') {
         try {
           const check = await this.handlers.verifyOperation(job, { store: this.store });
           alreadyDone = check?.verified === true;
           confirmedAbsent = check?.confirmedAbsent === true && !alreadyDone;
           externalUrl = check?.externalUrl || null;
+          messageExternalId = check?.messageExternalId || null;
           if (job.kind === 'publish-listing' && !externalUrl) alreadyDone = false;
         } catch {
           // Falha de consulta não prova ausência.
@@ -157,6 +171,10 @@ export class WorkerQueue {
         }
       }
 
+      // The verifier may have awaited while another operation changed local state.
+      // All status changes and resulting domain effects share one SQLite transaction.
+      this.store.transaction(()=>{
+      if(!this.store.reconciliationCurrent(job))return;
       if(job.kind==='update-listing'&&!availabilityJobCurrent(this.store,job)){
         if(alreadyDone){
           const recovery=this.store.transaction(()=>{
@@ -173,7 +191,7 @@ export class WorkerQueue {
         }else{
           reconciled.push({job:this.store.getJob(job.id),outcome:'still_uncertain'});
         }
-        continue;
+        return;
       }
       if (alreadyDone) {
         if (job.kind === 'publish-listing' && job.productId) {
@@ -190,7 +208,7 @@ export class WorkerQueue {
           this.store.setJobStatus(job.id, 'completed');
           if(job.kind==='reply-buyer'&&job.payload?.messageId)this.store.setMessageDelivery?.(job.payload.messageId,'sent');
         }
-        this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled',status:'verified',details:{platform:job.platform,externalUrl}});
+        this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled',status:'verified',details:{platform:job.platform,externalUrl,attempt:job.attempts,verified:true,messageExternalId}});
         reconciled.push({ job: this.store.getJob(job.id), outcome: 'verified_done' });
       } else if (confirmedAbsent) {
         this.store.setJobStatus(job.id, 'queued', 'Ausência da ação anterior confirmada pelo verificador.');
@@ -198,6 +216,8 @@ export class WorkerQueue {
       } else {
         reconciled.push({ job: this.store.getJob(job.id), outcome: 'still_uncertain' });
       }
+      });
+      }finally{clearInterval(renewal);this.store.releaseReconciliation(job);}
     }
     return reconciled;
   }
@@ -254,6 +274,7 @@ export class WorkerQueue {
 
   _isOperationAllowed(platform, operation, jobPayload = {}) {
     if (platform === 'lab') return true;
+    if(this.operationAuthorizationPolicy(platform,operation,{jobPayload})?.allowed!==true)return false;
     const homologations = this.store.getSetting('homologation.platforms', {}) || {};
     const platformOps = homologations[platform]?.homologatedOperations;
     const opHomologated = Array.isArray(platformOps) ? platformOps.includes(operation) : false;
@@ -281,13 +302,16 @@ export class WorkerQueue {
   async processNext() {
     if (this.isPaused()) return null;
 
-    const job = this.store.claimNextJob({eligible:j=>!this.isCircuitOpen(j.platform,j.kind)&&!(j.kind==='publish-listing'&&(isPublicationHeld(this.store,j.productId)||this.store.getListingByProductAndPlatform(j.productId,j.platform)?.status==='paused'))});
+    const job = this.store.claimNextJob({at:this.clock(),excludeRunningPlatforms:true,prioritize:true,eligible:j=>!this.isCircuitOpen(j.platform,j.kind)&&!(j.kind==='publish-listing'&&(isPublicationHeld(this.store,j.productId)||this.store.getListingByProductAndPlatform(j.productId,j.platform)?.status==='paused'))});
     if (!job) {
       const deferred=this.store.listJobs({status:'queued'}).find(j=>this.isCircuitOpen(j.platform,j.kind));
       return deferred ? {job:deferred,circuitOpen:true,reason:'Aguardando recuperação do executor.'} : null;
     }
 
+    const renewal=setInterval(()=>{try{this.store.renewJobLease(job);}catch{/* fail closed at the next lease check */}},15000);
+    renewal.unref?.();
     try {
+      this.store.assertJobLease(job);
       if (!SUPPORTED_KINDS.has(job.kind)) {
         throw new Error(`Tipo de tarefa não suportado: ${job.kind}`);
       }
@@ -304,14 +328,18 @@ export class WorkerQueue {
       } else if (job.kind === 'update-listing') {
         outcome = await this._handleUpdateListing(job);
       }else if(job.kind==='edit-listing'){
-        if(!editJobCurrent(this.store,job)){this.store.setJobStatus(job.id,'cancelled','Edição substituída ou produto vendido.');outcome={job:this.store.getJob(job.id),skipped:true};}
+        if(!editJobCurrent(this.store,job)){this.store.setClaimedJobStatus(job,'cancelled','Edição substituída ou produto vendido.');outcome={job:this.store.getJob(job.id),skipped:true};}
         else if(typeof this.handlers.editListing!=='function')outcome=this._finishExternal(job,{status:'assisted_required',reason:'Executor de edição indisponível.'},false);
-        else {const result=await this.handlers.editListing(job);const verified=result?.status==='listing_edited'&&result?.verified===true;if(verified)applyVerifiedEdit(this.store,job);outcome=this._finishExternal(job,result,verified);}
+        else {const result=await this.handlers.editListing(job);this.store.assertJobLease(job);const verified=result?.status==='listing_edited'&&result?.verified===true;if(verified)applyVerifiedEdit(this.store,job);outcome=this._finishExternal(job,result,verified);}
       }
       this.resetCircuit(job.platform, job.kind);
       return outcome;
     } catch (error) {
       const msg = String(error?.message || error);
+      try{this.store.assertJobLease(job);}catch{
+        this.store.abandonExpiredJob(job);
+        return {job:this.store.getJob(job.id),staleClaim:true,error:msg};
+      }
       const cause = classifyFailureCause(error);
       const retryPolicy = getRetryPolicy(cause);
 
@@ -334,7 +362,11 @@ export class WorkerQueue {
             : 'queued';
       }
 
-      this.store.setJobStatus(job.id, nextStatus, msg);
+      if(nextStatus==='queued'){
+        // Equal jitter around exponential delay; persist the deadline before releasing the claim.
+        const delay=Math.round(retryPolicy.backoffMs*2**Math.max(0,job.attempts-1)*(0.5+this.random()));
+        this.store.scheduleJobRetry(job,this.clock()+Math.max(1,delay),msg);
+      }else this.store.setClaimedJobStatus(job, nextStatus, msg);
       if(job.kind==='reply-buyer'&&job.payload?.messageId&&nextStatus==='awaiting_verification')this.store.setMessageDelivery?.(job.payload.messageId,nextStatus);
       this.store.recordEvidence({
         entityType: 'job',
@@ -344,7 +376,7 @@ export class WorkerQueue {
         details: redactSecrets({ error: msg, cause, attempts: job.attempts, retryable: retryPolicy.retryable }),
       });
       return { job: this.store.getJob(job.id), error: msg, cause };
-    }
+    }finally{clearInterval(renewal);}
     return null;
   }
 
@@ -361,10 +393,10 @@ export class WorkerQueue {
       if(this.store.listListings().some(l=>l.productId===job.productId&&l.status==='sold'))continue;
       if(!this._isOperationAllowed(job.platform,'publish',{})||!this._isOperationAllowed(job.platform,'uploadPhotos',{}))continue;
       if(this.store.getAccount(job.platform)?.status!=='connected')continue;
-      if(!this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed'))continue;
+      if(!this.handlers.canPublishWithoutSkill?.(product,listing)&&!this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed'))continue;
       const key='publish-intent:'+job.productId+':'+job.platform;
       if(this.store.getJobByIdempotencyKey(key)||this.store.listJobs({kind:'publish-listing',platform:job.platform}).some(j=>j.productId===job.productId))continue;
-      promoted.push(this.store.addJob({productId:job.productId,platform:job.platform,kind:'publish-listing',idempotencyKey:key,payload:{approved:true}}));
+      promoted.push(this.store.addJob({productId:job.productId,platform:job.platform,kind:'publish-listing',idempotencyKey:key,payload:{approved:true},dependencies:[{jobId:job.id,requiredStatus:'prepared'}]}));
     }
     return promoted;
   }
@@ -387,7 +419,7 @@ export class WorkerQueue {
     const existingDraft=this.store.getListingByProductAndPlatform(product.id,job.platform);
     const localEdit=existingDraft&&!existingDraft.externalUrl?this.store.getSetting('sales.edit.'+existingDraft.id,null):null;
     const listing = this.store.saveListingDraft(product.id, job.platform, {...copy,...(localEdit?.patch||{})});
-    this.store.setJobStatus(job.id, 'prepared');
+    this.store.setClaimedJobStatus(job, 'prepared');
     this.store.recordEvidence({
       entityType: 'job',
       entityId: job.id,
@@ -400,9 +432,9 @@ export class WorkerQueue {
     let publicationJob=null;
     if (job.payload?.publishRequested===true && !isPublicationHeld(this.store,product.id) && listing.status!=='paused'&&listing.status!=='sold'&&!this.store.getSetting('sales.confirmed-sold.'+product.id,false)&&this._isOperationAllowed(job.platform,'uploadPhotos',{})&&this._isOperationAllowed(job.platform,'publish',{}) &&
         this.store.getAccount(job.platform)?.status==='connected' && product.photos.length &&
-        this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed')) {
+        (this.handlers.canPublishWithoutSkill?.(product,listing)||this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed'))) {
       publicationJob=this.store.addJob({productId:product.id,platform:job.platform,kind:'publish-listing',
-        idempotencyKey:`publish-intent:${product.id}:${job.platform}`,payload:{approved:true}});
+        idempotencyKey:`publish-intent:${product.id}:${job.platform}`,payload:{approved:true},dependencies:[{jobId:job.id,requiredStatus:'prepared'}]});
     }
     if(job.payload?.publishRequested===true && !publicationJob){
       const reason=isPublicationHeld(this.store,product.id)?'Publicações pausadas pelo vendedor.':this.store.getAccount(job.platform)?.status!=='connected'?'Conta não conectada.':
@@ -420,25 +452,40 @@ export class WorkerQueue {
 
     // Pré-checagem local para evitar anúncio duplicado na mesma plataforma.
     const existingLocal = this.store.getListingByProductAndPlatform(product.id, job.platform);
-    if(isPublicationHeld(this.store,product.id)){this.store.setJobStatus(job.id,'queued','Publicações pausadas pelo vendedor.');return {job:this.store.getJob(job.id),skipped:true};}
+    if(isPublicationHeld(this.store,product.id)){this.store.setClaimedJobStatus(job,'queued','Publicações pausadas pelo vendedor.');return {job:this.store.getJob(job.id),skipped:true};}
     if (this.store.getSetting('sales.confirmed-sold.'+product.id,false) ||
         ['paused','sold'].includes(existingLocal?.status)) {
-      this.store.setJobStatus(job.id,'cancelled','Produto vendido ou anúncio pausado; publicação cancelada.');
+      this.store.setClaimedJobStatus(job,'cancelled','Produto vendido ou anúncio pausado; publicação cancelada.');
       return {job:this.store.getJob(job.id),skipped:true};
     }
     if (existingLocal && existingLocal.status === 'published' && existingLocal.externalUrl) {
-      this.store.setJobStatus(job.id, 'published');
+      this.store.setClaimedJobStatus(job, 'published');
       return { job: this.store.getJob(job.id), listing: existingLocal, deduplicated: true };
     }
 
-    // Pré-checagem remota antes de retry (attempts > 1) via handler customizado.
+    const allowed = this._isOperationAllowed(job.platform, 'publish', job.payload);
+    if (!allowed) {
+      const reason = this.operationAuthorizationPolicy(job.platform,'publish').reason||'Publicação ao vivo bloqueada: aguardando habilitação e homologação.';
+      this.store.setClaimedJobStatus(job, 'needs_attention', reason);
+      this.store.recordEvidence({
+        entityType: 'job',
+        entityId: job.id,
+        action: 'publish-blocked',
+        status: 'needs_attention',
+        details: { platform: job.platform, reason },
+      });
+      return { job: this.store.getJob(job.id), blocked: true, reason };
+    }
+
+    // Só consultar a plataforma para reconciliar retries depois da autorização efetiva.
     if (job.attempts > 1 && typeof this.handlers.checkExistingListing === 'function') {
       const remoteExisting = await this.handlers.checkExistingListing(job, { product, store: this.store });
+      this.store.assertJobLease(job);
       if (remoteExisting?.verified === true && remoteExisting?.externalUrl) {
         const draft = existingLocal || this.store.saveListingDraft(product.id, job.platform, product);
         const updated = this.store.updateListingStatus(draft.id, 'published', remoteExisting.externalUrl);
         reconcileLatePublication(this.store,updated);
-        this.store.setJobStatus(job.id, 'published');
+        this.store.setClaimedJobStatus(job, 'published');
         this.store.recordEvidence({
           entityType: 'listing',
           entityId: updated.id,
@@ -448,20 +495,6 @@ export class WorkerQueue {
         });
         return { job: this.store.getJob(job.id), listing: updated, deduplicated: true };
       }
-    }
-
-    const allowed = this._isOperationAllowed(job.platform, 'publish', job.payload);
-    if (!allowed) {
-      const reason = 'Publicação ao vivo bloqueada: aguardando habilitação e homologação.';
-      this.store.setJobStatus(job.id, 'needs_attention', reason);
-      this.store.recordEvidence({
-        entityType: 'job',
-        entityId: job.id,
-        action: 'publish-blocked',
-        status: 'needs_attention',
-        details: { platform: job.platform, reason },
-      });
-      return { job: this.store.getJob(job.id), blocked: true, reason };
     }
 
     const draft =
@@ -495,13 +528,15 @@ export class WorkerQueue {
         retryAfterFailure: job.attempts > 1,
       });
     } else {
-      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador publishListing não conectado.');
+      this.store.setClaimedJobStatus(job, 'needs_attention', 'Handler ou adaptador publishListing não conectado.');
       return { job: this.store.getJob(job.id), skipped: true };
     }
 
+    this.store.assertJobLease(job);
     if (pubResult?.blocked || pubResult?.status === 'assisted_required') {
+      if(this.store.getJobCommit?.(job))return this._finishExternal(job,pubResult,false);
       const reason = pubResult.reason || 'Verificação de segurança ou intervenção humana necessária.';
-      this.store.setJobStatus(job.id, 'needs_attention', reason);
+      this.store.setClaimedJobStatus(job, 'needs_attention', reason);
       this.store.recordEvidence({
         entityType: 'job',
         entityId: job.id,
@@ -520,7 +555,7 @@ export class WorkerQueue {
     }
     const listing = this.store.updateListingStatus(draft.id, 'published', externalUrl);
     reconcileLatePublication(this.store,listing);
-    this.store.setJobStatus(job.id, 'published');
+    this.store.setClaimedJobStatus(job, 'published');
     this.store.recordEvidence({
       entityType: 'listing',
       entityId: listing.id,
@@ -538,15 +573,16 @@ export class WorkerQueue {
 
   // Only explicit, verified results can complete external operations.
   _finishExternal(job, result, verified) {
+    this.store.assertJobLease(job);
     const blocked = result?.blocked || ['assisted_required', 'not_implemented', 'needs_human_approval'].includes(result?.status);
-    const status = blocked ? 'needs_attention' : verified ? 'completed' : 'awaiting_verification';
+    const status = blocked ? (this.store.getJobCommit?.(job) ? 'awaiting_verification' : 'needs_attention') : verified ? 'completed' : 'awaiting_verification';
     this.store.transaction(()=>{
-      this.store.setJobStatus(job.id, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
+      this.store.setClaimedJobStatus(job, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
       if(job.kind==='reply-buyer'&&job.payload?.messageId)this.store.setMessageDelivery?.(job.payload.messageId,status==='completed'?'sent':status);
-    });
-    this.store.recordEvidence({
-      entityType: 'job', entityId: job.id, action: job.kind, status,
-      details: { platform: job.platform, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,messageExternalId:result?.messageExternalId||null },
+      this.store.recordEvidence({
+        entityType: 'job', entityId: job.id, action: job.kind, status,
+        details: { platform: job.platform, attempt:job.attempts, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,messageExternalId:result?.messageExternalId||null },
+      });
     });
     return { job: this.store.getJob(job.id), result };
   }
@@ -559,7 +595,7 @@ export class WorkerQueue {
 
     const adapter = this.adapters?.[job.platform];
     if (!adapter) {
-      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador syncInbox não conectado.');
+      this.store.setClaimedJobStatus(job, 'needs_attention', 'Handler ou adaptador syncInbox não conectado.');
       return { job: this.store.getJob(job.id), skipped: true };
     }
 
@@ -572,6 +608,7 @@ export class WorkerQueue {
       livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
     });
 
+    this.store.assertJobLease(job);
     if (job.platform!=='lab' && inbox?.verified!==true) return this._finishExternal(job,inbox,false);
     const threads = Array.isArray(inbox?.threads) ? inbox.threads : [];
     const processed = [];
@@ -605,6 +642,7 @@ export class WorkerQueue {
         approvedMinimumCents: job.payload?.approvedMinimumCents ?? null,
       });
 
+      this.store.assertJobLease(job);
       processed.push(negRes);
       if (!negRes.duplicated && negRes.reply) {
         this.store.addJob({
@@ -621,7 +659,7 @@ export class WorkerQueue {
       }
     }
 
-    this.store.setJobStatus(job.id, 'completed');
+    this.store.setClaimedJobStatus(job, 'completed');
     this.store.recordEvidence({
       entityType: 'job',
       entityId: job.id,
@@ -640,7 +678,7 @@ export class WorkerQueue {
 
     const adapter = this.adapters?.[job.platform];
     if (!adapter) {
-      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador replyBuyer não conectado.');
+      this.store.setClaimedJobStatus(job, 'needs_attention', 'Handler ou adaptador replyBuyer não conectado.');
       return { job: this.store.getJob(job.id), skipped: true };
     }
 
@@ -655,13 +693,14 @@ export class WorkerQueue {
       livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
     });
 
+    this.store.assertJobLease(job);
     if (sendRes?.blocked || sendRes?.status === 'assisted_required') {
-      this.store.setJobStatus(job.id, 'needs_attention', sendRes.reason || 'Envio bloqueado por verificação.');
+      this.store.setClaimedJobStatus(job, 'needs_attention', sendRes.reason || 'Envio bloqueado por verificação.');
       return { job: this.store.getJob(job.id), blocked: true, reason: sendRes.reason };
     }
 
     if (sendRes?.status !== 'sent' || sendRes?.verified !== true) return this._finishExternal(job, sendRes, false);
-    this.store.setJobStatus(job.id, 'completed');
+    this.store.setClaimedJobStatus(job, 'completed');
     this.store.recordEvidence({
       entityType: 'job',
       entityId: job.id,
@@ -673,9 +712,10 @@ export class WorkerQueue {
   }
 
   async _handleUpdateListing(job) {
-    if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){this.store.setJobStatus(job.id,'cancelled','Solicitação substituída.');return {job:this.store.getJob(job.id),skipped:true};}
+    if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){this.store.setClaimedJobStatus(job,'cancelled','Solicitação substituída.');return {job:this.store.getJob(job.id),skipped:true};}
     if (typeof this.handlers.updateListing === 'function') {
       const result = await this.handlers.updateListing(job, { store: this.store, config: this.config });
+      this.store.assertJobLease(job);
       const verified=result?.status === 'availability_updated' && result?.verified === true;
       if(verified&&job.payload?.listingId&&['active','paused','sold'].includes(job.payload?.availability)){
         if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){
@@ -687,7 +727,7 @@ export class WorkerQueue {
 
     const adapter = this.adapters?.[job.platform];
     if (!adapter) {
-      this.store.setJobStatus(job.id, 'needs_attention', 'Handler ou adaptador updateListing não conectado.');
+      this.store.setClaimedJobStatus(job, 'needs_attention', 'Handler ou adaptador updateListing não conectado.');
       return { job: this.store.getJob(job.id), skipped: true };
     }
 
@@ -703,6 +743,7 @@ export class WorkerQueue {
       livePublishingEnabled: Boolean(this.config.livePublishingEnabled || job.platform === 'lab'),
     });
 
+    this.store.assertJobLease(job);
     if (res?.status !== 'availability_updated' || res?.verified !== true) return this._finishExternal(job, res, false);
     if(job.payload?.revision!==undefined&&!availabilityJobCurrent(this.store,job)){
       this.store.recordEvidence({entityType:'job',entityId:job.id,action:'update-listing-superseded',status:'verified',details:{listingId:job.payload.listingId,revision:job.payload.revision,currentIntent:availabilityIntent(this.store,job.payload.listingId)}});
@@ -715,7 +756,7 @@ export class WorkerQueue {
       }
     }
 
-    this.store.setJobStatus(job.id, 'completed');
+    this.store.setClaimedJobStatus(job, 'completed');
     this.store.recordEvidence({
       entityType: 'job',
       entityId: job.id,
@@ -726,14 +767,15 @@ export class WorkerQueue {
     return { job: this.store.getJob(job.id), result: res };
   }
 
-  async processAll(limit = 30, {onProgress = () => {}} = {}) {
+  async processAll(limit = 30, {onProgress = () => {},concurrency=1} = {}) {
     const results = [];
-    for (let i = 0; i < limit; i++) {
-      const r = await this.processNext();
-      onProgress();
-      if (!r) break;
-      results.push(r);
-      if (r.circuitOpen) break;
+    const slots=Number(concurrency)>=2?2:1;
+    for(let i=0;i<limit;){
+      const count=Math.min(slots,limit-i);
+      const batch=await Promise.all(Array.from({length:count},async()=>{const r=await this.processNext();onProgress();return r;}));
+      const worked=batch.filter(r=>r&&!r.circuitOpen);
+      results.push(...worked);i+=worked.length;
+      if(!worked.length){const deferred=batch.find(r=>r?.circuitOpen);if(deferred)results.push(deferred);break;}
     }
     return results;
   }

@@ -1,9 +1,10 @@
 import { now } from '../utils.js';
 import {createHash} from 'node:crypto';
 import {decideOffer,matchOffer} from './approval-runtime.js';
-import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice,sellerDecisionAmount} from './seller-intake.js';
+import {withSellerReceipt,readIntake,writeIntake,clearIntake,mergeIntake,sellerPrice,sellerDecisionAmount,splitPrivateLimit} from './seller-intake.js';
 import {confirmProductSale,requestAvailability,availabilityIntent,setPublicationHold,isPublicationHeld} from './inventory-runtime.js';
 import {requestProductPrice} from './edit-requests.js';
+import {parseFactAnswer,resolveFactAnswer} from './fact-runtime.js';
 
 /**
  * Converte valores monetários em pt-BR para centavos.
@@ -48,7 +49,7 @@ export function formatBRL(cents) {
  * Extrai apenas campos explicitamente informados no texto em português, sem inventar especificações.
  */
 export function extractProductFields(text) {
-  const src = String(text || '').trim();
+  const src = splitPrivateLimit(text).publicText.trim();
   const fields = {
     title: '',
     brand: '',
@@ -57,9 +58,12 @@ export function extractProductFields(text) {
     batteryHealth: '',
     priceCents: parsePriceCents(src),
     condition: '',
+    category: '',
     descriptionParts: [],
   };
 
+  const categories=[...new Set([...src.matchAll(/(?:^|[,;\n.]\s*)categoria\s*:\s*([\p{L}\p{M}][\p{L}\p{M} /&-]{0,119})(?=$|[,;\n.!])/giu)].map(m=>m[1].trim()))];
+  if(categories.length===1)fields.category=categories[0];
   const storageMatch = src.match(/\b(\d{2,4}\s*(?:GB|TB))\b/i);
   if (storageMatch) {
     fields.storage = storageMatch[1].replace(/\s+/g, ' ').toUpperCase();
@@ -70,7 +74,7 @@ export function extractProductFields(text) {
     fields.batteryHealth = batteryMatch[1].replace(/\s+/g, '');
   }
 
-  const conditionMatch = src.match(/\b(novo|lacrado|seminovo|usado|impec[áa]vel|com marcas de uso|tela trincada)\b/i);
+  const conditionMatch = src.match(/\b(novo|lacrado|seminovo|usado|impec[áa]vel|com marcas de uso|tela trincada|bem conservad[oa]|ótimo estado|bom estado)\b/i);
   if (conditionMatch) {
     fields.condition = conditionMatch[1].toLowerCase();
   }
@@ -130,10 +134,11 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   if (/^(retoma|retomar|reativa|reativar)\b.*an[úu]ncio/i.test(lower)) {
     return { intent: 'resume_listings' };
   }
+  if (/^(?:fala\s+que\s+fa[çc]o|diz\s+que\s+fa[çc]o|contraproposta\s+de)\s+(?:R\$\s*)?[\d.,]+(?:\s+(?:na|no)\s+proposta\s+#[a-f0-9-]{8,36})?[.!]?$/i.test(src))return {intent:'counter_offer',counterCents:sellerPrice(src.replace(/^(?:fala\s+que\s+fa[çc]o|diz\s+que\s+fa[çc]o|contraproposta\s+de)\s+/i,'por '))};
   if (/^(?:rejeita|rejeitado|recusa|recusar|n[ãa]o\s+(?:aceit[ao]r?|aprova|fecha)|pode\s+recusar)\b/i.test(lower)) {
     return { intent: 'reject_offer', ...sellerDecisionAmount(src) };
   }
-  if (/^(?:aprova|aprovado|pode\s+fechar|fecha\s+esse|pode\s+aceitar|aceito|aceitar)\b/i.test(lower) && !/\b(?:n[ãa]o|talvez|ser[áa]|se|acho)\b|\?/.test(lower)) {
+  if (/^(?:aprova|aprovado|pode\s+fechar|fecha\s+esse|pode\s+aceitar|aceito|aceitar|aceita)\b/i.test(lower) && !/\b(?:n[ãa]o|talvez|ser[áa]|se|acho)\b|\?/.test(lower)) {
     return { intent: 'accept_offer', ...sellerDecisionAmount(src) };
   }
   if (/quanto\s+est[ãa]o\s+oferecendo|qual\s+(?:a\s+)?oferta|ofertas?\s+(?:no|do|da|para)/i.test(lower)) {
@@ -148,7 +153,7 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
   if (/^(?:publica|anuncia|cadastra|vende|bota\s+pra\s+vender)\b/i.test(lower)) {
     return { intent: 'publish_product' };
   }
-  if(hasMedia && sellerPrice(src)!==null) {
+  if(hasMedia && !/\?|\b(?:talvez|quanto vale|quanto custa|será que|não quero vender)\b/i.test(src) && sellerPrice(src)!==null) {
     const f=extractProductFields(src);
     if(f.brand && f.model) return {intent:'publish_product'};
   }
@@ -256,6 +261,7 @@ export class SalesNlpProcessor {
 
   _handleSellerMessage({ senderKey = 'seller', text = '', media = [], isFromMe = false } = {}) {
     let cleanText = String(text ?? '').trim();
+    if(!media.length){const answer=parseFactAnswer(cleanText.replace(/^desapega[\s,:;-]+/i,''));if(answer){const resolved=resolveFactAnswer(this.store,answer);if(resolved)return resolved;}}
     const pending=readIntake(this.store,senderKey,this.photoTtlMs);
     const buffered=this._readPhotos(senderKey);
     const hasPhotos=media.length>0||buffered.length>0||Boolean(pending?.photos?.length);
@@ -270,7 +276,8 @@ export class SalesNlpProcessor {
         const intentProbe = detectSellerIntent(cleanText,{hasMedia:hasPhotos});
         const hasExplicitMediaCommand = (hasPhotos&&intentProbe.intent==='publish_product')||followup;
         const isMediaOnly = !cleanText && media.length > 0;
-        if (!hasExplicitMediaCommand && !isMediaOnly) {
+        const contextualOffer=['accept_offer','reject_offer','counter_offer'].includes(intentProbe.intent)&&this._listApprovals('pending').some(a=>['closing','discount'].includes(a.type))&&(/^(?:aceita|aceito|recusa)[.!]?$/i.test(cleanText)||intentProbe.intent==='counter_offer'||/\bproposta\s+#/i.test(cleanText));
+        if (!hasExplicitMediaCommand && !isMediaOnly&&!contextualOffer) {
           return {
             ok: true,
             action: 'ignored_personal_note',
@@ -305,6 +312,7 @@ export class SalesNlpProcessor {
         if(title)fields.title=title;
       }
       const draft=mergeIntake(pending,{text:cleanText,fields,photos:[...buffered,...media].map(m=>m.url).filter(Boolean),allowBare:Boolean(pending)});
+      if(draft.invalidLimit)return {ok:false,action:'clarification_needed',reply:'Informe um único limite mínimo válido, menor ou igual ao preço anunciado. Nenhum anúncio foi criado.'};
       if(draft.conflict)return {ok:false,action:'clarification_needed',reply:'Já tenho um aparelho diferente neste rascunho. Envie os dados do mesmo aparelho ou diga "Cancela o rascunho" antes de iniciar outro.'};
       const data=draft.fields,missing=[];
       if(!data.title||data.title.length<5)missing.push('modelo/título do aparelho');
@@ -314,7 +322,7 @@ export class SalesNlpProcessor {
         writeIntake(this.store,senderKey,draft);
         return {ok:false,action:'clarification_needed',missing,reply:'Para completar o anúncio, envie '+missing.join(' e ')+'.'+(draft.photos.length?' '+draft.photos.length+' foto(s) guardada(s).':'')};
       }
-      const product=this.store.addProduct({title:data.title,description:draft.descriptions.join('\n')||data.title,price:data.priceCents/100,photos:draft.photos,condition:data.condition||'',brand:data.brand,model:data.model,storage:data.storage,batteryHealth:data.batteryHealth,location:''});
+      const product=this.store.addProduct({title:data.title,description:draft.descriptions.join('\n')||data.title,price:data.priceCents/100,photos:draft.photos,condition:data.condition||'',category:data.category,brand:data.brand,model:data.model,storage:data.storage,batteryHealth:data.batteryHealth,minPrice:data.minPriceCents?data.minPriceCents/100:undefined,location:''});
       const jobs=['olx','facebook'].map(platform=>this.store.addPrepareJob(product.id,platform,{publishRequested:true}));
       clearIntake(this.store,senderKey);this._consumePhotos(senderKey);
       this.store.audit('nlp.product.queued',{productId:product.id,jobs:jobs.map(j=>j.id),photoCount:draft.photos.length});
@@ -419,28 +427,30 @@ export class SalesNlpProcessor {
       return {ok:true,action:availability==='paused'?'listings_paused':'listings_resumed',pausedCount,changes,reply:pausedCount+' alteração(ões) local(is), '+external+' solicitação(ões) externa(s). O estado externo só muda após confirmação.'};
     }
 
-    if (intent === 'accept_offer' || intent === 'reject_offer') {
+    if (intent === 'accept_offer' || intent === 'reject_offer'||intent==='counter_offer') {
       if(sellerDecisionAmount(cleanText).amountAmbiguous)return {ok:false,action:'clarification_needed',reply:'Informe uma única proposta ou valor exato.'};
       const pending = this._listApprovals('pending');
       if (pending.length === 0) {
         return { ok: false, action: 'no_pending_approval', reply: 'Não há nenhuma proposta pendente para responder no momento.' };
       }
       const reference=cleanText.match(/\bproposta\s+#([a-f0-9-]{8,36})\b/i)?.[1]??null;
-      const target=matchOffer(pending,{amountCents:amountCents??null,reference,products:this.store.listProducts(),query:cleanText,explicitModel:extractProductFields(cleanText).model||null});
+      const target=matchOffer(pending,{amountCents:intent==='counter_offer'?null:amountCents??null,reference,products:this.store.listProducts(),query:cleanText,explicitModel:extractProductFields(cleanText).model||null});
       if(!target)return {ok:false,action:'clarification_needed',reply:'Não identifiquei uma proposta única. Consulte as propostas e use "Pode aceitar proposta #código" ou informe o valor exato.'};
       const decision=intent==='accept_offer'?'approved':'rejected';
+      const counterCents=intent==='counter_offer'?detected.counterCents:null;
+      if(intent==='counter_offer'&&!counterCents)return {ok:false,action:'clarification_needed',reply:'Informe o valor da contraproposta.'};
       let resolved,queuedJobs;
       try{
-        const outcome=decideOffer(this.store,target.id,{status:decision,note:cleanText,channel:senderKey.startsWith('tg:')?'telegram':'whatsapp'});
+        const outcome=decideOffer(this.store,target.id,{status:decision,note:cleanText,channel:senderKey.startsWith('tg:')?'telegram':'whatsapp',counterCents});
         if(outcome?.blocked)return {ok:false,action:'offer_decision_blocked',reason:outcome.reason,reply:'A notificação desta proposta está sendo enviada. Aguarde a confirmação e repita sua decisão.'};
         ({approval:resolved,queuedJobs}=outcome);
       }catch(err){return {ok:false,action:'clarification_needed',reply:err.message};}
       return {
         ok: true,
-        action: `offer_${decision}`,
+        action: intent==='counter_offer'?'offer_countered':`offer_${decision}`,
         approval: resolved,
         queuedJobs,
-        reply: decision === 'approved'
+        reply: intent==='counter_offer'?'Contraproposta de '+formatBRL(counterCents)+' enfileirada para o comprador. Ainda não enviada.':decision === 'approved'
           ? `Proposta aprovada (${target.summary || target.id}).${queuedJobs.length ? ' Resposta enfileirada para o comprador.' : ''}`
           : `Proposta recusada (${target.summary || target.id}).`,
       };

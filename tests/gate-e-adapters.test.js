@@ -9,9 +9,10 @@ test('Gate E.2–E.4: matriz granular de capacidades, remoção de stubs falsos 
 
   // 1. Contrato granular por plataforma e operação
   const inboxCap = olx.operationStatus('readInbox');
-  assert.equal(inboxCap.available, true);
-  assert.equal(inboxCap.technicallyVerified, true);
-  assert.equal(inboxCap.permitted, true);
+  assert.equal(inboxCap.available, false);
+  assert.equal(inboxCap.technicallyVerified, false);
+  assert.equal(inboxCap.permitted, false);
+  assert.match(inboxCap.blockedReason,/scope chat|webhook público/i);
 
   const pubCap = olx.operationStatus('publish');
   assert.equal(pubCap.available, false);

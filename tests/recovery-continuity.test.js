@@ -29,7 +29,7 @@ test('circuit breaker não consome tentativas nem impede a outra plataforma',()=
 test('intenção de publicar é preservada após conexão, sem duplicar nem reviver anúncio pausado',()=>withStore(async store=>{
  const p=store.addProduct({title:'Celular QA',description:'Fixture',price:100,photos:['/api/media/fixture.jpg']});
  const q=store.addProduct({title:'Celular QA pausado',description:'Fixture',price:100,photos:['/api/media/fixture.jpg']});
- const worker=new WorkerQueue({store,config:{livePublishingEnabled:true}});
+ const worker=new WorkerQueue({store,config:{livePublishingEnabled:true},operationAuthorizationPolicy: (platform,operation) => ({allowed:platform==='olx'&&['publish','uploadPhotos','readInbox','verifyOperation','listListings','prepareForm'].includes(operation),mode:'synthetic-fixture'}),});
  store.addPrepareJob(p.id,'olx',{publishRequested:true});
  store.addPrepareJob(q.id,'olx',{publishRequested:true});
  await worker.processAll();
@@ -44,6 +44,7 @@ test('intenção de publicar é preservada após conexão, sem duplicar nem revi
  assert.equal(worker.promotePendingPublications().length,0);
  const job=store.listJobs({kind:'publish-listing'})[0];
  assert.equal(job.productId,p.id);
+ assert.deepEqual(store.getJobDependencies(job.id),[{jobId:store.getJobByIdempotencyKey('prepare:'+p.id+':olx').id,requiredStatus:'prepared',status:'prepared'}]);
  store.setSetting('sales.confirmed-sold.'+p.id,true);
  assert.equal((await worker.processNext()).job.status,'cancelled');
 }));

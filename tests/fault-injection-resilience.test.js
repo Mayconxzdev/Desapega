@@ -196,6 +196,7 @@ test('F8, F9 & F13: awaiting_verification, SessionLock concorrente e circuit bre
     const worker = createWorker({
       store,
       config: { livePublishingEnabled: true },
+      operationAuthorizationPolicy: (platform,operation) => ({allowed:platform==='olx'&&['publish','uploadPhotos','readInbox','verifyOperation','listListings','prepareForm'].includes(operation),mode:'synthetic-fixture'}),
       circuitBreakerThreshold: 2,
       handlers: {
         publishListing: async () => {

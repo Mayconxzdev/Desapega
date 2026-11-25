@@ -23,6 +23,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
   },
   {
     id: 'lfm3-1.7b',
+    minOllamaVersion: '0.40.13', // First upstream Windows/Linux support.
     runtimeTags: ['lfm3:1.7b-q4_K_M','lfm3:1.7b'],
     family: 'lfm3',
     revision: '2026.03-r1',
@@ -126,6 +127,12 @@ const ACTIVE_MODEL_KEY = 'ai.active_model_id';
 const VERIFIED_MODEL_KEY = 'ai.provision.verified';
 const digestOf = value => String(value || '').toLowerCase().replace(/^sha256:/, '');
 const validDigest = value => /^[a-f0-9]{64}$/.test(digestOf(value));
+// Aggregate metrics must agree with the individual results, not just claim success.
+function consistentTextReport(report,tag){
+ if(report?.provider!=='ollama'||report.modelId!==tag||report.realRuntime!==true||!Number.isInteger(report.totalCases)||report.totalCases<5||!Array.isArray(report.results)||report.results.length!==report.totalCases||report.results.some(r=>typeof r?.ok!=='boolean'||r.runtimeMismatch))return false;
+ const passed=report.results.filter(r=>r.ok).length,critical=report.results.filter(r=>r.critical&&!r.ok).length,violations=report.results.filter(r=>r.policyViolation).length;
+ return report.criticalFailures===critical&&report.policyViolations===violations&&report.accuracy===Number((passed/report.totalCases).toFixed(4))&&(report.passedCases===undefined||report.passedCases===passed);
+}
 
 /**
  * Registro versionado de modelos com seleção baseada em RAM livre,
@@ -247,13 +254,33 @@ export class ModelRegistry {
     const model = this.getModel(modelId);
     const normalized = digestOf(digest);
     if (!model || !model.runtimeTags?.includes(tag) || !validDigest(normalized) || (model.runtimeDigests?.[tag] && digestOf(model.runtimeDigests[tag]) !== normalized)) throw new Error('Identidade de modelo não verificada.');
-    if (report?.provider !== 'ollama' || report.modelId !== tag || report.realRuntime !== true || report.passed !== true || report.policyViolations !== 0 || report.criticalFailures !== 0 || !Number.isInteger(report.totalCases) || report.totalCases < 5 || !(report.accuracy >= 0.8 && report.accuracy <= 1) || !Array.isArray(report.results) || report.results.length !== report.totalCases || report.results.some(r => r.runtimeMismatch || r.policyViolation || (r.critical && !r.ok)) || (model.canary && model.supportsVision && report.visionPassed !== true)) throw new Error('Benchmark real insuficiente para ativação.');
+    if (!consistentTextReport(report,tag) || report.passed !== true || report.policyViolations !== 0 || report.criticalFailures !== 0 || report.accuracy < 0.8 || (model.canary && model.supportsVision && report.visionPassed !== true)) throw new Error('Benchmark real insuficiente para ativação.');
     const ready = { state: 'ready', modelId, tag, digest: normalized, accuracy: report.accuracy, p95Ms: report.p95Ms, visionPassed: report.visionPassed === true, attempts, revision: model.revision, verifiedAt: now() };
     return this._atomic(() => {
       if (model.canary) this._saveCatalog(this.getCatalog().map(m => m.id === modelId ? { ...m, canary: false } : m), 'promote_canary:' + modelId);
       this._setActivation(modelId, ready);
       this.store?.audit('ai.model.verified_activation', { modelId, revision: model.revision, tag });
       return ready;
+    });
+  }
+
+  // Revoke only the exact previously accepted model when real text evaluation
+  // proves a quality regression. A timeout or a different tag cannot revoke it.
+  // Scrub historical activation snapshots too, so catalog rollback cannot resurrect it.
+  invalidateVerifiedModel(modelId,{tag,digest,report}={}){
+    const model=this.getModel(modelId),normalized=digestOf(digest);
+    if(!model||!model.runtimeTags?.includes(tag)||!validDigest(normalized)||!consistentTextReport(report,tag)||report.passed!==false||!(report.criticalFailures>0||report.policyViolations>0||report.accuracy<0.8))return false;
+    const matches=v=>v?.state==='ready'&&v.modelId===modelId&&v.revision===model.revision&&v.tag===tag&&digestOf(v.digest)===normalized;
+    return this._atomic(()=>{
+      let changed=false;
+      if(matches(this.getVerifiedModel())){this._setActivation(null);changed=true;}
+      const history=this.store?this.store.getSetting(CATALOG_HISTORY_KEY,[]):this._memoryHistory;
+      const next=history.map(h=>{if(!matches(h.verifiedModel))return h;changed=true;return {...h,activeModelId:null,verifiedModel:null};});
+      if(changed){
+        if(this.store)this.store.setSetting(CATALOG_HISTORY_KEY,next);else this._memoryHistory=next;
+        this.store?.audit('ai.model.qualification_revoked',{modelId,revision:model.revision,tag,criticalFailures:report.criticalFailures,policyViolations:report.policyViolations});
+      }
+      return changed;
     });
   }
 
@@ -285,7 +312,7 @@ export class ModelRegistry {
     if (!signedBundle.models.length || signedBundle.models.length > 256 || new Set(signedBundle.models.map(m => m?.id)).size !== signedBundle.models.length) throw new Error('Catálogo vazio, duplicado ou acima do limite.');
     for (const m of signedBundle.models) {
 
-      if (!m?.id || !m.revision || !m.license || !m.runtime || !Number.isFinite(m.minFreeMemoryMb) || m.minFreeMemoryMb <= 0) {
+      if (!m?.id || !m.revision || !m.license || !m.runtime || !Number.isFinite(m.minFreeMemoryMb) || m.minFreeMemoryMb <= 0 || (m.minOllamaVersion!==undefined&&(typeof m.minOllamaVersion!=='string'||!/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(m.minOllamaVersion)))) {
         throw new Error(`Entrada de modelo inválida no catálogo: ${m?.id || 'desconhecida'}`);
       }
     }

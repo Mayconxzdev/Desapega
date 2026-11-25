@@ -45,6 +45,7 @@ const STATUS_MAP = {
   open: { label: 'Aberta', cls: 'badge-info' },
   closed: { label: 'Encerrada', cls: 'badge-neutral' },
   session_expired: { label: 'Sessão expirada', cls: 'badge-warning' },
+  session_unverified: { label: 'Sessão a verificar', cls: 'badge-warning' },
   not_connected: { label: 'Não conectado', cls: 'badge-neutral' },
   awaiting_verification: { label: 'Aguardando verificação', cls: 'badge-warning' },
   pairing_ready: { label: 'Aguardando código', cls: 'badge-warning' },

@@ -24,7 +24,9 @@
     "mcp:install": "node scripts/install-local-mcp.mjs",
     "flaui:install": "node scripts/install-flaui.mjs",
     "test:external": "node scripts/smoke-external.mjs",
-    "test:runtime": "node scripts/smoke-runtime.mjs"
+    "test:runtime": "node scripts/smoke-runtime.mjs",
+    "agent-browser:install": "node scripts/install-agent-browser.mjs",
+    "test:agent-browser": "node scripts/smoke-agent-browser.mjs"
   },
   "dependencies": {
     "@primno/dpapi": "^2.0.1",

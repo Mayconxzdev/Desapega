@@ -220,7 +220,7 @@ test('backup: cria bundle SHA-256 sem vazar sessões e bloqueia restauração ad
 
       const uploadsDir = path.join(dir, 'uploads');
       fs.mkdirSync(uploadsDir, { recursive: true });
-      fs.writeFileSync(path.join(uploadsDir, 'foto.png'), Buffer.from('fake-png-bytes'));
+      fs.writeFileSync(path.join(uploadsDir, '12345678-1234-1234-1234-123456789abc.png'), Buffer.from('89504e470d0a1a0a','hex'));
 
       const backupInfo = createBackup({ store, dataDir: dir });
       assert.equal(backupInfo.includesSessions, false);
@@ -299,6 +299,7 @@ test('worker: pausa/retomada persistente, recuperação pós-queda e anti-duplic
       const worker = createWorker({
         store,
         config: { livePublishingEnabled: true },
+      operationAuthorizationPolicy: (platform,operation) => ({allowed:platform==='olx'&&['publish','uploadPhotos','readInbox','verifyOperation','listListings','prepareForm'].includes(operation),mode:'synthetic-fixture'}),
         handlers: {
           checkExistingListing: async () => ({ verified:true, externalUrl: 'https://www.olx.com.br/item/999' }),
           publishListing: async () => {

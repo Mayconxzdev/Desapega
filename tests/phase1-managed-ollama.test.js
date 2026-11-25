@@ -128,3 +128,23 @@ if(process.platform==='win32')test('Windows resolves the PID on the server side 
  assert.equal(await tcpConnectionOwnedBy(child.pid,tuple),false);
  socket.destroy();await new Promise(resolve=>child.once('exit',resolve));
 });
+
+test('a verified archive survives extraction failure and is reused without another download',async t=>{
+ let extracts=0;const f=fixture(t,{extract:async(archive,folder)=>{
+  assert.deepEqual(fs.readFileSync(archive),bytes);if(++extracts===1)throw Error('fixture extraction interrupted');
+  fs.writeFileSync(path.join(folder,'ollama.exe'),'fixture executable');
+ }});
+ assert.equal((await f.runtime.prepare({allowInstall:true})).state,'runtime_install_failed');
+ assert.equal(f.downloads(),1);assert.equal(f.spawned(),0);
+ assert.equal((await f.runtime.prepare({allowInstall:true})).state,'ready');
+ assert.equal(f.downloads(),1);assert.equal(f.spawned(),1);assert.equal(extracts,2);
+ assert.equal(f.runtime.status().download,null);
+});
+test('a tampered complete cached archive cannot be extracted or launch a runtime',async t=>{
+ let extracts=0;const f=fixture(t,{extract:async()=>{extracts++;throw Error('fixture extraction interrupted');}});
+ assert.equal((await f.runtime.prepare({allowInstall:true})).state,'runtime_install_failed');
+ const part=fs.readdirSync(f.runtime.downloadCache).find(n=>n.endsWith('.part'));
+ assert.ok(part);fs.writeFileSync(path.join(f.runtime.downloadCache,part),Buffer.alloc(bytes.length,0x61));
+ assert.equal((await f.runtime.prepare({allowInstall:true})).state,'runtime_install_failed');
+ assert.equal(extracts,1);assert.equal(f.spawned(),0);assert.equal(f.runtime.status().download,null);
+});

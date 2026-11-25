@@ -25,8 +25,12 @@ for(const useFlaUi of [false,true]){
   }
   const manager=new BrowserCapabilityManager({dataDir:root,browserLoader:async()=>playwright});
   session=await manager.launchPersistentContext('lab',{channels:[null],headless:false,launchOptions:{executablePath:executable}});
-  const page=session.context.pages()[0]||await session.context.newPage();
-  await page.setContent('<button id="pick" onclick="document.getElementById(&quot;photos&quot;).click()">Adicionar fotos</button><input type="file" id="photos" multiple accept="image/png">');
+  // Use a distinct navigated QA document: the initial persistent-context tab
+  // may still be replaced by the browser's startup page.
+  const page=await session.context.newPage();
+  const fixture='data:text/html;charset=utf-8,'+encodeURIComponent('<button id="pick" onclick="document.getElementById(&quot;photos&quot;).click()">Adicionar fotos</button><input type="file" id="photos" multiple accept="image/png">');
+  await page.goto(fixture,{waitUntil:'load'});
+  await page.bringToFront();
   const native=new NativeFileDialog({dataDir:root});
   const browser=manager.activeBrowsers.get('lab');assert.ok(browser);
   // Deliberately do not register a Playwright filechooser listener: this is an OS dialog test.
@@ -38,9 +42,11 @@ for(const useFlaUi of [false,true]){
   assert.equal(native.lastDiagnostic,'browser_not_unique');
   assert.equal(await page.locator('#photos').evaluate(el=>el.files.length),0);
   assert.equal(await native.select({browser,photos:files,useFlaUi}),true,'Owned Windows dialog was not confirmed: '+native.lastDiagnostic);
-  assert.ok((useFlaUi?['flaui-win32-exact-controls']:['windows-uia','win32-exact-controls']).includes(native.lastExecutor),`Unexpected native dialog executor: ${native.lastExecutor}; diagnostic=${native.lastDiagnostic}`);
+  // Both supported FlaUI execution paths must still pass actual file readback below.
+  assert.ok((useFlaUi?['flaui','flaui-win32-exact-controls']:['windows-uia','win32-exact-controls']).includes(native.lastExecutor),`Unexpected native dialog executor: ${native.lastExecutor}; diagnostic=${native.lastDiagnostic}`);
   t.diagnostic('Actual executor: '+native.lastExecutor);
-  await page.waitForFunction(()=>document.getElementById('photos').files.length===2,null,{timeout:10000});
+  assert.equal(page.url(),fixture,'The verified file dialog must return to the same QA document.');
+  await page.waitForFunction(()=>document.getElementById('photos')?.files?.length===2,null,{timeout:10000});
   assert.equal(await verifyReplayResult(page.locator('#photos'),{kind:'upload'},files),true);
   await session.context.close();session=null;assert.equal(manager.activeBrowsers.size,0);
  });

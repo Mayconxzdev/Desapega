@@ -21,7 +21,7 @@ function withStore(fn) {
 
 test('Gate A.1: Store preserva tipo string em telefone e boolean false em flags', () =>
   withStore((store) => {
-    assert.equal(store.getSchemaVersion(), 3);
+    assert.equal(store.getSchemaVersion(), 6);
 
     store.setSetting('whatsapp.authorizedSellerPhone', '5511999999999');
     store.setSetting('whatsapp.dedicatedMode', false);
@@ -106,6 +106,7 @@ test('Gate C.1/C.4: persistência de operations, capabilities, outbox, circuit b
     const worker = createWorker({
       store,
       config: { livePublishingEnabled: true },
+      operationAuthorizationPolicy: (platform,operation) => ({allowed:platform==='olx'&&['publish','uploadPhotos','readInbox','verifyOperation','listListings','prepareForm'].includes(operation),mode:'synthetic-fixture'}),
       circuitBreakerThreshold: 2,
       handlers: {
         publishListing: async () => {
@@ -139,8 +140,11 @@ test('Gate C.1/C.4: persistência de operations, capabilities, outbox, circuit b
     assert.equal(publishCalls, 1);
 
     // Circuit breaker abre após 2 falhas consecutivas de rede em sync-inbox
+    let retryClock=Date.now();
     const workerFail = createWorker({
       store,
+      clock:()=>retryClock,
+      random:()=>0.5,
       circuitBreakerThreshold: 2,
       handlers: {
         syncInbox: async () => {
@@ -151,6 +155,8 @@ test('Gate C.1/C.4: persistência de operations, capabilities, outbox, circuit b
     store.addJob({ platform: 'olx', kind: 'sync-inbox' });
     await workerFail.processNext();
     assert.equal(workerFail.isCircuitOpen('olx', 'sync-inbox'), false);
+    assert.equal(await workerFail.processNext(),null);
+    retryClock+=1000;
     await workerFail.processNext();
     assert.equal(workerFail.isCircuitOpen('olx', 'sync-inbox'), true);
 

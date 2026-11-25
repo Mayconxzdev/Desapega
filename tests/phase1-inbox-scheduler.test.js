@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Store} from '../src/store.js';
+import {WorkerQueue} from '../src/worker.js';
+import {scheduleInboxPolls,inboxJobCurrent} from '../src/runtime/inbox-scheduler.js';
+
+function fixture(t){
+ const dataDir=mkdtempSync(join(tmpdir(),'desapega-inbox-poll-'));const store=new Store(dataDir);
+ t.after(()=>{store.close();rmSync(dataDir,{recursive:true,force:true});});
+ const config={dataDir,livePublishingEnabled:true,syncInboxIntervalMs:1000},worker=new WorkerQueue({store,config});
+ mkdirSync(join(dataDir,'sessions'));
+ const product=store.addProduct({title:'Pixel 8',price:500,description:'Fixture'});
+ for(const platform of ['olx','facebook']){
+  writeFileSync(join(dataDir,'sessions',platform+'.state.enc'),'synthetic fixture '+platform);
+  store.upsertAccount({platform,status:'connected',session:{storageStatePath:join(dataDir,'sessions',platform+'.state.enc')}});
+  const listing=store.saveListingDraft(product.id,platform,{title:product.title,priceCents:50000});
+  store.updateListingStatus(listing.id,'published',platform==='olx'?'https://www.olx.com.br/d/celular-123456789':'https://www.facebook.com/marketplace/item/123456789');
+ }
+ store.setSetting('homologation.platforms',{olx:{homologatedOperations:['readInbox']},facebook:{homologatedOperations:['readInbox']}});
+ const tick=(at=Date.now())=>scheduleInboxPolls({store,config,worker,authorize:()=>({allowed:true}),at});
+ return {store,config,worker,tick,product,dataDir};
+}
+
+test('scheduler deduplicates and cancels an obsolete queued session without blocking the other platform',t=>{
+ const {store,config,tick,dataDir}=fixture(t);const at=Date.now();
+ const jobs=tick(at);assert.equal(jobs.length,2);assert.equal(tick(at+1000).length,0);
+ const old=jobs.find(j=>j.platform==='olx');assert.equal(inboxJobCurrent(store,config,old),true);
+ writeFileSync(join(dataDir,'sessions','olx.state.enc'),'rotated synthetic session');
+ assert.equal(inboxJobCurrent(store,config,old),false);
+ const fresh=tick(at+2000);assert.equal(fresh.length,1);assert.equal(fresh[0].platform,'olx');assert.notEqual(fresh[0].id,old.id);
+ assert.equal(store.getJob(old.id).status,'cancelled');
+});
+
+test('ambiguous read is throttled per session, completed read can continue, and sold inventory stops scheduling',t=>{
+ const {store,tick,product}=fixture(t);const at=Date.now();const jobs=tick(at);
+ for(const job of jobs)store.setJobStatus(job.id,job.platform==='olx'?'needs_attention':'completed');
+ const next=tick(at+1000);assert.equal(next.length,1);assert.equal(next[0].platform,'facebook');
+ store.setSetting('sales.confirmed-sold.'+product.id,true);
+ assert.equal(tick(at+2000).length,0);
+ assert.equal(store.getJob(next[0].id).status,'cancelled');
+ assert.equal(tick(at+120000).length,0);
+});
+
+test('disabled, paused, unauthorised or disconnected accounts cannot schedule reads',t=>{
+ const {store,config,worker,tick}=fixture(t);
+ worker.pause();assert.deepEqual(tick(),[]);worker.resume();
+ config.livePublishingEnabled=false;assert.deepEqual(tick(),[]);config.livePublishingEnabled=true;
+ assert.deepEqual(scheduleInboxPolls({store,config,worker,authorize:()=>({allowed:false})}),[]);
+ store.upsertAccount({platform:'olx',status:'session_unverified'});
+ const jobs=tick();assert.equal(jobs.length,1);assert.equal(jobs[0].platform,'facebook');
+});

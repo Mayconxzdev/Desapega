@@ -1,0 +1,46 @@
+import {browserSessionDigest} from '../platforms/marketplace-permission-records.js';
+
+const PLATFORMS=['olx','facebook'];
+export function hasActiveInventory(store,platform){
+ return store.listListings({platform,status:'published'}).some(l=>l.externalUrl&&l.productId&&!store.getSetting('sales.confirmed-sold.'+l.productId,false));
+}
+function scope(store,config,platform){
+ const account=store.getAccount(platform);
+ const digest=browserSessionDigest(config.dataDir,platform);
+ return account?.status==='connected'&&account.hasSession&&digest?{accountId:account.id,sessionDigest:digest}:null;
+}
+export function inboxJobCurrent(store,config,job){
+ if(job.payload?.scheduled!==true)return true; // explicit legacy/manual read jobs still pass platform policy
+ const current=scope(store,config,job.platform);
+ return Boolean(current&&current.accountId===job.payload.accountId&&current.sessionDigest===job.payload.sessionDigest&&hasActiveInventory(store,job.platform));
+}
+export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}){
+ if(!config.livePublishingEnabled||worker.isPaused()||!Number.isSafeInteger(at))return [];
+ const created=[];
+ for(const platform of PLATFORMS){
+  try{
+   store.transaction(()=>{
+    const current=scope(store,config,platform);
+    const allowed=store.getSetting('homologation.platforms',{})?.[platform]?.homologatedOperations?.includes('readInbox');
+    const jobs=store.listJobs({kind:'sync-inbox',platform});
+    // Obsolete scheduled reads are safe to cancel before their execution.
+    for(const job of jobs)if(job.status==='queued'&&job.payload?.scheduled===true&&!inboxJobCurrent(store,config,job))store.setJobStatus(job.id,'cancelled','Escopo ou inventário da leitura mudou.');
+    if(!current||!allowed||!authorize(platform,'readInbox')?.allowed||!hasActiveInventory(store,platform)||worker.isCircuitOpen(platform,'sync-inbox'))return;
+    const remaining=store.listJobs({kind:'sync-inbox',platform});
+    if(remaining.some(j=>['queued','running'].includes(j.status)))return;
+    const previous=remaining.find(j=>j.payload?.scheduled===true&&j.payload.accountId===current.accountId&&j.payload.sessionDigest===current.sessionDigest&&j.status!=='cancelled');
+    // A missing/ambiguous inbox isn't evidence of success. Avoid a tight loop on
+    // structural failures, while allowing the other platform to keep working.
+    const interval=Math.max(1000,config.syncInboxIntervalMs||45000);
+    if(previous&&previous.status!=='completed'&&at-Date.parse(previous.updatedAt)<Math.max(60000,interval*4))return;
+    const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/interval);
+    if(store.getJobByIdempotencyKey(key))return;
+    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current}}));
+   });
+  }catch(error){
+   // One platform's local failure must not prevent the other's schedule.
+   store.audit('inbox.schedule_failed',{platform,reason:String(error?.message||error).slice(0,200)});
+  }
+ }
+ return created;
+}

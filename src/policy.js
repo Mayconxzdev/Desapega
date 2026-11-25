@@ -23,11 +23,13 @@ export function validateProduct(input) {
   if (!Array.isArray(input?.photos) && input?.photos !== undefined) errors.push('Fotos devem ser uma lista.');
   if (errors.length) return { ok: false, errors };
   const optional = {};
+  const category = textValue(input?.category, 120);
   const brand = textValue(input?.brand, 60);
   const model = textValue(input?.model, 80);
   const storage = textValue(input?.storage, 40);
   const city = textValue(input?.city, 80);
   const neighborhood = textValue(input?.neighborhood, 80);
+  if (category && /^[\p{L}\p{M}][\p{L}\p{M} /&-]{0,119}$/u.test(category)) optional.category = category;
   if (brand) optional.brand = brand;
   if (model) optional.model = model;
   if (storage) optional.storage = storage;
@@ -40,7 +42,8 @@ export function validateProduct(input) {
   }
   if (input?.minPrice !== undefined && input?.minPrice !== '' && input?.minPrice !== null) {
     const mp = Math.round(Number(input.minPrice) * 100);
-    if (Number.isSafeInteger(mp) && mp > 0) optional.minPriceCents = mp;
+    if (!Number.isSafeInteger(mp) || mp <= 0 || mp > priceCents) return {ok:false,errors:['Limite de negociação inválido.']};
+    optional.minPriceCents = mp;
   }
 
   return {
@@ -65,7 +68,7 @@ export function assessOffer(product, offeredCents, approvedMinimumCents = null) 
   if (offeredCents >= product.priceCents) {
     return { decision: 'escalate', reason: 'Fechamento exige autorização humana' };
   }
-  if (approvedMinimumCents === null) {
+  if (!Number.isSafeInteger(approvedMinimumCents) || approvedMinimumCents <= 0 || approvedMinimumCents > product.priceCents) {
     return { decision: 'escalate', reason: 'Não há desconto autorizado' };
   }
   if (offeredCents < approvedMinimumCents) {
@@ -87,6 +90,9 @@ export function prepareListingCopy(product, platform) {
       .filter(Boolean)
       .join('\n\n'),
     location: product.location,
+    ...(typeof product.condition==='string'&&product.condition.trim()?{condition:product.condition}:{}),
+    ...(typeof product.brand==='string'&&product.brand.trim()?{brand:product.brand}:{}),
+    ...(typeof product.category==='string'&&product.category.trim()?{category:product.category}:{}),
     photos: [...product.photos],
     platform,
   };
@@ -109,6 +115,6 @@ export function getEffectivePolicy(store = null) {
     defaultDiscountPercent: Number.isFinite(Number(merged.defaultDiscountPercent))
       ? Math.max(0, Math.min(50, Number(merged.defaultDiscountPercent)))
       : 0,
-    autoReplyEnabled: merged.autoReplyEnabled===true,
+    autoReplyEnabled: merged.autoReplyEnabled===undefined||merged.autoReplyEnabled===true,
   };
 }

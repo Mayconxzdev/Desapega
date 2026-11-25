@@ -1,12 +1,17 @@
 import { SessionLock, acquireSessionPage, closeInteractiveSession, runOwnedSession } from './session-runtime.js';
 export { SessionLock };
 import {OptionalObservers} from './optional-observers.js';
+import {createStagehandBroker} from './stagehand-broker.js';
+import {AgentBrowserObserver} from './agent-browser-observer.js';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
 import {NativeFileDialog} from './native-file-dialog.js';
 import {locateWithExtensionObserver} from './extension-observer.js';
 import { locateWithFormObserver, verifyFieldIdentity } from './form-observer.js';
 import { locateWithCdp } from './cdp-recovery.js';
 import os from 'node:os';
 import { RecoveryCoordinator } from './recovery-coordinator.js';
+import {SharedFieldMemory,identifyObservedElement} from './shared-field-memory.js';
 import { isAllowedUrl } from '../platforms/registry.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,6 +40,7 @@ export const CAPABILITIES = Object.freeze({
   extension: 'conditional-managed-chromium-observer',
   desktop: 'conditional-windows-verified-native-file-dialog',
   nativeFileChooser: 'integrated-browser-filechooser',
+  agentBrowser: 'optional-lab-accessibility-observer',
   stagehand: 'optional-lab-sdk',
   midscene: 'optional-lab-sdk',
   browseruse: 'optional-lab-sdk',
@@ -209,10 +215,14 @@ export class HybridAutomationEngine {
     this.activePageLeases = new Map();
     this.nativeFileDialog=new NativeFileDialog({dataDir:this.dataDir});
     const runtimeOwned=()=>typeof aiRouter?.isManagedRuntimeOwned==='function'?aiRouter.isManagedRuntimeOwned():aiRouter?.managedRuntime?.status?.()?.owned===true;
-    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,runtimeOwned,secureRuntimeTransport:false,inventory:async()=>aiRouter?.modelProvisioner?.endpoint?.()==='http://127.0.0.1:11434/v1'&&await runtimeOwned()===true?aiRouter.modelProvisioner.inventory():null});
+    this.optionalObservers=new OptionalObservers({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,registry:aiRouter?.registry,runtimeOwned,secureRuntimeTransport:false,stagehandBrokerFactory:typeof aiRouter?.managedRuntime?.fetch==='function'?({model,signal})=>createStagehandBroker({model,signal,owned:runtimeOwned,fetcher:aiRouter.managedRuntime.fetch,endpoint:aiRouter.managedRuntime.endpoint||'http://127.0.0.1:11434/v1'}):null,inventory:async()=>aiRouter?.modelProvisioner?.endpoint?.()===(aiRouter?.managedRuntime?.endpoint||'http://127.0.0.1:11434/v1')&&await runtimeOwned()===true?aiRouter.modelProvisioner.inventory():null});
+    let chromiumPath=process.env.DESAPEGA_CHROMIUM_PATH||null;
+    if(!chromiumPath)try{chromiumPath=require('playwright').chromium.executablePath();}catch{}
+    this.agentBrowserObserver=new AgentBrowserObserver({dataDir:this.dataDir,enabled:config.externalObserversEnabled===true,chromiumPath});
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
+    this.sharedFieldMemory=new SharedFieldMemory({store});
     this.recoveryCoordinator = new RecoveryCoordinator({load:()=>store?.getSetting('automation.recovery.metrics.v1',[])??[],save:rows=>store?.setSetting('automation.recovery.metrics.v1',rows)});
     const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? os.totalmem()/1024**3);
     this.lowMemoryProfile = ramGb <= 8;
@@ -256,7 +266,7 @@ export class HybridAutomationEngine {
   async acquirePageLease(platform,context,options={}) { return acquireSessionPage(this,platform,context,options); }
 
   getRuntimeStatus(){
-    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,optionalObservers:this.optionalObservers.status(),recovery:this.recoveryCoordinator.snapshot()};
+    return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,optionalObservers:{...this.optionalObservers.status(),agentBrowser:this.agentBrowserObserver.status()},sharedFieldMemory:this.sharedFieldMemory.status(),recovery:this.recoveryCoordinator.snapshot()};
   }
 
   async selectNativePhotos(page,platform,photos){
@@ -375,6 +385,10 @@ export class HybridAutomationEngine {
    * 2. Observação semântica (árvore de acessibilidade / atributos ARIA/label/placeholder no DOM vivo)
    * 3. Interpretação visual (screenshot + `aiRouter`) somente quando semântica falha
    */
+  async rememberVerifiedField(page,platform,step,locator,value){
+    try{if((await detectSecurityChallenge(page)).detected)return false;return await this.sharedFieldMemory.remember(page,platform,step,locator,value);}catch{return false;}
+  }
+
   async resolveWithRecovery(
     page,
     step,
@@ -406,6 +420,9 @@ export class HybridAutomationEngine {
       }
     }
 
+    // Reuse only previously verified field semantics; never an inferred commit target.
+    const remembered=await this.sharedFieldMemory.lookup(page,platform,step).catch(()=>null);
+    if(remembered){if((await detectSecurityChallenge(page)).detected)throw Object.assign(Error('Verificação necessária'),{code:'SECURITY_CHALLENGE'});return {...remembered,usedAi:false,healed:false,tier:'deterministic'};}
     // Roteamento por tipo de problema
     const problem = await this.classifyProblem(page, { expectedUrl });
     if (problem.type === PROBLEM_TYPES.AUTH_CHALLENGE) {
@@ -446,13 +463,50 @@ export class HybridAutomationEngine {
       if(check.detected)throw Object.assign(Error(check.reason),{code:'SECURITY_CHALLENGE',problemType:PROBLEM_TYPES.AUTH_CHALLENGE});
     };
     const verified=async task=>{const candidate=await task();return candidate&&await verifyFieldIdentity(candidate.locator,step)?candidate:null;};
-    const semanticMatch = await this.recoveryCoordinator.resolve([
+    let observationConflict=false;
+    const observationUrl=page.url?.();
+    const cooperative=typeof page?.locator?.('body')?.elementHandle==='function'&&['fill','select','upload'].includes(step.kind);
+    // Retain only handles from this read-only observation generation; a locator
+    // resolving to a replacement at the same structural path is not the same target.
+    const observedHandles=new Map();let observationClosed=false,observationDrift=false;
+    const identifyGeneration=async r=>{
+      if(observationClosed)return null;
+      const locator=r.locator,previous=observedHandles.get(locator);
+      if(page.url?.()!==observationUrl||!await verifyFieldIdentity(locator,step)){
+        if(previous||page.url?.()!==observationUrl)observationDrift=true;
+        return null;
+      }
+      if(previous){
+        const same=await locator.evaluate((el,original)=>el===original&&el.isConnected,previous.handle,{timeout:2000}).catch(()=>false);
+        if(!same){observationDrift=true;return null;}
+        const identity=await identifyObservedElement(locator);
+        if(identity!==previous.identity){observationDrift=true;return null;}
+        return identity;
+      }
+      let handle;
+      try{
+        handle=await locator.elementHandle({timeout:2000});
+        if(!handle)return null;
+        const identity=await identifyObservedElement(locator);
+        if(!identity||observationClosed||!await locator.evaluate((el,original)=>el===original&&el.isConnected,handle,{timeout:2000})){if(!observationClosed)observationDrift=true;return null;}
+        if(observationClosed)return null;
+        observedHandles.set(locator,{handle,identity});handle=null;return identity;
+      }catch{return null;}finally{await handle?.dispose().catch(()=>{});}
+    };
+    let semanticMatch;
+    try{
+    semanticMatch = await this.recoveryCoordinator.resolve([
       {id:'playwright-accessibility',tier:1,resolve:()=>verified(()=>this.#semanticObserveLocator(page,step))},
-      {id:'testing-library-dom',tier:1,resolve:()=>verified(()=>locateWithTestingLibrary(page,step,platform))},
-      {id:'chromium-cdp',tier:1,resolve:()=>verified(()=>locateWithCdp(page,step))},
+      {id:'testing-library-dom',tier:1,resolve:({signal})=>verified(()=>locateWithTestingLibrary(page,step,platform,{signal}))},
+      {id:'chromium-cdp',tier:1,resolve:({signal})=>verified(()=>locateWithCdp(page,step,{signal}))},
       {id:'extension-observer',tier:1,eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>verified(()=>locateWithExtensionObserver(page,step))},
       {id:'bounded-form-observer',tier:1,resolve:()=>verified(()=>locateWithFormObserver(page,step))},
-    ],{platform,kind:step.kind,beforeAttempt:guard});
+      {id:'agent-browser',tier:2,timeoutMs:24000,eligible:()=>this.agentBrowserObserver.eligible(platform,step),resolve:({signal})=>verified(()=>this.agentBrowserObserver.locate(page,step,platform,{signal}))},
+    ],{platform,kind:step.kind,beforeAttempt:guard,budgetMs:this.agentBrowserObserver.eligible(platform,step)?30000:15000,cooperative,identify:identifyGeneration,onConflict:()=>{observationConflict=true;}});
+    if(semanticMatch&&cooperative){await guard();if(!observedHandles.has(semanticMatch.locator)||!await identifyGeneration(semanticMatch))observationDrift=true;}
+    }finally{observationClosed=true;await Promise.allSettled([...observedHandles.values()].map(x=>x.handle.dispose()));}
+    if(observationDrift)throw Object.assign(Error('Elemento mudou durante a observação; nenhuma ação executada.'),{code:'OBSERVATION_DRIFT'});
+    if(observationConflict)throw Object.assign(Error('Observações discordam sobre o elemento; nenhuma ação executada.'),{code:'OBSERVATION_CONFLICT'});
     if (semanticMatch) {
       await guard();
       step.healedSelector = semanticMatch.descriptor;
@@ -466,6 +520,7 @@ export class HybridAutomationEngine {
         source: semanticMatch.source || 'semantic_observation',
         tier: 'semantic',
         problemType: problem.type,
+        contributors:semanticMatch.contributors??[semanticMatch.executor],
       };
     }
 

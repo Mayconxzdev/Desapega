@@ -5,11 +5,15 @@ import { canCommitLiveAction, prepareListingCopy } from '../policy.js';
 import { HybridAutomationEngine, detectSecurityChallenge } from '../automation/router.js';
 import { classifyBrowserFailure } from '../automation/browser-manager.js';
 import { replaySteps } from '../browser/replay.js';
-import {validatePublishProcedure} from '../browser/publish-procedure.js';
+import {validatePublishProcedure,validatePublishInputs} from '../browser/publish-procedure.js';
+import {advanceCategoryPrelude} from '../browser/publish-wizard.js';
+import {discoverPublishProcedure,isDiscoveredProcedure,verifyDiscoveredValues,PUBLISH_COMMIT_LABELS} from '../browser/discover-publish.js';
+import {PublishProcedureMemory} from '../browser/publish-procedure-memory.js';
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
 import {updateVerifiedEdit,inspectVerifiedEdit} from './edit-runtime.js';
 import { listingIdentity, verifyListingCard } from './listing-evidence.js';
+import { createMarketplaceAutomationPolicy } from './automation-policy.js';
 
 export const CONNECT_STATES = Object.freeze({
   OPENING_BROWSER: 'abrindo_navegador',
@@ -90,6 +94,9 @@ export class MarketplaceAdapter {
     this.engine = deps.engine ?? new HybridAutomationEngine({ config: deps.config ?? {} });
     this.security = deps.security ?? null;
     this.store = deps.store ?? null;
+    this.publishProcedureMemory=new PublishProcedureMemory(this.store);
+    this.publishWizardMemory=new PublishProcedureMemory(this.store,{mode:'wizard'});
+    this.operationAuthorizationPolicy=deps.operationAuthorizationPolicy??createMarketplaceAutomationPolicy({config:deps.config??{},store:this.store});
     this.dataDir = deps.dataDir ?? deps.config?.dataDir ?? path.resolve('./data');
     this.homologatedOperations = deps.homologatedOperations ?? null;
     this.policyConfig = {
@@ -110,6 +117,7 @@ export class MarketplaceAdapter {
    */
   isOperationHomologated(operation, overrides = {}) {
     if (this.platform.id === 'lab') return true;
+    if (!this.operationAuthorizationPolicy(this.platform.id,operation).allowed) return false;
 
     const opsMap =
       overrides.homologatedOperations ??
@@ -138,10 +146,10 @@ export class MarketplaceAdapter {
       homepage: this.platform.homepage,
       createLocalDraft: true,
       openForManualDemonstration: true,
-      inspectCurrentPage: true,
+      inspectCurrentPage: this.operationAuthorizationPolicy(this.platform.id,'inspectCurrentPage').allowed,
       connectAccount: true,
       checkSession: true,
-      prepareForm: true,
+      prepareForm: this.operationAuthorizationPolicy(this.platform.id,'prepareForm').allowed,
       uploadPhotos: this.isOperationHomologated('uploadPhotos'),
       publishLive: this.isOperationHomologated('publish'),
       monitorInbox: this.isOperationHomologated('readInbox'),
@@ -168,7 +176,16 @@ export class MarketplaceAdapter {
         blockedReason: null,
       };
     }
-    const readOnlyOps = ['createLocalDraft', 'inspectCurrentPage', 'connectAccount', 'checkSession'];
+    const policy=this.operationAuthorizationPolicy(this.platform.id,operation);
+    if(!policy.allowed)return {
+      platform:this.platform.id,
+      operation,
+      available:false,
+      technicallyVerified:false,
+      permitted:false,
+      blockedReason:policy.reason,
+    };
+    const readOnlyOps = ['createLocalDraft', 'openForManualDemonstration', 'connectAccount', 'checkSession'];
     if (readOnlyOps.includes(operation)) {
       return {
         platform: this.platform.id,
@@ -242,6 +259,8 @@ export class MarketplaceAdapter {
    * @param {import('playwright').Page} page
    */
   async inspectCurrentPage(page) {
+    const policy=this.operationAuthorizationPolicy(this.platform.id,'inspectCurrentPage');
+    if(!policy.allowed)return {status:'assisted_required',reason:policy.reason};
     const url = page.url();
     if (!isAllowedUrl(this.platform.id, url)) {
       throw new Error('Janela fora do domínio permitido');
@@ -545,7 +564,10 @@ export class MarketplaceAdapter {
    */
   // Strictly read-only: positive evidence may resolve uncertainty, never absence or retry.
   async verifyExternalOperation(operation, opts = {}) {
+    const policy=this.operationAuthorizationPolicy(this.platform.id,'verifyOperation');
+    if(!policy.allowed)return {verified:false,reason:policy.reason};
     const allowed=opts.authorization;
+    if(!this.operationAuthorizationPolicy(this.platform.id,operation).allowed)return {verified:false};
     if(!['publish','sendMessage','updateAvailability','editListing'].includes(operation)||
       !allowed?.livePublishingEnabled||!allowed?.homologatedOperations?.includes(operation))return {verified:false};
     const statePath=opts.storageStatePath ?? path.join(this.dataDir,'sessions',this.platform.id+'.state.enc');
@@ -568,7 +590,14 @@ export class MarketplaceAdapter {
   async runAuthenticatedOperation(operation, opts = {}) {
     const supported = new Set(['publish', 'readInbox', 'sendMessage', 'updateAvailability', 'editListing']);
     if (!supported.has(operation)) throw new Error('Operação não suportada');
+    const policy=this.operationAuthorizationPolicy(this.platform.id,operation);
+    if(!policy.allowed)return {status:'assisted_required',reason:policy.reason,blocked:true,reasonCode:policy.reasonCode};
     const approved = opts.authorization ?? {};
+    const originalBeforeCommit=opts.beforeCommit;
+    opts={...opts,beforeCommit:async(...args)=>{
+      if(!this.operationAuthorizationPolicy(this.platform.id,operation).allowed)throw Object.assign(Error('Marketplace authorization no longer valid.'),{code:'PERMISSION_DENIED'});
+      return originalBeforeCommit?.(...args);
+    }};
     if (this.platform.id !== 'lab' && (!approved.livePublishingEnabled || !approved.approved ||
         !approved.validatedAdapter || !approved.complianceApproved ||
         !Array.isArray(approved.homologatedOperations) || !approved.homologatedOperations.includes(operation))) {
@@ -586,9 +615,7 @@ export class MarketplaceAdapter {
     if (this.platform.id !== 'lab' && (['editListing','updateAvailability'].includes(operation)&&!opts.listingUrl)) {
       return { status: 'assisted_required', reason: 'Alteração de anúncio requer identificação e confirmação independentes ainda não homologadas.' };
     }
-    if (this.platform.id !== 'lab' && operation === 'publish' && !opts.skill?.steps?.length) {
-      return { status: 'assisted_required', reason: 'Não há procedimento de publicação validado para esta conta.' };
-    }
+
     const {result} = await this.engine.withSession(this.platform.id, async ({page}) => {
       await page.goto(this.platform.sellingUrl, {waitUntil:'domcontentloaded',timeout:30000});
       if (!isAllowedUrl(this.platform.id,page.url()) || (await detectSecurityChallenge(page)).detected ||
@@ -614,6 +641,8 @@ export class MarketplaceAdapter {
    * Prepara o formulário de anúncio na plataforma usando passos ensinados ou seletores padrão.
    */
   async prepareForm({ page, product = null, draft = null, skill = null, params = null } = {}) {
+    const policy=this.operationAuthorizationPolicy(this.platform.id,'prepareForm');
+    if(!policy.allowed)return {status:'assisted_required',platform:this.platform.id,draft:draft??(product?this.createDraft(product):{}),reason:policy.reason};
     if (!page) throw new Error('Página do navegador é obrigatória para preparar formulário.');
     if (!isAllowedUrl(this.platform.id, page.url())) {
       throw new Error('Janela fora do domínio permitido');
@@ -660,6 +689,8 @@ export class MarketplaceAdapter {
    * Realiza upload de fotos no formulário do anúncio (sujeito ao portão de plataforma real).
    */
   async uploadPhotos({ page, photos = [], selector = 'input[type="file"]' } = {}) {
+    const policy=this.operationAuthorizationPolicy(this.platform.id,'uploadPhotos');
+    if(!policy.allowed)return {status:'assisted_required',operation:'uploadPhotos',blocked:true,reason:policy.reason};
     if (!page) throw new Error('Página do navegador é obrigatória para upload.');
     if (!isAllowedUrl(this.platform.id, page.url())) {
       throw new Error('Janela fora do domínio permitido');
@@ -716,6 +747,11 @@ export class MarketplaceAdapter {
     retryAfterFailure = false,
     beforeCommit = null,
   } = {}) {
+    const platformPolicy=this.operationAuthorizationPolicy(this.platform.id,'publish');
+    if(!platformPolicy.allowed){
+      if(fallbackToAssisted)return {status:'assisted_required',operation:'publish',reason:platformPolicy.reason};
+      throw new Error(platformPolicy.reason);
+    }
     if (
       !this.isOperationHomologated('publish', {
         approved,
@@ -772,12 +808,27 @@ export class MarketplaceAdapter {
       }
     }
 
+    const params={title:resolvedDraft?.title,price:resolvedDraft?.priceCents/100,description:resolvedDraft?.description,location:resolvedDraft?.location,photos:resolvedDraft?.photos,condition:resolvedDraft?.condition??product?.condition,brand:resolvedDraft?.brand??product?.brand,category:resolvedDraft?.category??product?.category};
+    let discovered=false,procedureSource=null,learnedIR=null,wizardPrelude=null,learningMemory=this.publishProcedureMemory;
+    if(this.platform.id!=='lab'&&!skill?.steps?.length){
+      if(!this.operationAuthorizationPolicy(this.platform.id,'prepareForm').allowed||!this.operationAuthorizationPolicy(this.platform.id,'uploadPhotos').allowed)return {status:'assisted_required',reason:'Preparação ou fotos não habilitadas.'};
+      const hasCommit=(await Promise.all(PUBLISH_COMMIT_LABELS.map(name=>page.getByRole('button',{name,exact:true}).count()))).some(Boolean);
+      skill=hasCommit?await this.publishProcedureMemory.lookup(page,this.platform.id,params).catch(()=>null):null;
+        procedureSource=skill?(skill.rollbackRevision?'learned-rollback':'learned'):'discovered';
+      skill??=await discoverPublishProcedure(page,this.platform.id,params).catch(()=>null);
+      if(!skill&&typeof beforeCommit==='function'&&approved&&validatedAdapter&&complianceApproved&&livePublishingEnabled&&Array.isArray(homologatedOperations)&&['publish','uploadPhotos'].every(o=>homologatedOperations.includes(o))&&validatePublishInputs(params,path.join(this.dataDir,'uploads'))){
+        const wizard=await advanceCategoryPrelude(page,this.platform.id,params,{authorized:()=>['prepareForm','uploadPhotos','publish'].every(op=>this.operationAuthorizationPolicy(this.platform.id,op).allowed),compileFinal:prelude=>this.publishWizardMemory.lookup(page,this.platform.id,params,prelude)}).catch(()=>null);
+        if(wizard){skill=wizard.skill;procedureSource=wizard.source;wizardPrelude=wizard.prelude;learningMemory=this.publishWizardMemory;}
+      }
+      discovered=isDiscoveredProcedure(skill);
+      if(!discovered)return {status:'assisted_required',reason:'Formulário não reconhecido integralmente; nenhuma publicação iniciada.'};
+    }
     if (skill?.steps?.length) {
-      const params={title:resolvedDraft?.title,price:resolvedDraft?.priceCents/100,description:resolvedDraft?.description,location:resolvedDraft?.location,photos:resolvedDraft?.photos};
       const authorizedPublish=this.platform.id!=='lab' && validatePublishProcedure({platform:this.platform.id,skill,params,
         authorization:{approved,validatedAdapter,complianceApproved,livePublishingEnabled,homologatedOperations},
-        uploadsDir:path.join(this.dataDir,'uploads')});
+        uploadsDir:path.join(this.dataDir,'uploads'),discovered});
       if(this.platform.id!=='lab' && (!authorizedPublish||typeof beforeCommit!=='function')) return {status:'assisted_required',reason:'Procedimento de publicação/upload não validado ou sem registro de commit.'};
+      if(discovered)learnedIR=await learningMemory.capture(page,this.platform.id,skill,wizardPrelude).catch(()=>null);
       const replayResult = await replaySteps(page, {
         platform: this.platform.id,
         steps: skill.steps,
@@ -787,9 +838,10 @@ export class MarketplaceAdapter {
           description: resolvedDraft?.description ?? '',
           location: resolvedDraft?.location ?? '',
           photos: resolvedDraft?.photos ?? [],
+          condition:params.condition,brand:params.brand,category:params.category,
         },
         engine: this.engine,
-        authorizedPublish,beforeCommit,
+        authorizedPublish,beforeCommit:discovered?async()=>{if(!['prepareForm','uploadPhotos','publish'].every(op=>this.operationAuthorizationPolicy(this.platform.id,op).allowed)||!await verifyDiscoveredValues(page,this.platform.id,skill,params))throw Error('Formulário alterado antes da publicação.');await beforeCommit();}:beforeCommit,
       });
       if (replayResult.status !== 'replayed') return replayResult;
     } else {
@@ -813,8 +865,10 @@ export class MarketplaceAdapter {
       };
     }
 
+    if(learnedIR){try{learningMemory.remember(learnedIR,evidence);}catch{/* learning must not change a confirmed effect */}}
     return {
       status: 'published',
+      ...(procedureSource?{procedureSource}:{}),
       platform: this.platform.id,
       listingId: evidence.listingId,
       listingUrl: evidence.listingUrl,
@@ -827,6 +881,8 @@ export class MarketplaceAdapter {
    */
   // Read-only extraction. Never infer active state or manufacture an ID.
   async collectListingEvidence(page) {
+    const policy=this.operationAuthorizationPolicy(this.platform.id,'listListings');
+    if(!policy.allowed)throw new Error(policy.reason);
     const expected=new URL(this.platform.sellingUrl);
     const actual=new URL(page.url());
     if (actual.hostname!==expected.hostname || actual.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,'')) return [];
@@ -840,6 +896,8 @@ export class MarketplaceAdapter {
   }
 
   async listListings({ page = null } = {}) {
+    const policy=this.operationAuthorizationPolicy(this.platform.id,'listListings');
+    if(!policy.allowed)throw new Error(policy.reason);
     if (!page) {
       throw new Error('Página do navegador é obrigatória para listar anúncios.');
     }
@@ -887,6 +945,11 @@ export class MarketplaceAdapter {
     homologatedOperations = null,
     fallbackToAssisted = false,
   } = {}) {
+    const platformPolicy=this.operationAuthorizationPolicy(this.platform.id,'editListing');
+    if(!platformPolicy.allowed){
+      if(fallbackToAssisted)return {status:'assisted_required',operation:'editListing',reason:platformPolicy.reason};
+      throw new Error(platformPolicy.reason);
+    }
     if (
       !this.isOperationHomologated('editListing', {
         approved,
@@ -953,6 +1016,11 @@ export class MarketplaceAdapter {
     homologatedOperations = null,
     fallbackToAssisted = false,
   } = {}) {
+    const platformPolicy=this.operationAuthorizationPolicy(this.platform.id,'updateAvailability');
+    if(!platformPolicy.allowed){
+      if(fallbackToAssisted)return {status:'assisted_required',operation:'updateAvailability',reason:platformPolicy.reason};
+      throw new Error(platformPolicy.reason);
+    }
     if (!['active', 'paused', 'sold'].includes(availability)) {
       throw new Error(`Disponibilidade inválida: ${availability}`);
     }
@@ -1025,6 +1093,11 @@ export class MarketplaceAdapter {
     homologatedOperations = null,
     fallbackToAssisted = false,
   } = {}) {
+    const platformPolicy=this.operationAuthorizationPolicy(this.platform.id,'readInbox');
+    if(!platformPolicy.allowed){
+      if(fallbackToAssisted)return {status:'assisted_required',operation:'readInbox',reason:platformPolicy.reason,threads:[]};
+      throw new Error(platformPolicy.reason);
+    }
     if (
       !this.isOperationHomologated('readInbox', {
         approved,
@@ -1077,6 +1150,11 @@ export class MarketplaceAdapter {
     homologatedOperations = null,
     fallbackToAssisted = false,
   } = {}) {
+    const platformPolicy=this.operationAuthorizationPolicy(this.platform.id,'sendMessage');
+    if(!platformPolicy.allowed){
+      if(fallbackToAssisted)return {status:'assisted_required',operation:'sendMessage',reason:platformPolicy.reason};
+      throw new Error(platformPolicy.reason);
+    }
     if (
       !this.isOperationHomologated('sendMessage', {
         approved,

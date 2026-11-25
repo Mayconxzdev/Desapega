@@ -219,15 +219,16 @@ export async function checkNetworkAndDns({ timeoutMs = 1200 } = {}) {
  * O resultado é cacheado por 60s para evitar reabrir o navegador a cada polling da UI.
  */
 export async function testBrowserLaunch({ dataDir, browsers, force = false } = {}) {
-  if (!force && cachedBrowserLaunch && Date.now() - cachedBrowserLaunch.checkedAt < BROWSER_LAUNCH_CACHE_MS) {
+  const probeKey=path.resolve(dataDir);
+  if (!force && cachedBrowserLaunch?.key===probeKey && Date.now() - cachedBrowserLaunch.checkedAt < BROWSER_LAUNCH_CACHE_MS) {
     return cachedBrowserLaunch.result;
   }
 
   let result = { ok: false, channel: null, error: 'Playwright indisponível' };
   try {
     const { chromium } = require('playwright');
-    const probeProfileDir = path.join(path.resolve(dataDir), 'profiles', '_diag_probe');
-    fs.mkdirSync(probeProfileDir, { recursive: true, mode: 0o700 });
+    const probeRoot = path.join(probeKey, 'profiles');
+    fs.mkdirSync(probeRoot, { recursive: true, mode: 0o700 });
 
     const channels = [];
     if (browsers?.chrome) channels.push('chrome');
@@ -237,6 +238,7 @@ export async function testBrowserLaunch({ dataDir, browsers, force = false } = {
 
     for (const channel of channels) {
       let context = null;
+      const probeProfileDir=fs.mkdtempSync(path.join(probeRoot,'_diag_probe-'));
       try {
         context = await chromium.launchPersistentContext(probeProfileDir, {
           ...(['brave','opera','vivaldi'].includes(channel) ? {executablePath:browsers[channel]} : channel ? {channel} : {}),
@@ -252,13 +254,14 @@ export async function testBrowserLaunch({ dataDir, browsers, force = false } = {
         result = { ok: false, channel: channel || 'chromium', error: err?.message || 'launch_failed' };
       } finally {
         if (context) await context.close().catch(() => {});
+        try{fs.rmSync(probeProfileDir,{recursive:true,force:true,maxRetries:2,retryDelay:100});}catch{}
       }
     }
   } catch (err) {
     result = { ok: false, channel: null, error: err?.message || 'playwright_load_failed' };
   }
 
-  cachedBrowserLaunch = { checkedAt: Date.now(), result };
+  cachedBrowserLaunch = { key:probeKey, checkedAt: Date.now(), result };
   return result;
 }
 

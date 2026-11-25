@@ -18,6 +18,11 @@ export async function verifyReplayTarget(locator,step){
   return ['button','a'].includes(tag)||['button','option','menuitem','tab','radio','checkbox'].includes(el.getAttribute('role'))||tag==='input'&&['button','checkbox','radio'].includes(type);
  },{kind:step.kind,critical:Boolean(step.critical)})===true;}catch{return false;}
 }
+// Resolve a seller-supplied native option without fuzzy matching or guessing.
+export async function resolveExplicitOptionLabel(locator,value){
+ if(typeof value!=='string'||!value.trim()||value.length>120||await locator.count()!==1)return null;
+ try{return await locator.evaluate((el,value)=>{const norm=s=>String(s).normalize('NFC').replace(/\s+/g,' ').trim().toLocaleLowerCase('pt-BR');const matches=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));return el.tagName==='SELECT'&&!el.multiple&&matches.length===1&&Boolean(matches[0].value)&&!matches[0].disabled&&!matches[0].hidden&&!matches[0].closest('optgroup[disabled]')?matches[0].label:null;},value);}catch{return null;}
+}
 export async function verifyReplayResult(locator,step,value){
  if(typeof locator?.evaluate!=='function'||await locator.count()!==1)return false;
  try{return await locator.evaluate((el,{kind,input,value})=>{
@@ -30,7 +35,11 @@ export async function verifyReplayResult(locator,step,value){
    }
    return clean(actual)===clean(value);
   }
-  if(kind==='select')return Array.from(el.selectedOptions||[],o=>clean(o.label)).includes(clean(value));
+  if(kind==='select'){
+   const norm=s=>clean(s).normalize('NFC').toLocaleLowerCase('pt-BR');
+   const matched=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));
+   return el.tagName==='SELECT'&&!el.multiple&&matched.length===1&&Boolean(matched[0].value)&&matched[0].selected&&!matched[0].disabled&&!matched[0].hidden&&!matched[0].closest('optgroup[disabled]');
+  }
   if(kind==='upload'){
    const expected=value.map(file=>String(file).split(/[\\/]/).pop()).sort();const actual=Array.from(el.files||[],f=>f.name).sort();
    return expected.length===actual.length&&expected.every((name,i)=>name===actual[i]);

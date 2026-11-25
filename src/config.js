@@ -13,12 +13,9 @@ export function isPackagedApp() {
   if (process.env.TAURI_ENV_PLATFORM || process.pkg) {
     return true;
   }
-  const execPath = (process.execPath || '').toLowerCase();
-  return (
-    execPath.includes('\\program files') ||
-    execPath.includes('\\appdata\\local\\programs') ||
-    execPath.includes('\\desapega\\')
-  );
+  // The Tauri launcher explicitly sets DESAPEGA_PACKAGED. A normal Node.js
+  // installation in Program Files (or a developer checkout) is not packaging.
+  return false;
 }
 
 /**
@@ -117,8 +114,15 @@ export function createConfig(overrides = {}) {
     localMcpEnabled: parseBoolFlag(overrides.localMcpEnabled ?? process.env.DESAPEGA_LOCAL_MCP, false),
     externalObserversEnabled: parseBoolFlag(overrides.externalObserversEnabled ?? process.env.DESAPEGA_EXTERNAL_OBSERVERS, false),
     extensionObserverEnabled: parseBoolFlag(overrides.extensionObserverEnabled ?? process.env.DESAPEGA_EXTENSION_OBSERVER, true),
+    // Internal runtime controls; no external environment switch can shorten polling.
+    disableBackgroundWorker: overrides.disableBackgroundWorker === true,
+    disableAutoRestore: overrides.disableAutoRestore === true,
+    workerIntervalMs: Number.isSafeInteger(overrides.workerIntervalMs) && overrides.workerIntervalMs >= 50 && overrides.workerIntervalMs <= 60000 ? overrides.workerIntervalMs : 3000,
+    syncInboxIntervalMs: Number.isSafeInteger(overrides.syncInboxIntervalMs) && overrides.syncInboxIntervalMs >= 1000 && overrides.syncInboxIntervalMs <= 600000 ? overrides.syncInboxIntervalMs : 45000,
     packaged: isPackagedApp(),
     livePublishingEnabled,
+    marketplaceAuthorizationFile: overrides.marketplaceAuthorizationFile ?? process.env.DESAPEGA_PLATFORM_AUTHORIZATION_FILE ?? null,
+    olxApiConfigFile: overrides.olxApiConfigFile ?? process.env.DESAPEGA_OLX_API_CONFIG_FILE ?? null,
   };
 }
 

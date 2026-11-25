@@ -23,6 +23,7 @@ export class RecoveryCoordinator {
   const score=s=>{const h=this.stats.get(key(s));return h?(h.successes+1)/(h.attempts+2)-Math.min(h.meanMs/10000,.25):.5;};
   const ordered=[...strategies].filter(s=>typeof s.id==='string'&&/^[a-z0-9_-]{1,64}$/i.test(s.id)).sort((a,b)=>a.tier-b.tier||score(b)-score(a));
   const deadline=performance.now()+clamp(context.budgetMs??this.budgetMs,1,60000,15000);
+  if(context.cooperative===true&&typeof context.identify==='function')return this.resolveReadOnlyGroups(ordered,context,key,deadline);
   try{
    for(const strategy of ordered){
     if(strategy.eligible&&!strategy.eligible(context))continue;
@@ -46,6 +47,41 @@ export class RecoveryCoordinator {
     if(!this.stats.has(id)&&this.stats.size>=256)this.stats.delete(this.stats.keys().next().value);
     this.stats.set(id,stats);
     if(result)return {...result,executor:strategy.id};
+   }
+   return null;
+  }finally{this.persist();}
+ }
+ // Bounded parallel observation; never invoke this for mutations. Same-tier specialists
+ // corroborate the actual target, not just textual selector equality.
+ async resolveReadOnlyGroups(ordered,context,key,deadline){
+  try{
+   for(let i=0;i<ordered.length;){
+    const tier=ordered[i].tier,group=[];
+    while(i<ordered.length&&ordered[i].tier===tier&&group.length<2){const s=ordered[i++];if(s.eligible&&!s.eligible(context))continue;const h=this.stats.get(key(s));if(h?.retryAt>this.clock()&&h.retryAt-this.clock()<=300000)continue;group.push(s);}
+    if(!group.length)continue;
+    const remaining=Math.floor(deadline-performance.now());if(remaining<1)break;
+    if(context.beforeAttempt)await bounded(()=>context.beforeAttempt(group.map(s=>s.id).join('+')),Math.min(remaining,2000));
+    const results=await Promise.all(group.map(async s=>{
+     const id=key(s),stats=this.stats.get(id)||clean(),started=this.clock();let result=null,identity=null,error=null;
+     try{const ms=Math.min(clamp(s.timeoutMs??this.strategyTimeoutMs,1,60000,3000),Math.floor(deadline-performance.now()));if(ms<1)throw Object.assign(Error('Budget exhausted'),{code:'EXECUTOR_TIMEOUT'});
+      const observed=await bounded(async signal=>{const c=await s.resolve({...context,signal});if(signal.aborted||!c||typeof c.locator?.count!=='function'||await c.locator.count()!==1)return null;const identity=await context.identify(c);return !signal.aborted&&typeof identity==='string'&&identity.length>0?{candidate:c,identity}:null;},ms);
+      result=observed?.candidate??null;identity=observed?.identity??null;stats.consecutiveFailures=0;stats.retryAt=0;
+     }catch(e){error=e;stats.failures++;stats.consecutiveFailures++;if(e?.code==='EXECUTOR_TIMEOUT')stats.timeouts++;if(stats.consecutiveFailures>=3)stats.retryAt=this.clock()+Math.min(300000,30000*2**Math.min(3,stats.consecutiveFailures-3));}
+     stats.attempts++;stats.meanMs+=(Math.max(0,this.clock()-started)-stats.meanMs)/stats.attempts;stats.lastAt=this.clock();
+     return {id,stats,result,identity,error,executor:s.id};
+    }));
+    const fatal=results.find(r=>['SECURITY_CHALLENGE','PERMISSION_DENIED'].includes(r.error?.code));
+    const matches=results.filter(r=>r.result),conflict=new Set(matches.map(r=>r.identity)).size>1;
+    // Check the page again after observations; a navigation or drift cannot authorize a stale target.
+    if(fatal)throw fatal.error;
+    if(context.beforeAttempt)await bounded(()=>context.beforeAttempt('cooperative-verification'),Math.max(1,Math.min(2000,Math.floor(deadline-performance.now()))));
+    let verified=[];
+    if(!conflict&&matches.length&&performance.now()<deadline){
+     verified=await bounded(async signal=>{const list=[];for(const r of matches){if(signal.aborted)return [];if(await context.identify(r.result)===r.identity)list.push(r);}return list;},Math.max(1,Math.floor(deadline-performance.now()))).catch(()=>[]);
+    }
+    for(const r of results){if(verified.includes(r))r.stats.successes++;if(!this.stats.has(r.id)&&this.stats.size>=256)this.stats.delete(this.stats.keys().next().value);this.stats.set(r.id,r.stats);}
+    if(conflict){context.onConflict?.();return null;}
+    if(verified.length===matches.length&&verified.length){const first=verified[0];return {...first.result,executor:first.executor,contributors:verified.map(r=>r.executor)};}
    }
    return null;
   }finally{this.persist();}

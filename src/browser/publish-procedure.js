@@ -5,8 +5,8 @@ import {isAllowedUrl} from '../platforms/registry.js';
 
 const commitLabel=/^(publicar(?: anúncio)?|anunciar(?: grátis)?|enviar anúncio|publish(?: listing)?|post(?: listing)?)$/iu;
 const forbidden=/(impulsion|turbin|destac|plano pago|checkout|pagamento|payment|senha|password|excluir|delete|comprar)/iu;
-export function validatePublishProcedure({platform,skill,params,authorization,uploadsDir}){
- if(!['olx','facebook'].includes(platform)||skill?.platform!==platform||skill?.operation!=='publish'||skill?.status!=='reviewed') return false;
+export function validatePublishProcedure({platform,skill,params,authorization,uploadsDir,discovered=false}){
+ if(!['olx','facebook'].includes(platform)||skill?.platform!==platform||skill?.operation!=='publish'||!(skill?.status==='reviewed'||discovered===true&&skill?.status==='discovered')) return false;
  if(!authorization?.approved||!authorization?.validatedAdapter||!authorization?.complianceApproved||!authorization?.livePublishingEnabled||
     !Array.isArray(authorization.homologatedOperations)||!['publish','uploadPhotos'].every(x=>authorization.homologatedOperations.includes(x))) return false;
  const steps=skill.steps;
@@ -25,7 +25,11 @@ export function validatePublishProcedure({platform,skill,params,authorization,up
    if(step.kind==='click'&&i!==steps.length-1&&commitLabel.test(String(s.name||s.label||'').trim())) return false;
    if((step.kind==='fill'&&['title','price','description'].includes(step.input))||(step.kind==='upload'&&step.input==='photos')) required.delete(step.input);
  }
- if(required.size||!params.title||!params.description||!(Number(params.price)>0)||!Array.isArray(params.photos)||!params.photos.length||params.photos.length>20) return false;
+ return required.size===0&&validatePublishInputs(params,uploadsDir);
+}
+// Shared by discovery prelude and final commit; do not mutate an invalid draft.
+export function validatePublishInputs(params,uploadsDir){
+ if(!params?.title||!params.description||!Number.isFinite(Number(params.price))||!(Number(params.price)>0)||!Array.isArray(params.photos)||!params.photos.length||params.photos.length>20) return false;
  if(!uploadsDir) return false;
  const root=path.resolve(uploadsDir);
  return params.photos.every(f=>typeof f==='string'&&path.isAbsolute(f)&&path.dirname(path.resolve(f))===root&&/^[a-f0-9-]{36}\.(jpg|png|webp)$/i.test(path.basename(f))&&fs.existsSync(f)&&fs.lstatSync(f).isFile()&&!fs.lstatSync(f).isSymbolicLink());

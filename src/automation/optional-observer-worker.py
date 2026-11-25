@@ -24,7 +24,7 @@ def validate(req):
         raise ValueError("Invalid observer request")
     proxy = req.get("ollamaBaseUrl")
     parsed_proxy = urllib.parse.urlparse(proxy) if isinstance(proxy, str) else None
-    if not parsed_proxy or parsed_proxy.scheme != "http" or parsed_proxy.hostname != "127.0.0.1" or not parsed_proxy.port or parsed_proxy.port == 11434 or parsed_proxy.path not in ("", "/") or parsed_proxy.username or parsed_proxy.password or parsed_proxy.query or parsed_proxy.fragment:
+    if not parsed_proxy or parsed_proxy.scheme != "http" or parsed_proxy.hostname != "127.0.0.1" or not parsed_proxy.port or parsed_proxy.port in (11434, 11435) or parsed_proxy.path not in ("", "/") or parsed_proxy.username or parsed_proxy.password or parsed_proxy.query or parsed_proxy.fragment:
         raise ValueError("Invalid verified runtime broker")
     model = req.get("model")
     if not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9._-]*", model) or "cloud" in model.lower():

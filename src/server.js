@@ -1,7 +1,10 @@
+import {setupReadiness} from './setup-readiness.js';
 import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from './runtime/local-http.js';
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
+import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
 import http from 'node:http';
+import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +20,8 @@ import { compileBrowserLearnSkill, importBrowserLearnWorkflow } from './integrat
 import { WorkerQueue, workAll } from './worker.js';
 import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
+import { createMarketplaceAutomationPolicy } from './platforms/automation-policy.js';
+import {OlxWorkerTransport} from './platforms/olx-worker-transport.js';
 import { SALES_POLICY, getEffectivePolicy } from './policy.js';
 import { CAPABILITIES, HybridAutomationEngine } from './automation/router.js';
 import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
@@ -28,8 +33,9 @@ import { createProvisioner } from './provisioner.js';
 import { AiRouter } from './ai/router.js';
 import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
-import {decideOffer} from './sales/approval-runtime.js';
+import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
+import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
@@ -117,6 +123,10 @@ export function createApplication(config = appConfig(), deps = {}) {
   const bootSecret = takeBootSecret();
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
+  const browserPolicy=createMarketplaceAutomationPolicy({config,store});
+  const olxTransport=deps.olxTransport??new OlxWorkerTransport({store,config});
+  // OAuth is a distinct, scoped transport; browser policy remains unchanged.
+  const operationAuthorizationPolicy=(platform,operation)=>{const browser=browserPolicy(platform,operation);return browser.allowed?browser:platform==='olx'&&olxTransport.supports(operation)?{allowed:true,mode:'official-api'}:browser;};
   loadLabControls(config,store);
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
   const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter, store });
@@ -138,14 +148,30 @@ export function createApplication(config = appConfig(), deps = {}) {
     if (!adapterCache.has(platformId)) {
       adapterCache.set(
         platformId,
-        new MarketplaceAdapter(platformId, { config, security, store, engine, dataDir: config.dataDir }),
+        new MarketplaceAdapter(platformId, { config, security, store, engine, dataDir: config.dataDir, operationAuthorizationPolicy:browserPolicy }),
       );
     }
     return adapterCache.get(platformId);
   };
 
+  const isLiveMarketplaceEnabled=()=>{
+    if(!config.livePublishingEnabled)return false;
+    const homologations=store.getSetting('homologation.platforms',{})||{};
+    return ['olx','facebook'].some(platform=>{
+      if(store.getAccount(platform)?.status!=='connected')return false;
+      const operations=homologations[platform]?.homologatedOperations;
+      return Array.isArray(operations)&&operations.some(operation=>
+        ['publish','readInbox','sendMessage','editListing','updateAvailability','uploadPhotos'].includes(operation)&&
+        operationAuthorizationPolicy(platform,operation).allowed);
+    });
+  };
+
   // Authorization comes from the local approved configuration, never from arbitrary job payload.
   const runOperation = async (job, operation, input = {}) => {
+    if(job.platform!=='lab'){
+      const policy=browserPolicy(job.platform,operation);
+      if(!policy.allowed)return {status:'assisted_required',blocked:true,reason:policy.reason,reasonCode:policy.reasonCode};
+    }
     const adapter = getAdapter(job.platform);
     const saved = store.getAccountSession(job.platform);
     const ops = store.getSetting('homologation.platforms', {})?.[job.platform]?.homologatedOperations;
@@ -163,25 +189,31 @@ export function createApplication(config = appConfig(), deps = {}) {
   };
 
   const workerHandlers = {
+    canPublishWithoutSkill(product,draft){return (draft.platform==='olx'&&olxTransport.canPublish(product,draft))||['olx','facebook'].includes(draft.platform)&&['prepareForm','uploadPhotos','publish'].every(op=>browserPolicy(draft.platform,op).allowed);},
     async verifyOperation(job) {
+      if(job.platform==='olx'&&config.livePublishingEnabled){const apiResult=await olxTransport.verify(job);if(apiResult!==null)return apiResult;}
       if(job.platform==='lab')return {verified:false};
       const operation={'publish-listing':'publish','reply-buyer':'sendMessage','update-listing':'updateAvailability','edit-listing':'editListing'}[job.kind];
       if(!operation)return {verified:false};
+      const policy=browserPolicy(job.platform,operation);
+      if(!policy.allowed)return {verified:false,reason:policy.reason};
       const ops=store.getSetting('homologation.platforms',{})?.[job.platform]?.homologatedOperations;
       if(!config.livePublishingEnabled||!ops?.includes(operation)||store.getAccount(job.platform)?.status!=='connected')return {verified:false};
       const evidence=store.listEvidence({entityType:'job',entityId:job.id,limit:100});
-      const commit=evidence.find(e=>e.action==='commit-started');
+      const commit=store.getJobCommit(job)??(!evidence.some(e=>e.action==='commit-started'&&Number.isSafeInteger(e.details?.attempt))&&job.attempts===1?evidence.find(e=>e.action==='commit-started'&&e.details?.attempt===undefined):null);
       if(!commit)return {verified:false};
       const opts={storageStatePath:store.getAccountSession(job.platform)?.storageStatePath,authorization:{livePublishingEnabled:true,homologatedOperations:ops}};
       if(operation==='publish'){
-        const proof=evidence.find(e=>e.action==='publish-listing'&&e.details?.externalUrl);
+        const proof=evidence.find(e=>e.action==='publish-listing'&&e.details?.externalUrl&&(e.details?.attempt===job.attempts||(commit.details?.attempt===undefined&&job.attempts===1&&e.details?.attempt===undefined)));
         if(!proof||!commit.details?.title||!Number.isSafeInteger(commit.details?.priceCents))return {verified:false};
         Object.assign(opts,{listingUrl:proof.details.externalUrl,title:commit.details.title,priceCents:commit.details.priceCents});
       }else if(operation==='sendMessage'){
         const conv=store.getConversation(job.payload?.conversationId);
         const listing=conv?.listingId?store.getListing(conv.listingId):null;
         if(!conv||!listing||conv.platform!==job.platform||listing.platform!==job.platform||listing.productId!==job.productId)return {verified:false};
-        Object.assign(opts,{threadId:conv.externalId,listingUrl:listing.externalUrl,sourceMessageId:job.payload?.sourceMessageId,text:job.payload?.body});
+        const previousReply=previousFactReply(store,job);
+        if(job.payload?.priorReplyJobId&&!previousReply)return {verified:false};
+        Object.assign(opts,{threadId:conv.externalId,listingUrl:listing.externalUrl,sourceMessageId:job.payload?.sourceMessageId,text:job.payload?.body,previousReply});
       }else{
         const listing=store.getListing(job.payload?.listingId);
         if(!listing||listing.platform!==job.platform||listing.productId!==job.productId)return {verified:false};
@@ -196,16 +228,24 @@ export function createApplication(config = appConfig(), deps = {}) {
       if (skill && (skill.platform !== job.platform || skill.operation !== 'publish' || skill.status !== 'reviewed')) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
-      return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,
-        beforeCommit:async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents}});}});
+      const beforeCommit=async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.beginJobCommit(job,{listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents});};
+      if(job.platform==='olx'&&config.livePublishingEnabled&&!browserPolicy('olx','publish').allowed&&store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes('uploadPhotos')){const apiResult=await olxTransport.publish(job,{product,draft,beforeCommit});if(apiResult!==null)return apiResult;}
+      // Browser fallback is allowed only before any API commit and under its own scoped policy.
+      if(!browserPolicy(job.platform,'publish').allowed)return {status:'assisted_required',reason:'Nenhum transporte de publicação configurado para este aparelho.'};
+      return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit});
     },
     async syncInbox(job) {
+      if(!inboxJobCurrent(store,config,job))return {status:'assisted_required',reason:'Escopo ou inventário da leitura mudou.'};
       const result = await runOperation(job,'readInbox');
+      store.assertJobLease(job);
+      if(!inboxJobCurrent(store,config,job)||job.platform!=='lab'&&!browserPolicy(job.platform,'readInbox').allowed)return {status:'assisted_required',reason:'Autorização ou sessão mudou durante a leitura.'};
       if (result?.status) return result;
       if(job.platform!=='lab' && result?.verified!==true) return {status:'assisted_required',reason:'Caixa de entrada ainda sem prova de leitura.'};
       const threads = Array.isArray(result?.threads) ? result.threads : [];
       let synced = 0;
       for (const msg of threads) {
+        store.assertJobLease(job);
+        if(!inboxJobCurrent(store,config,job)||job.platform!=='lab'&&!browserPolicy(job.platform,'readInbox').allowed)return {status:'assisted_required',reason:'Escopo da leitura mudou durante o processamento.'};
         if (!msg.productId || !msg.conversationExternalId || !msg.messageExternalId || !msg.text) continue;
         const outcome = await negotiation.processIncomingBuyerMessage({
           platform:job.platform,conversationExternalId:msg.conversationExternalId,
@@ -224,28 +264,34 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
       if(job.payload?.automatic&&job.platform!=='lab'&&!getEffectivePolicy(store).autoReplyEnabled)return {status:'assisted_required',reason:'Atendimento automático desativado pelo vendedor.'};
       const sourceMessageId=job.payload?.sourceMessageId;
-      if(job.payload?.approvalId){const approval=store.getApproval(job.payload.approvalId);if(!approval||!['approved','rejected'].includes(approval.status)||approval.conversationId!==conv?.id)return {status:'assisted_required',reason:'Decisão do vendedor não confirmada.'};}
+      const quoteCurrent=()=>{const counter=job.payload?.sellerCounterCents;const quote=job.payload?.negotiationQuoteCents??counter;if(quote===undefined)return true;const product=store.getProduct(job.productId),current=conv?.listingId?store.getListing(conv.listingId):null;const price=current?.data?.priceCents??product?.priceCents;return Boolean(conv&&product)&&Number.isSafeInteger(quote)&&quote>0&&(Number.isSafeInteger(product.minPriceCents)&&product.minPriceCents>0?quote>=product.minPriceCents:counter!==undefined)&&quote<=price&&quote<=product.priceCents&&store.listMessages(conv.id,500).filter(m=>m.direction==='inbound').at(-1)?.externalId===sourceMessageId;};
+      if(!factReplyCurrent(store,job))return {status:'assisted_required',reason:'Informação do vendedor substituída.'};
+      if(!quoteCurrent())return {status:'assisted_required',reason:'Proposta de preço substituída ou fora da faixa vigente.'};
+      if(!approvalReplyCurrent(store,job))return {status:'assisted_required',reason:'Decisão do vendedor substituída ou não confirmada.'};
       try{validateOutboundText(job.payload?.body??job.payload?.text);}catch(e){return {status:'assisted_required',reason:e.message};}
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
-      return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,
+      const previousReply=previousFactReply(store,job);
+      if(job.payload?.priorReplyJobId&&!previousReply)return {status:'assisted_required',reason:'Envio anterior não confirmado.'};
+      return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
         listingUrl:listing?.externalUrl,sourceMessageId,text:job.payload?.body ?? job.payload?.text ?? '',
-        beforeCommit:async()=>{if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,conversationId:conv?.id}});}});
+        beforeCommit:async()=>{if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});}});
     },
     async editListing(job){
       const listing=store.getListing(job.payload?.listingId);
       if(!listing?.externalUrl||!editJobCurrent(store,job))return {status:'assisted_required',reason:'Edição não corresponde à solicitação atual.'};
-      return runOperation(job,'editListing',{listingId:listing.id,listingUrl:listing.externalUrl,patch:job.payload.patch,beforeCommit:async()=>{if(!editJobCurrent(store,job))throw Error('Edição substituída.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{listingId:listing.id}});}});
+      return runOperation(job,'editListing',{listingId:listing.id,listingUrl:listing.externalUrl,patch:job.payload.patch,beforeCommit:async()=>{if(!editJobCurrent(store,job))throw Error('Edição substituída.');store.beginJobCommit(job,{listingId:listing.id});}});
     },
     async updateListing(job) {
       const listing=store.getListing(job.payload?.listingId);
       if(job.platform!=='lab'&&(!listing||listing.platform!==job.platform||listing.productId!==job.productId||!listing.externalUrl))return {status:'assisted_required',reason:'Anúncio externo não identificado.'};
       if(!availabilityJobCurrent(store,job))return {status:'assisted_required',reason:'Solicitação de disponibilidade substituída.'};
       return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,
-        beforeCommit:async()=>{if(!availabilityJobCurrent(store,job))throw Error('Solicitação substituída antes da confirmação.');store.recordEvidence({entityType:'job',entityId:job.id,action:'commit-started',status:'awaiting_verification',details:{platform:job.platform,listingId:listing?.id}});}});
+        beforeCommit:async()=>{if(!availabilityJobCurrent(store,job))throw Error('Solicitação substituída antes da confirmação.');store.beginJobCommit(job,{listingId:listing?.id});}});
     },
   };
 
-  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications });
+  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy });
+  const workerConcurrency=()=>engine.hardwareProfile?.maxConcurrentBrowsers>=2&&os.freemem()>=2500*1024**2?2:1;
   const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications });
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
 
@@ -368,7 +414,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, {
             ok: true,
             version: '0.2.1',
-            mode: config.livePublishingEnabled ? 'live-enabled' : 'draft-only',
+            mode: isLiveMarketplaceEnabled() ? 'live-enabled' : 'draft-only',
             date: new Date().toISOString(),
           });
         }
@@ -383,7 +429,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             platforms,
             capabilities: CAPABILITIES,
             policy: SALES_POLICY,
-            livePublishingEnabled: Boolean(config.livePublishingEnabled),
+            livePublishingEnabled: isLiveMarketplaceEnabled(),
             whatsapp: whatsapp.getStatus(),
             telegram: telegram.getStatus(),
             worker: worker.getStatus(),
@@ -403,7 +449,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/integrations/status') {
           const registry=aiRouter.registry;
           const model=registry?.getVerifiedModel?.();
-          return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:engine.optionalObservers?.status?.()??{},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
+          return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:{...(engine.optionalObservers?.status?.()??{}),...(engine.agentBrowserObserver?{agentBrowser:engine.agentBrowserObserver.status()}: {})},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
         }
         if (route === '/api/teach/active') return json(res, 200, teach.active());
 
@@ -419,6 +465,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // Setup
+        if(route==='/api/setup/readiness')return json(res,200,setupReadiness({store,config,provisioner,whatsapp,telegram,operationAuthorizationPolicy,aiStatus:await aiRouter.getStatus({skipProbes:true})}));
         if (route === '/api/setup/status') {
           const accounts = store.listAccounts();
           const wa = whatsapp.getStatus();
@@ -447,7 +494,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         // Canais
         if (route === '/api/whatsapp/status') return json(res, 200, whatsapp.getStatus());
         if (route === '/api/telegram/status') return json(res, 200, telegram.getStatus());
-        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),livePublishingEnabled:config.livePublishingEnabled===true});
+        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),livePublishingEnabled:isLiveMarketplaceEnabled()});
 
         // Conversas e aprovações
         if (route === '/api/conversations') {
@@ -550,7 +597,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           );
         }
         if (route === '/api/jobs/run') {
-          const result = await supervisor.run('manual-worker', () => worker.processAll(30,{onProgress:()=>supervisor.progress()}));
+          const result = await supervisor.run('manual-worker', () => worker.processAll(30,{onProgress:()=>supervisor.progress(),concurrency:workerConcurrency()}));
           if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
           return json(res,200,result.value);
         }
@@ -601,7 +648,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, status);
         }
         if (route === '/api/provision/browser') {
-          const component = await provisioner.provisionBrowser(b);
+          const component = await provisioner.provisionBrowser({maxRetries:Number.isInteger(b.maxRetries)?Math.max(1,Math.min(3,b.maxRetries)):2});
           return json(res, 200, { component, status: provisioner.getStatus() });
         }
 
@@ -758,7 +805,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         if(route==='/api/sales/config'){
           if(typeof b.autoReplyEnabled!=='boolean'||!['auto','whatsapp','telegram'].includes(b.primaryChannel))throw new HttpError('Configuração comercial inválida.');
           store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel});});
-          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,livePublishingEnabled:config.livePublishingEnabled===true});
+          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,livePublishingEnabled:isLiveMarketplaceEnabled()});
         }
         // Telegram
         if (route === '/api/telegram/config') {
@@ -881,12 +928,13 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 201, backup);
         }
         if (route === '/api/backups/restore') {
-          const restored = restoreBackup(b.filePath, {
+          const result=await supervisor.run('backup-restore',()=>restoreBackup(b.filePath, {
             store,
             dataDir: config.dataDir,
             expectedSha256: b.sha256 || null,
-          });
-          return json(res, 200, restored);
+          }));
+          if(!result.accepted)throw new HttpError('Restauração bloqueada: fila em execução.',409);
+          return json(res, 200, result.value);
         }
 
         // Teach Studio: rollback e teste de skill
@@ -1006,7 +1054,7 @@ export function createApplication(config = appConfig(), deps = {}) {
                 supervisor.progress();
                 if(!worker.isPaused()) {
                   worker.promotePendingPublications?.();
-                  await worker.processAll(5,{onProgress:()=>supervisor.progress()});
+                  await worker.processAll(5,{onProgress:()=>supervisor.progress(),concurrency:workerConcurrency()});
                   if(Date.now()>=nextReconciliationAt){
                     nextReconciliationAt=Date.now()+60_000;
                     await worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()});
@@ -1023,18 +1071,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             syncTimer = setInterval(() => {
               if (worker.isPaused()) return;
               try {
-                const allowed = store.getSetting('homologation.platforms', {}) || {};
-                const connected = store.listAccounts().filter(a => a.status === 'connected' &&
-                  config.livePublishingEnabled && allowed[a.platform]?.homologatedOperations?.includes('readInbox'));
-                for (const acc of connected) {
-                  if(store.listJobs({kind:'sync-inbox',platform:acc.platform}).some(j=>['queued','running'].includes(j.status)))continue;
-                  store.addJob({
-                    platform: acc.platform,
-                    kind: 'sync-inbox',
-                    idempotencyKey: `sync-inbox:${acc.platform}:${Math.floor(Date.now() / syncIntervalMs)}`,
-                    payload: {},
-                  });
-                }
+                scheduleInboxPolls({store,config,worker,authorize:browserPolicy});
               } catch {
                 // ignora falha transitória de agendamento
               }

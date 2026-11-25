@@ -281,6 +281,8 @@ test('Adaptadores salvam sessão DPAPI, evitam duplicidade, respeitam CAPTCHA e 
     locator: () => ({ count: async () => 1, innerText: async () => 'Verify you are human' }),
   };
   const fb = createAdapter('facebook', {
+    // Synthetic challenge page: exercise challenge detection after permission check.
+    operationAuthorizationPolicy: () => ({allowed:true,mode:'synthetic-fixture'}),
     policyConfig: {
       livePublishingEnabled: true,
       approved: true,
@@ -331,15 +333,16 @@ test('Portões granulares por operação e roteamento por tipo de problema (moda
   const olxPartial = createAdapter('olx', {
     homologatedOperations: { readInbox: true, publish: false },
   });
-  assert.equal(olxPartial.capabilities().monitorInbox, true);
+  assert.equal(olxPartial.capabilities().monitorInbox, false);
   assert.equal(olxPartial.capabilities().publishLive, false);
 
   const inboxPage = {
     url: () => 'https://www.olx.com.br/chat',
     locator: () => ({ count: async () => 0 }),
   };
-  const inboxRes = await olxPartial.readInbox({ page: inboxPage });
-  assert.equal(inboxRes.platform, 'olx');
+  const inboxRes = await olxPartial.readInbox({ page: inboxPage, fallbackToAssisted:true });
+  assert.equal(inboxRes.status, 'assisted_required');
+  assert.match(inboxRes.reason,/scope chat|webhook público/i);
   assert.deepEqual(inboxRes.threads, []);
 
   const assistedPub = await olxPartial.publish({ page: inboxPage, fallbackToAssisted: true });

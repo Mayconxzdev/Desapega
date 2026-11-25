@@ -28,7 +28,7 @@ test('model activation verifies official manifest and rejects vision model witho
   return new Response('',{status:404});
  };
  const p=new LocalModelProvisioner({registry,endpoint:()=> 'http://127.0.0.1:11434',memoryMb:()=>4000,diskMb:()=>10000,runtimeOwned:async()=>true,resolveManifest:async tag=>{lookups++;return {tag,digest,sizeBytes:1000};},benchmark:async()=>({passed:true,realRuntime:true,modelId:'small:local',policyViolations:0,visionPassed:false}),managedFetcher:runtimeFetch,fetcher:runtimeFetch});
- assert.equal((await p.provision()).reason,'no_compatible_pinned_model');assert.equal(lookups,0);
+ assert.equal((await p.provision()).reason,'download_consent_required');assert.equal(lookups,0);
  assert.equal((await p.provision({allowDownload:true,requireVision:true})).reason,'benchmark_failed');assert.equal(activated,false);
  assert.equal((await p.provision({allowDownload:true})).state,'ready');assert.equal(activated,true);
 });

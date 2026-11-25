@@ -1,0 +1,12 @@
+{
+  "name": "desapega-midscene-observer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "dependencies": {
+    "@midscene/web": "1.18.2",
+    "playwright": "1.65.1"
+  }
+}

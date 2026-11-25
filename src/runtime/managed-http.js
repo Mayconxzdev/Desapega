@@ -56,6 +56,7 @@ export function createVerifiedLoopbackFetch({
   const declaredRequestLength=headers.get('content-length');
   if(declaredRequestLength!==null&&Number(declaredRequestLength)!==requestBytes)throw new Error('managed_runtime_content_length_mismatch');
   if(body!==undefined)headers.set('content-length',String(requestBytes));
+  const streamPull=init.streamResponse===true&&url.pathname==='/api/pull'&&method==='POST';
   const maxResponseBytes=responseLimit(url.pathname);
 
   return new Promise((resolve,reject)=>{
@@ -113,9 +114,39 @@ export function createVerifiedLoopbackFetch({
     if(encoding&&String(encoding).toLowerCase()!=='identity'){
      response.destroy();finish(new Error('managed_runtime_content_encoding_rejected'));return;
     }
+    const streaming=streamPull&&response.statusCode===200;
+    const limit=streaming?16*1024*1024:maxResponseBytes;
     const declaredResponseLength=Number(response.headers['content-length']);
-    if(Number.isFinite(declaredResponseLength)&&declaredResponseLength>maxResponseBytes){
+    if(Number.isFinite(declaredResponseLength)&&declaredResponseLength>limit){
      response.destroy();finish(new Error('managed_runtime_response_too_large'));return;
+    }
+    if(streaming){
+     let done=false,controller,bytes=0;
+     const finishStream=error=>{
+      if(done)return;done=true;
+      if(error){response.destroy();controller.error(error);}else controller.close();
+      cleanup();
+     };
+     const stream=new ReadableStream({
+      start(c){
+       controller=c;response.pause();
+       response.on('data',chunk=>{
+        if(done)return;
+        bytes+=chunk.length;
+        if(bytes>limit){finishStream(new Error('managed_runtime_response_too_large'));return;}
+        controller.enqueue(new Uint8Array(chunk));if(controller.desiredSize<=0)response.pause();
+       });
+       response.once('end',()=>finishStream(null));
+       response.once('aborted',()=>finishStream(new Error('managed_runtime_response_aborted')));
+       response.once('error',finishStream);response.once('close',()=>{if(!done)finishStream(new Error('managed_runtime_response_closed'));});
+       request.once('error',finishStream);
+      },
+      pull(){if(!done)response.resume();},
+      cancel(){if(!done){done=true;response.destroy();cleanup();}}
+     },{highWaterMark:65536,size:chunk=>chunk.byteLength});
+     settled=true;resolve(new Response(stream,{status:200,statusText:response.statusMessage||'',headers:responseHeaders(response.headers)}));
+     if(signal?.aborted)finishStream(abortError(signal));
+     return;
     }
     const chunks=[];let bytes=0;
     response.on('data',chunk=>{

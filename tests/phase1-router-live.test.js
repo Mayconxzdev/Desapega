@@ -54,3 +54,22 @@ test('real browser: stale cached and recorded IDs cannot redirect a price into a
  await assert.rejects(engine.resolveWithRecovery(page,{...step,healedSelector:{css:'#cachedPrice'}},{platform:'unknown'}),/não localizado/);
  assert.equal(await page.locator('#oldPrice').inputValue(),'');assert.equal(await page.locator('#cachedPrice').inputValue(),'');
 });
+
+test('real browser: cooperative router refuses same-position DOM replacement before final verification',{skip:!executable,timeout:30000},async t=>{
+ const {chromium}=require(process.env.DESAPEGA_PLAYWRIGHT_MODULE||'playwright');const browser=await chromium.launch({executablePath:executable,headless:true});t.after(()=>browser.close());const page=await browser.newPage();
+ await page.setContent('<label for="renamed">Nome do aparelho</label><input id="renamed">');
+ const engine=new HybridAutomationEngine({aiRouter:{suggestSelector(){throw Error('AI must not be called after drift');}}});
+ const actual=engine.recoveryCoordinator.resolve.bind(engine.recoveryCoordinator);let replaced=false,healed=0;
+ engine.recoveryCoordinator.resolve=async (strategies,context)=>{
+  if(!context.cooperative)return actual(strategies,context);
+  const identify=context.identify;
+  return actual(strategies,{...context,identify:async candidate=>{
+    const result=await identify(candidate);
+    if(result&&!replaced){replaced=true;await page.locator('#renamed').evaluate(el=>el.replaceWith(el.cloneNode(true)));}
+    return result;
+  }});
+ };
+ const step={kind:'fill',input:'title',selector:{css:'#missing'}};
+ await assert.rejects(engine.resolveWithRecovery(page,step,{platform:'unknown',onSkillHealed:()=>{healed++;}}),{code:'OBSERVATION_DRIFT'});
+ assert.equal(replaced,true);assert.equal(healed,0);assert.equal(step.healedSelector,undefined);assert.equal(await page.locator('#renamed').inputValue(),'');
+});

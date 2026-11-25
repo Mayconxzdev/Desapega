@@ -1,4 +1,4 @@
-import { verifyReplayTarget, verifyReplayResult } from './target-verifier.js';
+import { verifyReplayTarget, verifyReplayResult, resolveExplicitOptionLabel } from './target-verifier.js';
 import { combineChooserSteps, safeChooserDescriptor, uploadWithChooser } from './upload-executor.js';
 import { isAllowedUrl } from '../platforms/registry.js';
 import { buildLocatorCandidates, detectSecurityChallenge } from '../automation/router.js';
@@ -250,7 +250,10 @@ export async function replaySteps(
       await locator.fill(resolveTemplateValue(step, params), { timeout: 10000 });
     }
     if (step.kind === 'select') {
-      await locator.selectOption({ label: resolveTemplateValue(step, params) }, { timeout: 10000 });
+      const requested=resolveTemplateValue(step,params);
+      const label=platform==='lab'?requested:await resolveExplicitOptionLabel(locator,requested);
+      if(label===null)return {status:'assisted_required',reason:'Opção explícita inexistente ou ambígua.'};
+      if(platform==='lab'||!await verifyReplayResult(locator,step,requested))await locator.selectOption({ label }, { timeout: 10000 });
     }
     if (step.kind === 'upload') {
       if (!Array.isArray(params.photos) || !params.photos.length) {
@@ -268,6 +271,11 @@ export async function replaySteps(
     if(platform!=='lab' && ['fill','select','upload'].includes(step.kind)){
       const value=step.kind==='upload'?params.photos:resolveTemplateValue(step,params);
       if(!await verifyReplayResult(locator,step,value))return {status:'assisted_required',reason:'Resultado do campo não confirmado; não repetir automaticamente.'};
+    }
+    // Learn only after independently verified field readback, never from dry-run, critical actions or failed attempts.
+    if(['fill','select','upload'].includes(step.kind)&&typeof engine?.rememberVerifiedField==='function'){
+      const value=step.kind==='upload'?params.photos:resolveTemplateValue(step,params);
+      await engine.rememberVerifiedField(page,platform,step,locator,value);
     }
     // Persist healed selectors only after the action completed, never on failed actions or dry-run.
     if(resolved?.healed && workingStep.healedSelector && !step.critical){

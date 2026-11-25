@@ -58,41 +58,55 @@ export async function readSellerInbox({page,platform,listings,limit=10}){
  if(!verifiedThreads)return block('Nenhuma conversa vinculada de forma inequívoca a anúncio próprio.');
  return {verified:true,threads:out,verifiedThreads,unverifiedThreads:threads.length-verifiedThreads};
 }
-export async function sendVerifiedReply({page,platform,threadId,listingUrl,sourceMessageId,text,beforeCommit}){
+function anchorIndex(state,sourceMessageId,previousReply){
+ const i=state?.messages?.findIndex(m=>m.id===sourceMessageId&&m.sender==='buyer')??-1;
+ if(i<0)return -1;
+ if(previousReply==null)return i;
+ if(!validMessageId.test(previousReply.id||'')||typeof previousReply.text!=='string'||!previousReply.text||previousReply.text.length>750)return -1;
+ const next=state.messages[i+1];
+ return next?.id===previousReply.id&&next.sender==='seller'&&next.text===previousReply.text?i+1:-1;
+}
+function currentAnchor(state,listing,sourceMessageId,previousReply){
+ return Boolean(state&&state.listingUrl===listing.url&&anchorIndex(state,sourceMessageId,previousReply)===state.messages.length-1);
+}
+async function composerMatches(composer,body){
+ try{return await composer.count()===1&&await composer.isVisible()&&await composer.evaluate((el,expected)=>String(el.isContentEditable?el.innerText:el.value).trim()===expected,body);}catch{return false;}
+}
+export async function sendVerifiedReply({page,platform,threadId,listingUrl,sourceMessageId,text,previousReply=null,beforeCommit}){
  const thread=conversationUrl(platform,threadId),listing=listingIdentity(platform,listingUrl);
  const body=String(text||'').trim();
  if(!thread||!listing||!validMessageId.test(sourceMessageId||'')||!body||body.length>750||typeof beforeCommit!=='function')return block('Identidade ou conteúdo da resposta não validado.');
  const state=await openThread(page,platform,thread);
  if(!state||state.listingUrl!==listing.url)return block('Conversa ou anúncio divergente.');
- const last=state.messages.at(-1);
- if(last.id!==sourceMessageId||last.sender!=='buyer')return block('Nova mensagem ou resposta humana já observada; não repetir.');
+ if(!currentAnchor(state,listing,sourceMessageId,previousReply))return block('Nova mensagem ou resposta humana já observada; não repetir.');
  const composer=page.locator('[role="textbox"][contenteditable="true"], textarea[placeholder*="mensagem" i], textarea[aria-label*="mensagem" i]');
  if(await composer.count()!==1||!await composer.isVisible())return block('Campo de resposta ambíguo.');
  await composer.fill(body,{timeout:10000});
  const checked=await readThread(page,platform,thread);
- if(!checked||checked.listingUrl!==listing.url||checked.messages.at(-1)?.id!==sourceMessageId||(await detectSecurityChallenge(page)).detected)return block('Conversa alterada durante preparação.');
+ if(!currentAnchor(checked,listing,sourceMessageId,previousReply)||!await composerMatches(composer,body)||(await detectSecurityChallenge(page)).detected)return block('Conversa ou conteúdo alterado durante preparação.');
  const previous=new Set(state.messages.map(m=>m.id));
  await beforeCommit();
  const final=await readThread(page,platform,thread);
- if(!final||final.listingUrl!==listing.url||final.messages.at(-1)?.id!==sourceMessageId||(await detectSecurityChallenge(page)).detected)return block('Conversa mudou antes do envio.');
+ if(!currentAnchor(final,listing,sourceMessageId,previousReply)||!await composerMatches(composer,body)||(await detectSecurityChallenge(page)).detected)return block('Conversa ou conteúdo mudou antes do envio.');
  await composer.press('Enter',{timeout:10000});
  for(let i=0;i<8;i++){
   const after=await readThread(page,platform,thread);
-  const echo=after?.listingUrl===listing.url&&after.messages.find(m=>m.sender==='seller'&&m.text===body&&!previous.has(m.id));
-  if(echo)return {status:'sent',verified:true,threadId:thread,messageExternalId:echo.id};
+  const i=anchorIndex(after,sourceMessageId,previousReply);
+  const echo=after?.listingUrl===listing.url&&i>=0?after.messages[i+1]:null;
+  if(echo?.sender==='seller'&&echo.text===body&&!previous.has(echo.id))return {status:'sent',verified:true,threadId:thread,messageExternalId:echo.id};
   await new Promise(r=>setTimeout(r,500));
  }
  return {status:'awaiting_verification',verified:false,reason:'Envio sem eco com novo identificador.'};
 }
 
 /** Reconcile the effect only when the original message and exact subsequent reply are present. */
-export async function inspectVerifiedReply({page,platform,threadId,listingUrl,sourceMessageId,text}){
+export async function inspectVerifiedReply({page,platform,threadId,listingUrl,sourceMessageId,text,previousReply=null}){
  const thread=conversationUrl(platform,threadId),listing=listingIdentity(platform,listingUrl);
  const body=String(text||'').trim();
  if(!thread||!listing||!validMessageId.test(sourceMessageId||'')||!body)return {verified:false};
  const state=await openThread(page,platform,thread);
  if(!state||state.listingUrl!==listing.url)return {verified:false};
- const i=state.messages.findIndex(m=>m.id===sourceMessageId&&m.sender==='buyer');
+ const i=anchorIndex(state,sourceMessageId,previousReply);
  const reply=i>=0?state.messages[i+1]:null;
  return reply?.sender==='seller'&&reply.text===body ? {verified:true,messageExternalId:reply.id} : {verified:false};
 }

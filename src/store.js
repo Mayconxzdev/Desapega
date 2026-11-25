@@ -7,7 +7,15 @@ import { getPlatform } from './platforms/registry.js';
 import { encryptSecret, decryptSecret, redactSecrets } from './security.js';
 import { createOperation, createCapability, OPERATION_STATUSES } from './contracts.js';
 
-const CURRENT_SCHEMA_VERSION = 3;
+const CURRENT_SCHEMA_VERSION = 6;
+const EXTERNAL_JOB_KINDS=new Set(['publish-listing','reply-buyer','update-listing','edit-listing']);
+function validLeaseTime(at,ms){return Number.isSafeInteger(at)&&at>=0&&Number.isSafeInteger(ms)&&ms>=1000&&ms<=600000&&Number.isSafeInteger(at+ms);}
+const READY_DEPENDENCIES="NOT EXISTS (SELECT 1 FROM job_dependencies d LEFT JOIN jobs parent ON parent.id=d.depends_on_job_id WHERE d.job_id=jobs.id AND (parent.id IS NULL OR parent.status<>d.required_status))";
+function schedulerPriority(row,at){
+ if(at-Date.parse(row.created_at)>=300000)return -1;
+ if(row.kind==='update-listing'&&safeJsonParse(row.payload,{})?.availability==='sold')return 0;
+ return ({'reply-buyer':1,'update-listing':2,'edit-listing':3,'publish-listing':4,'prepare-listing':5,'sync-inbox':6})[row.kind]??7;
+}
 
 const baseSchema = `
 PRAGMA journal_mode=WAL;
@@ -257,6 +265,9 @@ function inflateJob(row) {
         status: row.status,
         idempotencyKey: row.idempotency_key,
         attempts: row.attempts,
+        nextAttemptAt: row.next_attempt_at ?? 0,
+        leaseToken: row.lease_token??null,
+        leaseExpiresAt: row.lease_expires_at??0,
         error: row.error,
         payload: safeJsonParse(row.payload, {}),
         createdAt: row.created_at,
@@ -546,6 +557,23 @@ export class Store {
       }
       this.db.exec(v3Schema);
     }
+    // Check inside the transaction so concurrent openers cannot race ALTER.
+    this.transaction(() => {
+      const cols=this.db.prepare('PRAGMA table_info(jobs)').all();
+      if(!cols.some(c=>c.name==='next_attempt_at'))this.db.exec('ALTER TABLE jobs ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0');
+      this.db.exec('CREATE INDEX IF NOT EXISTS jobs_ready_idx ON jobs(status,next_attempt_at,created_at)');
+      this.db.prepare('INSERT OR IGNORE INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)').run(4,'durable_retry_deadline',now());
+      this.db.exec(`CREATE TABLE IF NOT EXISTS job_dependencies (
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        depends_on_job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE RESTRICT,
+        required_status TEXT NOT NULL CHECK(required_status IN ('prepared','completed','published')),
+        PRIMARY KEY(job_id,depends_on_job_id),CHECK(job_id<>depends_on_job_id)
+      ); CREATE INDEX IF NOT EXISTS job_dependencies_parent_idx ON job_dependencies(depends_on_job_id);`);
+      this.db.prepare('INSERT OR IGNORE INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)').run(5,'immutable_job_dependencies',now());
+      if(!cols.some(c=>c.name==='lease_token'))this.db.exec('ALTER TABLE jobs ADD COLUMN lease_token TEXT');
+      if(!cols.some(c=>c.name==='lease_expires_at'))this.db.exec('ALTER TABLE jobs ADD COLUMN lease_expires_at INTEGER NOT NULL DEFAULT 0');
+      this.db.prepare('INSERT OR IGNORE INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)').run(6,'job_attempt_leases',now());
+    });
   }
 
   /**
@@ -673,7 +701,7 @@ export class Store {
     const id = uid();
     const date = now();
     const meta = {};
-    for (const k of ['brand', 'model', 'storage', 'batteryHealth', 'minPriceCents', 'city', 'neighborhood']) {
+    for (const k of ['brand', 'model', 'storage', 'batteryHealth', 'minPriceCents', 'city', 'neighborhood','category']) {
       if (p[k] !== undefined) meta[k] = p[k];
     }
     this.db
@@ -715,7 +743,15 @@ export class Store {
     });
   }
 
-  addJob({ productId = null, platform, kind, idempotencyKey = null, payload = {} }) {
+  addJob({ productId = null, platform, kind, idempotencyKey = null, payload = {}, dependencies = undefined }) {
+    return this.transaction(()=>this._insertJob({productId,platform,kind,idempotencyKey,payload,dependencies}));
+  }
+
+  getJobDependencies(id){
+    return this.db.prepare('SELECT d.depends_on_job_id AS jobId,d.required_status AS requiredStatus,j.status AS status FROM job_dependencies d JOIN jobs j ON j.id=d.depends_on_job_id WHERE d.job_id=? ORDER BY d.depends_on_job_id').all(id).map(r=>({...r}));
+  }
+
+  _insertJob({productId,platform,kind,idempotencyKey,payload,dependencies}){
     getPlatform(platform);
     const allowedKinds = ['prepare-listing', 'publish-listing', 'sync-inbox', 'reply-buyer', 'update-listing', 'edit-listing'];
     if (!allowedKinds.includes(kind)) {
@@ -725,6 +761,9 @@ export class Store {
       throw new Error('Produto não encontrado.');
     }
     const key = idempotencyKey || `${kind}:${productId || 'none'}:${platform}:${uid()}`;
+    const deps=dependencies??[];
+    if(!Array.isArray(deps)||deps.length>16||new Set(deps.map(d=>d?.jobId)).size!==deps.length)throw Error('Dependências inválidas.');
+    for(const d of deps){const parent=this.getJob(d?.jobId??'');if(!parent||parent.productId!==productId||!['prepared','completed','published'].includes(d.requiredStatus))throw Error('Dependência ausente, inválida ou de outro produto.');}
     const date = now();
     const id = uid();
     const res = this.db
@@ -737,7 +776,14 @@ export class Store {
 
     const row = this.db.prepare('SELECT * FROM jobs WHERE idempotency_key = ?').get(key);
     if (res.changes > 0) {
-      this.audit(`job.${kind}.requested`, { jobId: row.id, platform, productId });
+      const insert=this.db.prepare('INSERT INTO job_dependencies(job_id,depends_on_job_id,required_status) VALUES (?,?,?)');
+      for(const d of deps)insert.run(row.id,d.jobId,d.requiredStatus);
+      this.audit(`job.${kind}.requested`, { jobId: row.id, platform, productId, dependencies:deps });
+    }else if(dependencies!==undefined){
+      if(row.product_id!==productId||row.platform!==platform||row.kind!==kind)throw Error('Dependências imutáveis: chave pertence a outra tarefa.');
+      const existing=this.getJobDependencies(row.id).map(({jobId,requiredStatus})=>({jobId,requiredStatus}));
+      const wanted=deps.map(({jobId,requiredStatus})=>({jobId,requiredStatus})).sort((a,b)=>a.jobId.localeCompare(b.jobId));
+      if(JSON.stringify(existing)!==JSON.stringify(wanted))throw Error('Dependências imutáveis: chave de idempotência já utilizada.');
     }
     return inflateJob(row);
   }
@@ -769,33 +815,89 @@ export class Store {
     return inflateJob(this.db.prepare('SELECT * FROM jobs WHERE idempotency_key = ?').get(key));
   }
 
-  claimNextJob({ kinds = null, eligible = null } = {}) {
+  claimNextJob({ kinds = null, eligible = null, excludeRunningPlatforms = false, at = Date.now(), prioritize = false, leaseAt=Date.now(),leaseMs=120000 } = {}) {
+    if(!Number.isSafeInteger(at)||at<0||!validLeaseTime(leaseAt,leaseMs))throw Error('Invalid scheduler or lease timestamp');
     return this.transaction(() => {
       let row;
-      if (typeof eligible === 'function') {
-        const rows=this.db.prepare("SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC").all();
-        row=rows.find(r=>(!kinds?.length||kinds.includes(r.kind))&&eligible(inflateJob(r)));
+      if (typeof eligible === 'function'||excludeRunningPlatforms||prioritize) {
+        const rows=this.db.prepare("SELECT * FROM jobs WHERE status = 'queued' AND next_attempt_at <= ? AND "+READY_DEPENDENCIES+(excludeRunningPlatforms?" AND NOT EXISTS (SELECT 1 FROM jobs AS active WHERE (active.status = 'running' OR (active.status='awaiting_verification' AND active.lease_token IS NOT NULL)) AND active.platform = jobs.platform)":"")+" ORDER BY created_at ASC, id ASC").all(at);
+        if(prioritize)rows.sort((a,b)=>schedulerPriority(a,at)-schedulerPriority(b,at));
+        row=rows.find(r=>(!kinds?.length||kinds.includes(r.kind))&&(typeof eligible!=='function'||eligible(inflateJob(r))));
       } else if (Array.isArray(kinds) && kinds.length > 0) {
         const placeholders = kinds.map(() => '?').join(',');
         row = this.db
-          .prepare(`SELECT id FROM jobs WHERE status = 'queued' AND kind IN (${placeholders}) ORDER BY created_at ASC LIMIT 1`)
-          .get(...kinds);
+          .prepare(`SELECT id FROM jobs WHERE status = 'queued' AND next_attempt_at <= ? AND ${READY_DEPENDENCIES} AND kind IN (${placeholders}) ORDER BY created_at ASC LIMIT 1`)
+          .get(at,...kinds);
       } else {
-        row = this.db.prepare("SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1").get();
+        row = this.db.prepare("SELECT id FROM jobs WHERE status = 'queued' AND next_attempt_at <= ? AND "+READY_DEPENDENCIES+" ORDER BY created_at ASC LIMIT 1").get(at);
       }
       if (!row) return null;
       const date = now();
       const updated = this.db
-        .prepare("UPDATE jobs SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'queued'")
-        .run(date, row.id);
+        .prepare("UPDATE jobs SET status = 'running', attempts = attempts + 1, next_attempt_at = 0, lease_token=?,lease_expires_at=?,updated_at = ? WHERE id = ? AND status = 'queued'")
+        .run(uid(),leaseAt+leaseMs,date,row.id);
       return updated.changes ? this.getJob(row.id) : null;
+    });
+  }
+
+  // A reconciliation is a read-only observation but owns the same platform session.
+  // Do not reclaim merely because a deadline expired: the old browser may still be live.
+  claimReconciliation(job,{at=Date.now(),leaseMs=120000}={}){
+    if(!validLeaseTime(at,leaseMs))throw Error('Invalid reconciliation lease');
+    return this.transaction(()=>{
+      const current=this.getJob(job?.id??'');
+      if(!current||current.status!=='awaiting_verification'||current.attempts!==job.attempts||current.leaseToken||current.platform!==job.platform)return null;
+      if(this.db.prepare("SELECT 1 FROM jobs WHERE platform=? AND (status='running' OR (status='awaiting_verification' AND lease_token IS NOT NULL)) LIMIT 1").get(current.platform))return null;
+      this.db.prepare('UPDATE jobs SET lease_token=?,lease_expires_at=? WHERE id=?').run(uid(),at+leaseMs,current.id);
+      return this.getJob(current.id);
+    });
+  }
+  reconciliationCurrent(job,{at=Date.now()}={}){
+    const current=this.getJob(job?.id??'');
+    return Boolean(current&&current.status==='awaiting_verification'&&job?.leaseToken&&current.leaseToken===job.leaseToken&&current.attempts===job.attempts&&current.platform===job.platform&&current.kind===job.kind&&current.productId===job.productId&&current.leaseExpiresAt>at);
+  }
+  renewReconciliation(job,{at=Date.now(),leaseMs=120000}={}){
+    if(!validLeaseTime(at,leaseMs))throw Error('Invalid reconciliation renewal');
+    return this.transaction(()=>{if(!this.reconciliationCurrent(job,{at}))return false;this.db.prepare('UPDATE jobs SET lease_expires_at=MAX(lease_expires_at,?) WHERE id=?').run(at+leaseMs,job.id);return true;});
+  }
+  releaseReconciliation(job){
+    return this.transaction(()=>Boolean(job?.leaseToken&&this.db.prepare("UPDATE jobs SET lease_token=NULL,lease_expires_at=0 WHERE id=? AND status='awaiting_verification' AND lease_token=?").run(job.id,job.leaseToken).changes));
+  }
+
+  // A lease gates effects, not permission to launch a second browser while its owner may still run.
+  _sameClaim(current,job){return Boolean(current&&current.status==='running'&&job?.leaseToken&&current.leaseToken===job.leaseToken&&current.attempts===job.attempts&&current.kind===job.kind&&current.platform===job.platform&&current.productId===job.productId);}
+  assertJobLease(job,{at=Date.now()}={}){
+    const current=this.getJob(job?.id??'');
+    if(!this._sameClaim(current,job)||!Number.isSafeInteger(at)||current.leaseExpiresAt<=at)throw Error('Lease da tentativa expirado ou obsoleto.');
+    return current;
+  }
+  renewJobLease(job,{at=Date.now(),leaseMs=120000}={}){
+    if(!validLeaseTime(at,leaseMs))throw Error('Invalid lease renewal');
+    return this.transaction(()=>{const current=this.getJob(job?.id??'');if(!this._sameClaim(current,job)||current.leaseExpiresAt<=at)return false;
+      this.db.prepare('UPDATE jobs SET lease_expires_at=? WHERE id=?').run(Math.max(current.leaseExpiresAt,at+leaseMs),job.id);return true;});
+  }
+  setClaimedJobStatus(job,status,error=null){return this.transaction(()=>{this.assertJobLease(job);return this.setJobStatus(job.id,status,error);});}
+  // Call only after this owner has stopped/returned; expiry alone must not release a live browser.
+  abandonExpiredJob(job,{at=Date.now(),maxAttempts=5}={}){
+    return this.transaction(()=>{const current=this.getJob(job?.id??'');if(!this._sameClaim(current,job)||!Number.isSafeInteger(at)||current.leaseExpiresAt>at)return null;
+      return this.setJobStatus(job.id,EXTERNAL_JOB_KINDS.has(current.kind)?'awaiting_verification':current.attempts>=maxAttempts?'failed':'queued','Lease expirado após retorno do executor; reconciliar efeitos externos.');});
+  }
+
+  // Only read/local jobs can be rescheduled here. External effects require reconciliation.
+  scheduleJobRetry(job, at, error = null) {
+    if(!Number.isSafeInteger(at)||at<=0||!['prepare-listing','sync-inbox'].includes(job?.kind))throw Error('Invalid retry schedule');
+    return this.transaction(()=>{
+      this.assertJobLease(job);
+      this.db.prepare("UPDATE jobs SET status='queued',next_attempt_at=?,lease_token=NULL,lease_expires_at=0,error=?,updated_at=? WHERE id=?").run(at,error,now(),job.id);
+      this.audit('job.retry_scheduled',{jobId:job.id,attempt:job.attempts,nextAttemptAt:at});
+      return this.getJob(job.id);
     });
   }
 
   setJobStatus(id, status, error = null) {
     const allowed = ['queued', 'running', 'prepared', 'completed', 'published', 'awaiting_verification', 'failed', 'needs_teaching', 'needs_attention', 'cancelled'];
     if (!allowed.includes(status)) throw new Error('Estado de tarefa inválido');
-    this.db.prepare('UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(status, error, now(), id);
+    this.db.prepare('UPDATE jobs SET status = ?, next_attempt_at = 0, lease_token=CASE WHEN ?=\'running\' THEN lease_token ELSE NULL END,lease_expires_at=CASE WHEN ?=\'running\' THEN lease_expires_at ELSE 0 END,error = ?, updated_at = ? WHERE id = ?').run(status,status,status,error,now(),id);
     this.audit('job.status', { jobId: id, status, error });
     return this.getJob(id);
   }
@@ -805,6 +907,8 @@ export class Store {
    */
   recoverInterruptedJobs({ maxAttempts = 5 } = {}) {
     return this.transaction(() => {
+      // Only called once the exclusive process lock has been acquired.
+      this.db.exec("UPDATE jobs SET lease_token=NULL,lease_expires_at=0 WHERE status='awaiting_verification' AND lease_token IS NOT NULL");
       const stuck = this.db.prepare("SELECT * FROM jobs WHERE status = 'running'").all();
       const recovered = [];
       for (const job of stuck) {
@@ -815,7 +919,7 @@ export class Store {
             ? 'Limite máximo de tentativas excedido após interrupção.'
             : externalMutation ? 'Operação interrompida: aguarda confirmação externa antes de repetir.' : 'Tarefa recuperada automaticamente após reinício.';
         this.db
-          .prepare('UPDATE jobs SET status = ?, error = ?, updated_at = ? WHERE id = ?')
+          .prepare('UPDATE jobs SET status = ?, lease_token=NULL,lease_expires_at=0,error = ?, updated_at = ? WHERE id = ?')
           .run(nextStatus, errorMsg, now(), job.id);
         this.audit('job.recovered', { jobId: job.id, nextStatus, attempts: job.attempts });
         recovered.push(this.getJob(job.id));
@@ -989,7 +1093,7 @@ export class Store {
 
   // ==================== CONTAS DE PLATAFORMA (ACCOUNTS) ====================
 
-  upsertAccount({ platform, status = 'disconnected', accountLabel = '', session = null, capabilities = {}, lastCheckedAt = null }) {
+  upsertAccount({ platform, status = 'disconnected', accountLabel, session, capabilities = {}, lastCheckedAt = null }) {
     getPlatform(platform);
     const date = now();
     const existing = this.db.prepare('SELECT * FROM accounts WHERE platform = ?').get(platform);
@@ -1026,7 +1130,7 @@ export class Store {
         `INSERT INTO accounts (id, platform, status, account_label, encrypted_session, capabilities_json, last_checked_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, platform, status, accountLabel, encryptedSession, JSON.stringify(capabilities ?? {}), lastCheckedAt, date, date);
+      .run(id, platform, status, accountLabel ?? '', encryptedSession, JSON.stringify(capabilities ?? {}), lastCheckedAt, date, date);
     this.audit('account.created', { platform, status });
     return this.getAccount(platform);
   }
@@ -1261,6 +1365,20 @@ export class Store {
   }
 
   // ==================== EVIDÊNCIAS (EVIDENCE) ====================
+
+  // Both the current attempt and its unexpired lease gate external commit.
+  getJobCommit(job){
+    if(!job?.id||!Number.isSafeInteger(job.attempts)||job.attempts<1)return null;
+    return inflateEvidence(this.db.prepare("SELECT * FROM evidence WHERE entity_type='job' AND entity_id=? AND action='commit-started' AND json_extract(details_json,'$.attempt')=? ORDER BY created_at DESC LIMIT 1").get(job.id,job.attempts));
+  }
+  beginJobCommit(job,details={}){
+    return this.transaction(()=>{
+      const current=this.assertJobLease(job);
+      if(!EXTERNAL_JOB_KINDS.has(current.kind))throw Error('Tentativa externa obsoleta ou inválida.');
+      if(this.getJobCommit(current))throw Error('Commit desta tentativa já registrado; reconciliar antes de repetir.');
+      return this.recordEvidence({entityType:'job',entityId:current.id,action:'commit-started',status:'awaiting_verification',details:{...details,platform:current.platform,attempt:current.attempts}});
+    });
+  }
 
   recordEvidence({ entityType, entityId, action, status, details = {}, screenshotPath = null, tracePath = null }) {
     const id = uid();

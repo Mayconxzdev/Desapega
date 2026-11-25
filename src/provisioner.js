@@ -87,6 +87,7 @@ export class Provisioner {
     this.config = config;
     this.installerRunner = installerRunner;
     this.inflightProvisioning = null;
+    this.inflightBrowser = null;
   }
 
   _loadMap() {
@@ -296,7 +297,13 @@ export class Provisioner {
   /**
    * Provisiona o Chromium do Playwright sob demanda com retentativa limitada e checagem de integridade.
    */
-  async provisionBrowser({ onProgress = null, maxRetries = 2, verifyIntegrity = null } = {}) {
+  async provisionBrowser(options = {}) {
+    if(this.inflightBrowser)return this.inflightBrowser;
+    this.inflightBrowser=this._provisionBrowser(options);
+    try{return await this.inflightBrowser;}finally{this.inflightBrowser=null;}
+  }
+
+  async _provisionBrowser({ onProgress = null, maxRetries = 2, verifyIntegrity = null } = {}) {
     const emit = (ev) => {
       if (typeof onProgress === 'function') onProgress(ev);
     };
@@ -311,6 +318,7 @@ export class Provisioner {
       return this._saveComponent('browser', {
         state: PROVISION_STATES.PRONTO,
         version: initial.version || 'chromium',
+        selectedMethod:'verified-existing-browser',attempts:[],
         integrityOk: true,
         failureReason: null,
         humanAction: null,
@@ -318,6 +326,7 @@ export class Provisioner {
     }
 
     let lastError = null;
+    const history=[];
     const attempts = Math.max(1, Math.min(3, maxRetries));
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -329,7 +338,13 @@ export class Provisioner {
       emit({ id: 'browser', state: PROVISION_STATES.PREPARANDO, attempt, maxAttempts: attempts });
 
       try {
-        await this._runPlaywrightInstall({ onProgress });
+        try{await this._runPlaywrightInstall({ onProgress });}catch(err){
+          history.push({attempt,method:'playwright-chromium',status:'installer_error'});
+          // A failed installer may still have installed a usable browser, or another supported browser may have become available.
+          const recovered=await checkFn();
+          if(recovered.available){const ready=this._saveComponent('browser',{state:PROVISION_STATES.PRONTO,version:recovered.version||'chromium',integrityOk:true,failureReason:null,humanAction:null,attempts:history,selectedMethod:'verified-existing-browser'});this.store.audit('provisioner.browser.recovered',{attempt,version:ready.version});return ready;}
+          throw err;
+        }
         const verified = await checkFn();
         if (!verified.available) {
           throw new Error('Download concluído, mas o executável do Chromium não passou na verificação de integridade.');
@@ -338,6 +353,7 @@ export class Provisioner {
         const ready = this._saveComponent('browser', {
           state: PROVISION_STATES.PRONTO,
           version: verified.version || 'chromium',
+          attempts:[...history,{attempt,method:'playwright-chromium',status:'verified'}],selectedMethod:'playwright-chromium',
           integrityOk: true,
           failureReason: null,
           humanAction: null,
@@ -347,6 +363,7 @@ export class Provisioner {
         return ready;
       } catch (err) {
         lastError = err?.message || String(err);
+        if(!history.some(item=>item.attempt===attempt))history.push({attempt,method:'playwright-chromium',status:'verification_failed'});
         this.store.audit('provisioner.browser.attempt_failed', { attempt, error: lastError });
       }
     }
@@ -354,6 +371,7 @@ export class Provisioner {
     const failed = this._saveComponent('browser', {
       state: PROVISION_STATES.FALHA,
       integrityOk: false,
+      attempts:history,selectedMethod:null,
       failureReason: lastError || 'Falha ao provisionar Chromium.',
       humanAction: 'Verifique a conexão com a internet ou instale o Google Chrome / Microsoft Edge manualmente.',
     });
