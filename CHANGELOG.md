@@ -9,13 +9,16 @@ Todas as mudanças relevantes deste repositório são registradas neste arquivo.
 - Inferência para respostas de compradores condicionada a modelo ativo, benchmark aprovado, identidade, digest e inventário verificados.
 - Observers opcionais agora exigem um broker verificável para os SDKs Python/Node; permanecem bloqueados sem ele. Fallback determinístico quando não há transporte verificado.
 - Limites de 12 MiB para requests, 16 KiB para headers e tetos por rota para respostas do runtime local; rejeição de compressão e redirecionamento no transporte verificado.
+- Confirmação de venda bloqueada enquanto há resposta a comprador running/awaiting verification ou notificação de proposta sending; resolução cancela notificações ainda pendentes.
+- Resultado verificado de update-listing com revisão antiga não sobrescreve uma intenção posterior de venda/pausa.
+- Teste concorrente de ofertas OLX/Facebook verifica identidade independente de conversa/proposta; decisão de proposta não reaproveita autorização.
 - Diálogo nativo aguarda o processo e o diálogo exatos; executor FlaUI usa controles Win32 exatos e confirma o valor preenchido.
 - Gerador de instalador cria nome candidato único, impede sobrescrita, seleciona apenas o pacote NSIS da versão configurada e confere sua versão interna antes de copiar; registra SHA-256/assinatura.
 - Corrigido isolamento de ambiente de dados em teste de configuração.
 - Teste de recuperação semântica usa o Chromium QA selecionado pelo gate; health e rodapé da UI agora exibem a versão 0.2.1.
 
 ### Verificação
-- Suíte integral: 277/277, sem falhas, cancelamentos ou ignorados; Python 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; frontend compilado.
+- Suíte integral: 285/285, sem falhas, cancelamentos ou ignorados; Python 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib`: 3/3 testes da biblioteca Rust; frontend compilado.
 - Instalador candidata passou no teste e extração do 7-Zip. A candidata não está assinada e não teve instalação ou inicialização física; não é uma release.
 - Sem homologação de IA local no PC de destino ou operações reais de marketplace.
 

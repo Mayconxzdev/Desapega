@@ -2,7 +2,7 @@
 
 Assistente desktop local-first para revenda de celulares e eletrônicos usados (OLX Brasil e Facebook Marketplace), controlado por interface própria e WhatsApp.
 
-> **Estado de homologação (24/11/2026):** a branch `hybrid-3-resilience` está em desenvolvimento na versão **0.2.1 candidata**; não é release estável. A suíte integral mais recente passou **277/277 testes**, sem falhas, cancelamentos ou ignorados, em 79 arquivos. Python passou 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib` passou 3/3; o build do frontend passou. Consulte `quality/LOCAL_AGENT_HANDOFF.md` para evidências e limites por ambiente.
+> **Estado de homologação (24/11/2026):** a branch `hybrid-3-resilience` está em desenvolvimento na versão **0.2.1 candidata**; não é release estável. A suíte integral mais recente passou **285/285 testes**, sem falhas, cancelamentos ou ignorados, em 79 arquivos. Python passou 3/3; `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib` passou 3/3; o build do frontend passou. Consulte `quality/LOCAL_AGENT_HANDOFF.md` para evidências e limites por ambiente.
 >
 > O instalador candidato mais recente, seu nome, versão interna, SHA-256 e resultado de extração estão registrados em `quality/LOCAL_AGENT_HANDOFF.md`. A candidata não tem assinatura Authenticode e não passou pelo ciclo completo de instalação, atualização e desinstalação nem foi inicializada; a inicialização observada foi de uma candidata anterior. Não distribua como release.
 >

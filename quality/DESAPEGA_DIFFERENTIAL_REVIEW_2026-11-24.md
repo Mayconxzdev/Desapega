@@ -2,7 +2,7 @@
 
 ## Escopo
 
-Revisão de segurança e regressão das mudanças locais na branch `hybrid-3-resilience`, baseada no HEAD `547ee39f7a0f8f7379fe2ac801931764ee412edb`. A revisão traçou os fluxos de provisionamento Ollama, estado do runtime, inferência genérica e visual, respostas a compradores, observers/smokes opcionais, diálogo nativo, versão exibida pelo app e geração de sidecar/instalador.
+Revisão de segurança e regressão das mudanças locais na branch `hybrid-3-resilience`, baseada no HEAD `547ee39f7a0f8f7379fe2ac801931764ee412edb`. A revisão traçou os fluxos de provisionamento Ollama, estado do runtime, inferência genérica e visual, respostas a compradores, observers/smokes opcionais, diálogo nativo, versão exibida pelo app, outbox, confirmação de venda, reconciliação de disponibilidade e geração de sidecar/instalador.
 
 Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, reprodução por testes de regressão, validação de build e revisão independente somente leitura. Não foram usadas contas de marketplace nem banco de dados do proprietário.
 
@@ -14,7 +14,7 @@ Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, re
 
 **Correção:** `ManagedOllama` verifica o PID do listener loopback da porta 11434. Os pedidos Node de inventário, pull, chat e visão usam também `createVerifiedLoopbackFetch`: abre a conexão TCP, confirma o PID do lado servidor para o 4-tuple estabelecido e só então entrega esse mesmo socket ao agente HTTP. Nenhum header ou corpo é enviado antes da confirmação. Serviços externos não são parados ou modificados. Diagnósticos podem fazer GET somente leitura de estado (`/v1/models`, `/api/version`).
 
-**Verificação:** testes cobrem porta ocupada por PID diferente, rechecagem de propriedade, ausência de inventário/pull/benchmark sem runtime próprio e perda de posse durante provisionamento. Um teste Windows real em porta efêmera validou o PID correto no lado servidor e outro PID no cliente. Teste negativo confirmou zero bytes HTTP quando o PID não foi aceito. A suíte integral final passou 277/277, sem falhas, cancelamentos ou ignorados.
+**Verificação:** testes cobrem porta ocupada por PID diferente, rechecagem de propriedade, ausência de inventário/pull/benchmark sem runtime próprio e perda de posse durante provisionamento. Um teste Windows real em porta efêmera validou o PID correto no lado servidor e outro PID no cliente. Teste negativo confirmou zero bytes HTTP quando o PID não foi aceito. A suíte integral final passou 285/285, sem falhas, cancelamentos ou ignorados.
 
 **Limite restante:** o transporte atesta o PID que possui o socket servidor estabelecido antes do envio e reutiliza esse socket. Um runtime comprometido que transferisse deliberadamente um socket já aceito exigiria isolamento adicional; isso não foi observado nem homologado. Requests têm teto de 12 MiB, headers de 16 KiB e respostas limites por rota.
 
@@ -32,7 +32,7 @@ Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, re
 
 **Correção:** a porta Ollama padrão é excluída de probes com efeitos de inferência, prompts e sugestões quando não há propriedade verificada. Inventário e pulls usam a conexão atestada. Observers Stagehand/Midscene/Browser Use/Skyvern agora exigem broker local verificável em porta diferente; sem broker, o aplicativo os bloqueia. Status/health que ainda precisam detectar conflito são consultas somente leitura.
 
-**Verificação:** testes afirmam que nenhum prompt ou probe de inferência alcança o endpoint padrão não pertencente; suíte Python de observers passou 3/3; suíte Node integral passou 277/277.
+**Verificação:** testes afirmam que nenhum prompt ou probe de inferência alcança o endpoint padrão não pertencente; suíte Python de observers passou 3/3; suíte Node integral passou 285/285.
 
 ### Médio — falso sucesso no fluxo FlaUI e espera insuficiente do diálogo
 
@@ -74,15 +74,43 @@ Metodologia aplicada: diff contra HEAD, rastreamento de chamadas e variantes, re
 
 **Verificação:** falha reproduzida na suíte integral (268/269); teste isolado passou 1/1 após o ajuste e a execução integral subsequente passou 269/269, sem ignorados.
 
+### Alto — resposta e confirmação de venda podiam atravessar operações simultâneas
+
+**Causa:** confirmProductSale verificava venda anterior, mas não recusava confirmação enquanto reply-buyer estivesse running ou awaiting_verification. Uma resposta aprovada podia passar pela última checagem e enviar depois da confirmação de venda.
+
+**Correção:** a confirmação de venda retorna blocked sem mutações quando há resposta a comprador running ou awaiting_verification. A API responde 409; o comando móvel informa que deve aguardar reconciliação. A venda ainda pode ocorrer depois que o job estiver concluído/verificado.
+
+**Verificação:** teste em Store real segura um reply-buyer em execução, tenta a venda, confirma que o estado vendido permanece falso, libera o envio e então confirma a venda. Há também teste de resposta incerta e teste da API 409.
+
+### Médio — resposta verificada de update-listing podia aplicar uma revisão substituída
+
+**Causa:** o worker validava a revisão desejada antes da mutação externa, mas não depois do retorno assíncrono. Se uma venda/pausa ocorresse no intervalo, o retorno antigo ainda atualizava o estado local.
+
+**Correção:** handlers e adaptadores revalidam availabilityJobCurrent depois da operação externa e antes de atualizar o estado local. A reconciliação de um job antigo também revalida a revisão antes de concluir ou reenfileirar.
+
+**Verificação:** testes seguram a operação externa, confirmam venda com nova revisão e liberam o resultado antigo; o estado local não regride e a nova solicitação permanece na fila.
+
+### Baixo — aviso de proposta pendente podia continuar no outbox após a decisão
+
+**Causa:** a resolução da aprovação não cancelava o aviso ainda pendente no outbox, e decisão/venda podiam ocorrer enquanto o aviso já estava sendo enviado.
+
+**Correção:** Store.resolveApproval cancela avisos pending na mesma transação; decisões e vendas retornam conflito enquanto um aviso estiver sending; NotificationRuntime confirma que a aprovação ainda está pending antes de entregar.
+
+**Verificação:** testes cobrem cancelamento após rejeição/venda e bloqueio enquanto o envio está em curso. Testes cross-platform verificam que a decisão fica associada à conversa/proposta correta.
+
+### Aberto — reserva e expiração temporal de proposta
+
+Propostas simultâneas OLX/Facebook agora são registradas em aprovações distintas, com plataforma, conversa e mensagem de origem corretas. O sistema ainda permite decidir aprovações pendentes independentes do mesmo produto. A reserva de uma única proposta aceita e seu prazo dependem da decisão comercial do proprietário, solicitada nesta sessão. A expiração atual ocorre ao confirmar a venda; não existe TTL baseado em tempo.
+
 ## Riscos e lacunas restantes
 
 - Os endpoints de diagnóstico ainda podem fazer GET de status somente leitura contra o loopback não comprovado; isso não envia prompt, imagem ou pull. Os SDKs opcionais não dispõem ainda de broker verificável e permanecem bloqueados.
 - Nenhum modelo real foi homologado neste computador ou no hardware de destino nesta rodada. Os testes de identidade/digest usam fixtures; resultados deles não comprovam qualidade comercial.
-- O instalador candidato final com avisos de broker, reconstruído após a atestação, `releases/Desapega-Setup-0.2.1-candidate-20261124-final-ui.exe`, tem SHA-256 `BA6939891F5C1B194DC5BF57910002F522F0D836E67472958168994A29ED11C2`, é unsigned, passou em 7-Zip e contém app/sidecar 0.2.1. Não foi iniciado. Uma candidata anterior abriu e respondeu HTTP 200 em modo draft-only; isso não prova instalação, atualização, recuperação ou desinstalação do candidato atual.
+- O instalador candidato de vendas, `releases/Desapega-Setup-0.2.1-candidate-20261124-sales-final.exe`, tem SHA-256 `8385FF42E1079360CAA5344098725FA0AF6E9BA3940472D9712E9726D17368C9`, é unsigned, passou em 7-Zip e contém app/sidecar 0.2.1. Não foi iniciado nem instalado.
 - O hardware pessoal de destino não estava acessível para instalação completa, desempenho ou recuperação.
 - Publicação, conversa com comprador e venda real continuam sem evidência. Nenhuma conta ou produto real foi usado.
 - Os SDKs opcionais que falharam auditorias anteriores permanecem bloqueados.
 
 ## Parecer
 
-As correções locais de atestação do runtime por conexão, seleção do modelo de comprador, diálogo nativo e cópia do pacote por versão têm testes de regressão e builds locais verdes. **A branch e a versão candidata não estão aprovadas para release nem para operações comerciais.** Homologar IA em hardware de destino, implementar o broker seguro dos observers opcionais e completar o ciclo de instalação e os gates externos antes de promover.
+As correções locais de atestação do runtime por conexão, resposta/venda, revisão de disponibilidade, outbox, diálogo nativo e cópia do pacote por versão têm testes de regressão e builds locais verdes. **A branch e a versão candidata não estão aprovadas para release nem para operações comerciais.** Aguardar a decisão do proprietário sobre reserva/TTL, homologar IA e instalação em hardware de destino, implementar o broker seguro dos observers opcionais e completar os gates externos antes de promover.

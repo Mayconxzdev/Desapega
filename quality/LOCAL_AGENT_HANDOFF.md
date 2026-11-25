@@ -1,5 +1,7 @@
 # Desapega — passagem para homologação no PC de destino
 
+> Registro cronológico. As seções no fim deste arquivo registram o estado mais recente e substituem contagens/artefatos de rodadas anteriores.
+
 Data: 24/11/2026. Branch: hybrid-3-resilience. Base funcional desta rodada: 232dd92a52dd0265cabb93f46e32cc3320030241.
 Estado: candidata de homologação; publicação real desabilitada. Não é autorização de release.
 
@@ -138,6 +140,17 @@ Logs físicos ficam em qa-local do clone isolado no SERVIDOR. PC pessoal DESKTOP
 | Tauri v2 + NSIS | App e instalador candidatos integrados | Compilação MSVC/NSIS, 7-Zip, sidecar isolado; uma candidata anterior abriu; a atual não foi iniciada | Candidata local unsigned; não é release |
 | n8n / Docker | Não são dependências do produto | Nenhum servidor obrigatório instalado ou fluxo exigido | Não necessários para o uso previsto |
 
+## Revalidação final da Parte 2 e pacote sales-final (24/11/2026)
+
+- Regressão integral após as correções comerciais: 285/285, 0 falhas, 0 cancelados e 0 ignorados, 79 arquivos. Log: %LOCALAPPDATA%/Desapega-QA-20261124/qa-local/codex-final-0.2.1-sales-approval-final2-20261124/test-homologation.log.
+- Testes focados de store/aprovações/notificações/API: 15/15. Cobrem sale HTTP 409 durante resposta running, resposta awaiting_verification, outbox/proposta sending, cancelamento de alerta pendente, resultado de update-listing obsoleto após venda e ofertas simultâneas em OLX/Facebook vinculadas a conversas separadas.
+- Sidecar sales-final responde página e health HTTP 200, version 0.2.1, draft-only, live=false; bundle contém os guards de venda, outbox e reconciliação.
+- Instalador candidato: releases/Desapega-Setup-0.2.1-candidate-20261124-sales-final.exe, 38.033.415 bytes, SHA-256 8385FF42E1079360CAA5344098725FA0AF6E9BA3940472D9712E9726D17368C9, Authenticode NotSigned. Teste e extração 7-Zip íntegros (2.491 arquivos), FileVersion/ProductVersion 0.2.1, sidecar SHA-256 D3D54CF1384B7B7E8CDC115C1F0A5BD45DDC23627CFFD1DB29A87A1714E50E6E; asset do painel index-BqUaW3JJ.js inclui a mensagem de broker ausente.
+- O candidato sales-final não foi iniciado nem instalado. A revisão automática de segurança bloqueou anteriormente a chamada composta de iniciar o app e encerrar a árvore de processos; não contornei nem repeti.
+- DESKTOP-8SJUC89 permanece offline na última checagem remota (visto há 20 horas). Não sincronizei branch, não transferi bancos/sessões e não executei ação em conta real.
+- O proprietário recebeu uma pergunta pendente sobre reserva única após aceitar uma proposta e prazo de expiração (sugestão de 24 horas). Nenhuma reserva ou TTL foi implementada sem essa decisão. A expiração atual é acionada somente pela venda confirmada.
+- Nenhuma publicação, conversa com comprador, pagamento ou venda real foi realizada. A IA local não foi homologada em hardware de destino; o Ollama de outra conta em 11434 no servidor não foi tocado.
+
 ## Correção do build e candidata final 0.2.1 (24/11/2026)
 
 - Uma revisão independente encontrou que o script NSIS antigo escolhia o primeiro `*-setup.exe` encontrado. O Tauri já havia gerado `Desapega_0.2.1_x64-setup.exe`, mas o script copiou um pacote antigo 0.2.0. O script agora procura o nome exato derivado de `tauri.conf.json` e confere `ProductVersion` antes da cópia.
@@ -147,9 +160,9 @@ Logs físicos ficam em qa-local do clone isolado no SERVIDOR. PC pessoal DESKTOP
 - Suíte após alinhar a versão e corrigir o teste de Chromium: 269/269, zero falhas/cancelamentos/ignorados, 79 arquivos. Log: `%LOCALAPPDATA%\Desapega-QA-20261124\qa-local\codex-final-0.2.1-final-20261124\test-homologation.log`.
 - O comando bloqueado pela revisão automática de segurança não foi repetido; assim, não há inicialização física deste NSIS no Windows. A verificação do sidecar e a extração são evidências distintas e não equivalem ao ciclo de instalação.
 
-## Atualização final — transporte Ollama por conexão atestada (24/11/2026)
+## Marco de transporte Ollama por conexão atestada (24/11/2026; supersedido pela seção sales-final)
 
-Esta seção registra o estado mais recente desta rodada e substitui as contagens/artefatos 269/269 e 0.2.1 anteriores deste handoff.
+Esta seção registra um marco anterior; use a atualização sales-final no fim do arquivo para o estado corrente.
 
 - Os pedidos Node de inventário, pull, chat e visão conectam a 127.0.0.1:11434, leem a linha TCP do lado servidor para o 4-tuple estabelecido, exigem o PID do runtime gerenciado e só então entregam o mesmo socket ao agente HTTP. O helper não envia headers/corpo antes da confirmação. Redirects e compressão são recusados; requests têm teto de 12 MiB e as respostas têm limites por rota.
 - O verificador foi provado com duas conexões loopback efêmeras em processos distintos: PID servidor aprovado e PID cliente rejeitado. O transporte HTTP também foi testado em servidor sintético: validação negativa produziu zero requests; validação positiva enviou pelo socket validado; limites de request/response foram exercitados.
@@ -160,3 +173,14 @@ Esta seção registra o estado mais recente desta rodada e substitui as contagen
 - NSIS final: releases/Desapega-Setup-0.2.1-candidate-20261124-final-ui.exe, 38.033.723 bytes, SHA-256 BA6939891F5C1B194DC5BF57910002F522F0D836E67472958168994A29ED11C2, Authenticode NotSigned; 7-Zip 26.02 validou e extraiu 2.491 arquivos, app versão 0.2.1, sidecar e mensagem de bloqueio conferidos.
 - DESKTOP-8SJUC89 continua offline (última conexão remota há 20 horas na checagem mais recente). Não houve sincronização, instalação, início do app candidato atual, operação com conta real ou acesso a dados pessoais. A revisão automática que bloqueou a tentativa composta de iniciar o app e encerrar sua árvore de processos não foi contornada ou repetida.
 - Os GETs de diagnóstico continuam status-only. Não executam prompt, imagem ou pull no serviço Ollama pertencente à outra conta Windows.
+
+## Atualização posterior — aceite, venda e NSIS sales-final (24/11/2026)
+
+- Auditoria de contexto da Parte 2 e revisão independente identificaram: envio em andamento durante confirmação de venda; resultado de update-listing obsoleto aplicado durante reconciliação; aviso de proposta pendente após decisão; e falta de cobertura de ofertas concorrentes entre canais.
+- Correções: confirmação de venda retorna conflito sem mutar estoque se reply-buyer estiver running/awaiting_verification ou se o aviso de uma proposta estiver sending; a API responde 409 e o comando móvel explica que precisa aguardar. Aprovação/rejeição cancela outbox pending; a entrega revalida a aprovação. Resultados de disponibilidade são rechecados após a chamada externa e antes de atualizar estado local; reconciliação de jobs obsoletos não re-enfileira mutação antiga.
+- Teste SQLite QA reproduz a venda durante reply-buyer e uma resposta incerta; outro reproduz venda durante update-listing e confirma que a revisão antiga não altera o status local. Outro cria ofertas OLX/Facebook concorrentes e verifica associação distinta de conversa, produto, plataforma, mensagem e resposta autorizada.
+- Testes focados de store, aprovação, notificação e API passaram 15/15. Gate integral final: 285/285, 0 falhas, 0 cancelados, 0 ignorados, 79 arquivos. Log: %LOCALAPPDATA%/Desapega-QA-20261124/qa-local/codex-final-0.2.1-sales-approval-final2-20261124/test-homologation.log.
+- Sidecar sales-final: bundle contém guards de seller_notification_in_progress, buyer_reply_in_progress e update-listing-superseded; health respondeu 200 com version 0.2.1, draft-only e live=false.
+- Candidata NSIS: releases/Desapega-Setup-0.2.1-candidate-20261124-sales-final.exe, 38.033.415 bytes, SHA-256 8385FF42E1079360CAA5344098725FA0AF6E9BA3940472D9712E9726D17368C9, Authenticode NotSigned. 7-Zip 26.02 testou e extraiu 2.491 arquivos; app FileVersion/ProductVersion 0.2.1; sidecar hash D3D54CF1384B7B7E8CDC115C1F0A5BD45DDC23627CFFD1DB29A87A1714E50E6E; asset do painel index-BqUaW3JJ.js.
+- Política comercial ainda precisa da resposta do proprietário: uma proposta aceita reserva o aparelho para um comprador? Qual é o prazo antes de expirar? A pergunta sugere uma reserva única por produto durante 24 horas; não codifiquei isso sem decisão. Hoje propostas pendentes expiram quando a venda é confirmada, sem TTL temporal.
+- O PC DESKTOP-8SJUC89 continua offline na checagem remota mais recente. O candidato não foi iniciado nem instalado; nenhuma conta real, conversa, publicação, pagamento ou venda foi usada.
