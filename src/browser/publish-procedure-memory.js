@@ -17,7 +17,7 @@ const samePrelude=(a,b)=>validPrelude(a)&&validPrelude(b)&&JSON.stringify(cleanP
 const commits=PUBLISH_COMMIT_LABELS;
 const validPlatform=p=>p==='olx'||p==='facebook';
 function correctPage(page,p){
- try{const u=new URL(page.url()),v=new URL(getPlatform(p).publishUrl);return validPlatform(p)&&isAllowedUrl(p,u.href)&&u.origin===v.origin&&u.pathname.replace(/\/$/,'')===v.pathname.replace(/\/$/,'');}catch{return false;}
+ try{const u=new URL(page.url()),v=new URL(getPlatform(p).publishUrl),up=u.pathname.replace(/\/$/,''),vp=v.pathname.replace(/\/$/,'');return validPlatform(p)&&isAllowedUrl(p,u.href)&&u.origin===v.origin&&(up===vp||up.startsWith(vp+'/'));}catch{return false;}
 }
 function validIR(ir,mode){
  if(!ir||ir.operation!=='publish'||!validPlatform(ir.platform)||!Array.isArray(ir.fields)||ir.fields.length<4||ir.fields.length>7||!commits.includes(ir.commitLabel))return false;

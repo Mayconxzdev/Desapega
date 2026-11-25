@@ -23,8 +23,9 @@ export function inspectFields(elements,kind){
  for(const el of elements){
   const tag=el.tagName.toLowerCase(),type=String(el.type||'').toLowerCase();
   if(el.disabled||el.readOnly||el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-readonly')==='true'||el.closest('[inert],[aria-hidden="true"]'))continue;
+  const isAriaSelect=el.getAttribute('role')==='combobox'||el.getAttribute('aria-haspopup')==='listbox';
   if(kind==='fill'&&!(tag==='textarea'||tag==='input'&&['text','number','search',''].includes(type)||el.isContentEditable))continue;
-  if(kind==='select'&&tag!=='select')continue;
+  if(kind==='select'&&tag!=='select'&&!isAriaSelect)continue;
   if(kind==='upload'&&!(tag==='input'&&type==='file'))continue;
   if(kind!=='upload'&&(!el.getClientRects().length||el.closest('[hidden]')))continue;
   const root=el.getRootNode();
@@ -86,7 +87,7 @@ export function chooseObservedField(fields,step){
 export async function locateWithFormObserver(page,step){
  if(step?.critical||!['fill','select','upload'].includes(step?.kind)||typeof page?.locator!=='function')return null;
  try{
-  const collection=page.locator('input,textarea,select,[contenteditable="true"]');
+  const collection=page.locator('input,textarea,select,[contenteditable="true"],[role="combobox"],[aria-haspopup="listbox"]');
   if(typeof collection.evaluateAll!=='function')return null;
   const inspectOptions={kind:step.kind,allowNoCss:true};
   const field=chooseObservedField(await collection.evaluateAll(inspectFields,inspectOptions),step);

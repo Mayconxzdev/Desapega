@@ -4,11 +4,11 @@ import {observePublicationField} from '../automation/publication-observer.js';
 import {identifyObservedElement,FIELD_MEMORY_LABELS} from '../automation/shared-field-memory.js';
 import {detectSecurityChallenge} from '../automation/router.js';
 import {discoverPublishProcedure,hasUnknownRequiredFields,PUBLISH_COMMIT_LABELS,PUBLISH_NEXT_LABELS} from './discover-publish.js';
-import {verifyReplayTarget,verifyReplayResult,resolveExplicitOptionLabel} from './target-verifier.js';
+import {verifyReplayTarget,verifyReplayResult,resolveExplicitOptionLabel,applyExplicitSelect} from './target-verifier.js';
 
 const SELECTS=Object.freeze(['category','condition','brand']);
 function onPublishRoute(page,platform){
- try{const a=new URL(page.url()),b=new URL(getPlatform(platform).publishUrl);return ['olx','facebook'].includes(platform)&&isAllowedUrl(platform,a.href)&&a.origin===b.origin&&a.pathname.replace(/\/$/,'')===b.pathname.replace(/\/$/,'');}catch{return false;}
+ try{const a=new URL(page.url()),b=new URL(getPlatform(platform).publishUrl),ap=a.pathname.replace(/\/$/,''),bp=b.pathname.replace(/\/$/,'');return ['olx','facebook'].includes(platform)&&isAllowedUrl(platform,a.href)&&a.origin===b.origin&&(ap===bp||ap.startsWith(bp+'/'));}catch{return false;}
 }
 async function prelude(page,platform,params){
  if(!onPublishRoute(page,platform)||(await detectSecurityChallenge(page)).detected)return null;
@@ -24,7 +24,7 @@ async function prelude(page,platform,params){
  if(!option||!await verifyFieldIdentity(field.locator,step)||!await field.locator.evaluate(el=>el.required||el.getAttribute('aria-required')==='true'))return null;
  if(await hasUnknownRequiredFields(page,[field.descriptor.css]))return null;
  // A prelude is not a partial publication form: no other visible editable input or upload.
- if(await page.locator('input,textarea,select,[contenteditable="true"]').evaluateAll((els,css)=>els.some(el=>!el.matches(css)&&!el.disabled&&el.type!=='hidden'&&(el.type==='file'||el.getClientRects().length)),field.descriptor.css))return null;
+ if(await page.locator('input,textarea,select,[contenteditable="true"],[role="combobox"],[aria-haspopup="listbox"]').evaluateAll((els,css)=>els.some(el=>!el.matches(css)&&!el.disabled&&el.type!=='hidden'&&(el.type==='file'||el.getClientRects().length)),field.descriptor.css))return null;
  for(const name of PUBLISH_COMMIT_LABELS)if(await page.getByRole('button',{name,exact:true}).count())return null;
  let next=null;
  for(const name of PUBLISH_NEXT_LABELS){
@@ -34,7 +34,9 @@ async function prelude(page,platform,params){
   next={name,locator:loc};
  }
  const identity=await identifyObservedElement(field.locator);let fieldLabel=null;
- for(const label of FIELD_MEMORY_LABELS[input])if(identity&&await identifyObservedElement(page.getByLabel(label,{exact:true}))===identity){fieldLabel=label;break;}
+ for(const label of FIELD_MEMORY_LABELS[input]){
+  if(identity&&(await identifyObservedElement(page.getByLabel(label,{exact:true}))===identity||await identifyObservedElement(page.getByRole('combobox',{name:label,exact:true}))===identity)){fieldLabel=label;break;}
+ }
  return fieldLabel&&page.url()===url?{url,step,field,option,next,descriptor:{input,fieldLabel,nextLabel:next?.name??null}}:null;
 }
 async function readback(page,skill,params,stages){
@@ -57,7 +59,7 @@ export async function advanceCategoryPrelude(page,platform,params,{authorized,co
   if(!current||seen.has(current.step.input)||!authorized())return null;
   const first=current,input=first.step.input;
   seen.add(input);
-  await first.field.locator.selectOption({label:first.option},{timeout:5000});
+  await applyExplicitSelect(page,first.field.locator,first.option);
   if(!onPublishRoute(page,platform)||(await detectSecurityChallenge(page)).detected||!authorized())return null;
   const after=await prelude(page,platform,params);
   let clicked=false;

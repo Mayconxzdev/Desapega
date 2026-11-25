@@ -5,7 +5,7 @@ import {identifyObservedElement,FIELD_MEMORY_LABELS} from './shared-field-memory
 import {getPlatform,isAllowedUrl} from '../platforms/registry.js';
 
 function route(page,platform){
- try{const actual=new URL(page.url()),expected=new URL(getPlatform(platform).publishUrl);return ['olx','facebook'].includes(platform)&&isAllowedUrl(platform,actual.href)&&actual.origin===expected.origin&&actual.pathname.replace(/\/$/,'')===expected.pathname.replace(/\/$/,'');}catch{return false;}
+ try{const actual=new URL(page.url()),expected=new URL(getPlatform(platform).publishUrl),ap=actual.pathname.replace(/\/$/,''),ep=expected.pathname.replace(/\/$/,'');return ['olx','facebook'].includes(platform)&&isAllowedUrl(platform,actual.href)&&actual.origin===expected.origin&&(ap===ep||ap.startsWith(ep+'/'));}catch{return false;}
 }
 async function bounded(task,ms=2000){
  const controller=new AbortController();

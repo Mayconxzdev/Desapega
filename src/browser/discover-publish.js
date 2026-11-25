@@ -16,7 +16,8 @@ export async function exactOption(locator,value){
 export async function discoverPublishProcedure(page,platform,params={}){
  if(!['olx','facebook'].includes(platform)||!isAllowedUrl(platform,page.url()))return null;
  const expected=new URL(getPlatform(platform).publishUrl),current=new URL(page.url());
- if(current.origin!==expected.origin||current.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,''))return null;
+ const cp=current.pathname.replace(/\/$/,''),ep=expected.pathname.replace(/\/$/,'');
+ if(current.origin!==expected.origin||(cp!==ep&&!cp.startsWith(ep+'/')))return null;
  const steps=[],seen=new Set();
  for(const [input,kind] of PUBLISH_FIELD_SPECS){
   const step={kind,input,url:page.url()};

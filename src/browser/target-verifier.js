@@ -9,7 +9,7 @@ export async function verifyReplayTarget(locator,step){
   if(el.disabled||el.readOnly||el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-readonly')==='true'||el.closest('[inert],[aria-hidden="true"]'))return false;
   if(/senha|password|token|one-time-code|\bcpf\b|\bcvv\b|cart[aã]o|credit.card|\bcc-|\bpix\b|payment|pagamento|e.?mail|telefone|phone|street-address|postal-code|endere[cç]o residencial/i.test(meta))return false;
   if(kind==='fill')return el.getClientRects().length>0&&(tag==='textarea'||tag==='input'&&['text','number','search',''].includes(type)||el.isContentEditable);
-  if(kind==='select')return tag==='select'&&el.getClientRects().length>0;
+  if(kind==='select')return (tag==='select'||el.getAttribute('role')==='combobox'||el.getAttribute('aria-haspopup')==='listbox')&&el.getClientRects().length>0;
   if(kind==='upload')return tag==='input'&&type==='file';
   if(kind!=='click'||!el.getClientRects().length)return false;
   if(critical)return tag==='button'||el.getAttribute('role')==='button'||type==='submit';
@@ -18,10 +18,35 @@ export async function verifyReplayTarget(locator,step){
   return ['button','a'].includes(tag)||['button','option','menuitem','tab','radio','checkbox'].includes(el.getAttribute('role'))||tag==='input'&&['button','checkbox','radio'].includes(type);
  },{kind:step.kind,critical:Boolean(step.critical)})===true;}catch{return false;}
 }
-// Resolve a seller-supplied native option without fuzzy matching or guessing.
+// Resolve a seller-supplied native select or ARIA combobox option without fuzzy matching or guessing.
 export async function resolveExplicitOptionLabel(locator,value){
  if(typeof value!=='string'||!value.trim()||value.length>120||await locator.count()!==1)return null;
- try{return await locator.evaluate((el,value)=>{const norm=s=>String(s).normalize('NFC').replace(/\s+/g,' ').trim().toLocaleLowerCase('pt-BR');const matches=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));return el.tagName==='SELECT'&&!el.multiple&&matches.length===1&&Boolean(matches[0].value)&&!matches[0].disabled&&!matches[0].hidden&&!matches[0].closest('optgroup[disabled]')?matches[0].label:null;},value);}catch{return null;}
+ try{return await locator.evaluate((el,value)=>{
+  const norm=s=>String(s||'').normalize('NFC').replace(/\s+/g,' ').trim().toLocaleLowerCase('pt-BR');
+  if(el.tagName==='SELECT'){
+   const matches=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));
+   return !el.multiple&&matches.length===1&&Boolean(matches[0].value)&&!matches[0].disabled&&!matches[0].hidden&&!matches[0].closest('optgroup[disabled]')?matches[0].label:null;
+  }
+  const isAria=el.getAttribute('role')==='combobox'||el.getAttribute('aria-haspopup')==='listbox';
+  if(!isAria)return null;
+  const listboxId=el.getAttribute('aria-controls')||el.getAttribute('aria-owns');
+  const root=el.getRootNode?.()||document;
+  const listbox=listboxId?root.getElementById?.(listboxId):null;
+  if(!listbox)return null;
+  const options=Array.from(listbox.querySelectorAll('[role="option"]')).filter(o=>o.getAttribute('aria-disabled')!=='true'&&!o.hasAttribute('disabled'));
+  const matches=options.filter(o=>norm(o.textContent)===norm(value));
+  return matches.length===1?matches[0].textContent.replace(/\s+/g,' ').trim():null;
+ },value);}catch{return null;}
+}
+export async function applyExplicitSelect(page,locator,label){
+ const isNative=await locator.evaluate(el=>el.tagName==='SELECT');
+ if(isNative){await locator.selectOption({label},{timeout:10000});return;}
+ const listboxId=await locator.evaluate(el=>el.getAttribute('aria-controls')||el.getAttribute('aria-owns')||'');
+ await locator.click({timeout:5000});
+ const scope=listboxId?page.locator('#'+listboxId):page.locator('[role="listbox"]');
+ const option=scope.getByRole('option',{name:label,exact:true});
+ if(await option.count()!==1)throw new Error('Opção ARIA combobox inexistente ou ambígua.');
+ await option.click({timeout:5000});
 }
 export async function verifyReplayResult(locator,step,value){
  if(typeof locator?.evaluate!=='function'||await locator.count()!==1)return false;
@@ -37,8 +62,22 @@ export async function verifyReplayResult(locator,step,value){
   }
   if(kind==='select'){
    const norm=s=>clean(s).normalize('NFC').toLocaleLowerCase('pt-BR');
-   const matched=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));
-   return el.tagName==='SELECT'&&!el.multiple&&matched.length===1&&Boolean(matched[0].value)&&matched[0].selected&&!matched[0].disabled&&!matched[0].hidden&&!matched[0].closest('optgroup[disabled]');
+   if(el.tagName==='SELECT'){
+    const matched=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));
+    return !el.multiple&&matched.length===1&&Boolean(matched[0].value)&&matched[0].selected&&!matched[0].disabled&&!matched[0].hidden&&!matched[0].closest('optgroup[disabled]');
+   }
+   const isAria=el.getAttribute('role')==='combobox'||el.getAttribute('aria-haspopup')==='listbox';
+   if(!isAria)return false;
+   const displayed=el.value||el.getAttribute('data-selected-label')||el.innerText||'';
+   if(norm(displayed)!==norm(value))return false;
+   const listboxId=el.getAttribute('aria-controls')||el.getAttribute('aria-owns');
+   const root=el.getRootNode?.()||document;
+   const listbox=listboxId?root.getElementById?.(listboxId):null;
+   if(listbox){
+    const selected=Array.from(listbox.querySelectorAll('[role="option"][aria-selected="true"]'));
+    if(selected.length===1&&norm(selected[0].textContent)!==norm(value))return false;
+   }
+   return true;
   }
   if(kind==='upload'){
    const expected=value.map(file=>String(file).split(/[\\/]/).pop()).sort();const actual=Array.from(el.files||[],f=>f.name).sort();

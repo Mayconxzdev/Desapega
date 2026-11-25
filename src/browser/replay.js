@@ -1,4 +1,4 @@
-import { verifyReplayTarget, verifyReplayResult, resolveExplicitOptionLabel } from './target-verifier.js';
+import { verifyReplayTarget, verifyReplayResult, resolveExplicitOptionLabel, applyExplicitSelect } from './target-verifier.js';
 import { combineChooserSteps, safeChooserDescriptor, uploadWithChooser } from './upload-executor.js';
 import { isAllowedUrl } from '../platforms/registry.js';
 import { buildLocatorCandidates, detectSecurityChallenge } from '../automation/router.js';
@@ -253,7 +253,11 @@ export async function replaySteps(
       const requested=resolveTemplateValue(step,params);
       const label=platform==='lab'?requested:await resolveExplicitOptionLabel(locator,requested);
       if(label===null)return {status:'assisted_required',reason:'Opção explícita inexistente ou ambígua.'};
-      if(platform==='lab'||!await verifyReplayResult(locator,step,requested))await locator.selectOption({ label }, { timeout: 10000 });
+      if(platform==='lab'){
+        await locator.selectOption({ label }, { timeout: 10000 });
+      }else if(!await verifyReplayResult(locator,step,requested)){
+        await applyExplicitSelect(page, locator, label);
+      }
     }
     if (step.kind === 'upload') {
       if (!Array.isArray(params.photos) || !params.photos.length) {
