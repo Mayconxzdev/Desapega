@@ -42,6 +42,19 @@ export function availabilityJobCurrent(store,job){
  if(job.payload.availability==='active'&&store.getSetting(saleKey(listing.productId),false))return false;
  return !desired||(desired.availability===job.payload.availability&&desired.revision===job.payload.revision);
 }
+export function reapplyCurrentAvailabilityAfterStaleEffect(store,staleJob){
+ return store.transaction(()=>{
+  const listing=store.getListing(staleJob.payload?.listingId);
+  if(!listing||listing.productId!==staleJob.productId||listing.platform!==staleJob.platform||!listing.externalUrl||listing.platform==='lab')return null;
+  const desired=availabilityIntent(store,listing.id);
+  if(!desired||desired.availability===staleJob.payload?.availability)return null;
+  const currentJob=desired.jobId?store.getJob(desired.jobId):null;
+  if(currentJob&&['queued','running','awaiting_verification'].includes(currentJob.status))return {status:'covered',jobId:currentJob.id};
+  if(currentJob&&['needs_attention','needs_teaching'].includes(currentJob.status))return {status:'blocked',jobId:currentJob.id};
+  const repaired=requestAvailability(store,listing.id,desired.availability,{reason:'reconciled-stale-external-effect',force:true});
+  return repaired.jobId?{status:'queued',jobId:repaired.jobId,revision:availabilityIntent(store,listing.id)?.revision??null}:null;
+ });
+}
 export function confirmProductSale(store,productId,{soldPlatform=null}={}){
  if(soldPlatform!==null&&!['olx','facebook','lab'].includes(soldPlatform))throw Error('Plataforma da venda inválida.');
  return store.transaction(()=>{

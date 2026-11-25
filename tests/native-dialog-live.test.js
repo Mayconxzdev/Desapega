@@ -38,7 +38,7 @@ for(const useFlaUi of [false,true]){
   assert.equal(native.lastDiagnostic,'browser_not_unique');
   assert.equal(await page.locator('#photos').evaluate(el=>el.files.length),0);
   assert.equal(await native.select({browser,photos:files,useFlaUi}),true,'Owned Windows dialog was not confirmed: '+native.lastDiagnostic);
-  assert.ok((useFlaUi?['flaui-win32-exact-controls']:['windows-uia','win32-exact-controls']).includes(native.lastExecutor));
+  assert.ok((useFlaUi?['flaui-win32-exact-controls']:['windows-uia','win32-exact-controls']).includes(native.lastExecutor),`Unexpected native dialog executor: ${native.lastExecutor}; diagnostic=${native.lastDiagnostic}`);
   t.diagnostic('Actual executor: '+native.lastExecutor);
   await page.waitForFunction(()=>document.getElementById('photos').files.length===2,null,{timeout:10000});
   assert.equal(await verifyReplayResult(page.locator('#photos'),{kind:'upload'},files),true);

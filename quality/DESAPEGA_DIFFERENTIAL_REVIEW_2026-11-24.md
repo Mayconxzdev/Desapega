@@ -114,3 +114,11 @@ Propostas simultâneas OLX/Facebook agora são registradas em aprovações disti
 ## Parecer
 
 As correções locais de atestação do runtime por conexão, resposta/venda, revisão de disponibilidade, outbox, diálogo nativo e cópia do pacote por versão têm testes de regressão e builds locais verdes. **A branch e a versão candidata não estão aprovadas para release nem para operações comerciais.** Aguardar a decisão do proprietário sobre reserva/TTL, homologar IA e instalação em hardware de destino, implementar o broker seguro dos observers opcionais e completar os gates externos antes de promover.
+
+## Atualização após reprodução de reconciliação tardia (24/11/2026)
+
+- Nova condição reproduzida: uma mutação antiga de disponibilidade ficou visível depois que o job mais recente de venda havia terminado. A reconciliação antiga confirmava o estado remoto antigo e deixava a intenção local atual sem novo job corretivo.
+- Correção em `src/sales/inventory-runtime.js` e `src/worker.js`: conclusão do job obsoleto, rechecagem transacional da intenção atual e nova revisão corretiva se nenhum job atual `queued`, `running` ou `awaiting_verification` já cobrir a correção. Estados `needs_attention`/`needs_teaching` continuam aguardando intervenção. Teste de regressão no SQLite QA reproduz a falha anterior e termina com a disponibilidade externa sintética convergindo novamente para `sold`.
+- Evidência atual: `tests/phase2-store-flow.test.js` 8/8 e gate Node integral 286/286, 0 falhas/cancelamentos/ignorados, 79 arquivos. Python 3/3; Rust/MSVC 3/3; diálogo Chromium/FlaUI 2/2.
+- Nova candidata NSIS 0.2.1: SHA-256 `4C79D28FFC7C539E62B5EFB0708D1564303FEF9BCB15C0009B42EAE15477F3CF`, unsigned; 7-Zip 26.02 testou e extraiu 2.491 arquivos, metadados 0.2.1. O sidecar extraído foi iniciado em QA isolado e respondeu health HTTP 200, `draft-only`, live=false. A interface Tauri não foi iniciada nem instalada; a candidata não é release.
+- Persistem os gates externos deste arquivo: política de reserva/TTL sem resposta, PC pessoal offline, IA local sem benchmark em hardware destino, sem contas reais ou operações comerciais, e observers opcionais bloqueados sem broker verificável.

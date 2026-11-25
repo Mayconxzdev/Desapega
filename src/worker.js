@@ -1,7 +1,7 @@
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
-import {reconcileLatePublication,availabilityJobCurrent,availabilityIntent,isPublicationHeld} from './sales/inventory-runtime.js';
+import {reconcileLatePublication,availabilityJobCurrent,availabilityIntent,isPublicationHeld,reapplyCurrentAvailabilityAfterStaleEffect} from './sales/inventory-runtime.js';
 import {editJobCurrent,applyVerifiedEdit} from './sales/edit-requests.js';
 
 const SUPPORTED_KINDS = new Set([
@@ -159,9 +159,13 @@ export class WorkerQueue {
 
       if(job.kind==='update-listing'&&!availabilityJobCurrent(this.store,job)){
         if(alreadyDone){
-          this.store.setJobStatus(job.id,'completed','Efeito antigo reconciliado; solicitação mais recente permanece como estado desejado.');
-          this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled-stale-update-listing',status:'verified',details:{platform:job.platform,listingId:job.payload?.listingId,revision:job.payload?.revision,currentIntent:availabilityIntent(this.store,job.payload?.listingId)}});
-          reconciled.push({job:this.store.getJob(job.id),outcome:'superseded_verified'});
+          const recovery=this.store.transaction(()=>{
+            this.store.setJobStatus(job.id,'completed','Efeito antigo reconciliado; verificada reconciliação da intenção mais recente.');
+            const repair=reapplyCurrentAvailabilityAfterStaleEffect(this.store,job);
+            this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled-stale-update-listing',status:'verified',details:{platform:job.platform,listingId:job.payload?.listingId,revision:job.payload?.revision,currentIntent:availabilityIntent(this.store,job.payload?.listingId),recovery:repair}});
+            return repair;
+          });
+          reconciled.push({job:this.store.getJob(job.id),outcome:'superseded_verified',recovery});
         }else if(confirmedAbsent){
           this.store.setJobStatus(job.id,'cancelled','Solicitação obsoleta; ausência confirmada e atualização não repetida.');
           this.store.recordEvidence({entityType:'job',entityId:job.id,action:'reconciled-stale-update-listing',status:'confirmed_absent',details:{platform:job.platform,listingId:job.payload?.listingId,revision:job.payload?.revision,currentIntent:availabilityIntent(this.store,job.payload?.listingId)}});

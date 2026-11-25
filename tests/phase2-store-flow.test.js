@@ -138,6 +138,43 @@ test('late reconciliation of an old update-listing result cannot overwrite a new
  assert.equal(store.getJob(currentIntent.jobId).status,'queued');
 });
 
+test('late verified stale availability effect requeues the current intent after its job completed',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'desapega-late-stale-availability-effect-'));const store=new Store(dir);
+ t.after(()=>{try{store.close();}finally{rmSync(dir,{recursive:true,force:true});}});
+ const product=store.addProduct({title:'Pixel 8',price:500,description:'Fixture'});
+ const listing=store.saveListingDraft(product.id,'olx',{title:product.title,priceCents:50000});
+ store.updateListingStatus(listing.id,'published','https://www.olx.com.br/d/celular-123456789');
+ const staleRequest=requestAvailability(store,listing.id,'paused');
+ const staleJob=store.getJob(staleRequest.jobId);store.setJobStatus(staleJob.id,'awaiting_verification','Synthetic uncertain pause');
+ let externalAvailability='paused';
+ const worker=new WorkerQueue({store,handlers:{
+  verifyOperation:async job=>({verified:externalAvailability===job.payload?.availability}),
+  updateListing:async job=>{externalAvailability=job.payload.availability;return {status:'availability_updated',verified:true};}
+ }});
+
+ const sale=confirmProductSale(store,product.id,{soldPlatform:'olx'});
+ const soldIntent=sale.listings.find(item=>item.id===listing.id);
+ assert.equal(soldIntent.requestedStatus,'sold');
+ await worker.processNext();
+ assert.equal(externalAvailability,'sold');
+ assert.equal(store.getJob(soldIntent.jobId).status,'completed');
+
+ // A previously uncertain platform request can become visible after the newer update.
+ externalAvailability='paused';
+ const reconciled=await worker.reconcileAwaitingVerification();
+ assert.equal(reconciled.find(item=>item.job.id===staleJob.id)?.outcome,'superseded_verified');
+ const currentIntent=store.getSetting('sales.availability.'+listing.id);
+ assert.equal(currentIntent.availability,'sold');
+ assert.notEqual(currentIntent.jobId,soldIntent.jobId);
+ const repairJob=store.getJob(currentIntent.jobId);
+ assert.equal(repairJob.status,'queued');
+ assert.equal(repairJob.payload.availability,'sold');
+
+ await worker.processNext();
+ assert.equal(externalAvailability,'sold');
+ assert.equal(store.getJob(repairJob.id).status,'completed');
+});
+
 test('verified in-flight availability update does not overwrite a sale confirmed during the external action',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'desapega-inflight-availability-sale-'));const store=new Store(dir);
  t.after(()=>{try{store.close();}finally{rmSync(dir,{recursive:true,force:true});}});
