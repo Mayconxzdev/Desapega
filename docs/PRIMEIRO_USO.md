@@ -1,11 +1,11 @@
 # Primeiro uso — guia do vendedor
-**Experiência desejada; a versão atual ainda não está homologada comercialmente.** Leia [estado atual](../IMPLEMENTATION_STATUS.md) antes de instalar. Não usar candidata como vendedor definitivo.
+**Experiência desejada; a versão atual ainda está em validação antes da homologação comercial.** Leia [estado atual](../IMPLEMENTATION_STATUS.md) antes de instalar. A versão candidata destina-se a validação e avaliação técnica; recomenda-se aguardar a homologação comercial antes do uso definitivo em operação real.
 
-1. Copiar apenas instalador verificado (hash e origem), não pasta de dados ou sessões do servidor. Candidatas anteriores sem assinatura; conferir SHA-256, não ignorar alerta sem validar.
-2. Abrir aplicativo e concluir Smart Setup. Diagnóstico deve escolher navegadores, preparar armazenamento e runtime, testar componentes e IA; consentir downloads necessários. Não é preciso escolher frameworks.
-3. Entrar na conta pessoal OLX e perfil pessoal Marketplace nas interfaces legítimas; efetuar verificações necessárias. Parear WhatsApp pessoal por QR ou configurar Telegram. Não enviar senhas/tokens no chat.
-4. Conferir prontidão real de cada operação. Local pronto não é comercial pronto. Quando homologado, enviar fotos e texto, por exemplo “Vende esse iPhone 13, 128GB, bateria 87%, quero 1900, mínimo 1750”. Mínimo opcional, privado.
-5. O Desapega deve notificar resultados verificados por plataforma, responder compradores e consultar só fatos faltantes e decisões finais. Não precisa abrir navegador por rotina. Se houver dúvida sobre proposta, identificar a correta.
+1. Copiar apenas instalador verificado (hash e origem), mantendo pastas de dados e sessões isoladas por máquina. Candidatas anteriores sem assinatura exigem conferência de SHA-256 antes de prosseguir.
+2. Abrir aplicativo e concluir Smart Setup. O diagnóstico identifica navegadores, prepara armazenamento e runtime, testa componentes e IA mediante consentimento para downloads necessários. A seleção de frameworks e motores pode ser automática, mantendo controles avançados disponíveis para ajustes manuais quando desejado.
+3. Entrar na conta pessoal OLX e perfil pessoal Marketplace nas interfaces legítimas; efetuar verificações necessárias. Parear WhatsApp pessoal por QR ou configurar Telegram. Nunca enviar senhas ou tokens no chat.
+4. Conferir prontidão real de cada operação. Local pronto não equivale a comercial pronto. Quando homologado, enviar fotos e texto, por exemplo “Vende esse iPhone 13, 128GB, bateria 87%, quero 1900, mínimo 1750”. Mínimo opcional e privado.
+5. O Desapega deve notificar resultados verificados por plataforma, responder compradores e consultar só fatos faltantes e decisões finais. O fluxo rotineiro dispensa abertura manual do navegador, embora a visualização ou intervenção direta permaneça disponível quando útil. Se houver dúvida sobre proposta, identificar a correta.
 6. Quando vender, informar “Vendi o iPhone” com identificação suficiente. O Desapega deve encerrar/atualizar anúncios e parar negociação; confirmar somente após verificação.
 7. Manter computador ligado para monitoramento; botão X pode ocultar na bandeja; “Sair” encerra. Em falha técnica, preservar tarefas; reautenticar legitimamente se necessário.
 8. Logs locais em %LOCALAPPDATA%/Desapega; compartilhar apenas diagnóstico redigido. Downloads interrompidos de runtime compatível podem ser retomados mediante nova autorização; arquivo parcial não é runtime instalado.

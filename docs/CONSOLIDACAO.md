@@ -7,6 +7,6 @@ Backup: C:\Users\Projeto3\AppData\Local\Desapega-Documentacao-Arquivo\Desapega-d
 
 SHA-256 do ZIP: d27faaea0426c4ef441c77ba6c8fcecd01e1eab75ef3c45bd2b0afd3d1c6a624
 
-Foram retirados os antigos diretórios de relatórios/pesquisas e documentos normativos redundantes; README, AGENTS, arquitetura, segurança, contribuição, changelog e estado foram reescritos. Licenças, código, dependências, dados, sessões e instaladores foram preservados. O índice bibliográfico conserva 57 entradas históricas sem recomendações antigas. As 15 ilustrações SVG são conceituais, não screenshots ou métricas reais. O backup não deve ser lido como instrução de implementação; consultar somente para recuperar evidências.
+Foram retirados os antigos diretórios de relatórios/pesquisas e documentos normativos redundantes; README, AGENTS, arquitetura, segurança, contribuição, changelog e estado foram reescritos. Licenças, código, dependências, dados, sessões e instaladores foram preservados. O índice bibliográfico conserva 57 entradas históricas sem recomendações antigas. As 15 ilustrações SVG são conceituais, não screenshots ou métricas reais. O backup histórico atua como arquivo de referência e consulta de evidências, sem substituir as diretrizes vigentes da especificação mestre.
 
 Não houve commit/push/merge, regressão comercial, instalação ou implementação do novo motor nesta rodada documental. A arquitetura-alvo e os gates não são declaração de funcionalidade pronta.

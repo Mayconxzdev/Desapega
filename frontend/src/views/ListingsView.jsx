@@ -51,15 +51,31 @@ export function ListingsView({ listings, products, onRefresh }) {
     }
   }
 
+  async function handleRunJobs() {
+    setBusyId('__queue__');
+    setErr('');
+    setNotice('');
+    try {
+      const results = await api.runJobs();
+      const count = Array.isArray(results) ? results.length : 0;
+      setNotice(count > 0 ? `Fila processada: ${count} tarefa(s).` : 'Fila verificada: nenhuma tarefa pendente.');
+      await onRefresh();
+    } catch (e) {
+      setErr(e.message || 'Falha ao processar fila.');
+    } finally {
+      setBusyId('');
+    }
+  }
+
   return (
     <div className="card stack">
       <div className="card-header" style={{ marginBottom: 0 }}>
         <h3 className="card-title">Anúncios na OLX e Facebook ({listings.length})</h3>
-        <button className="btn btn-sm" onClick={async () => { await api.runJobs(); await onRefresh(); }}>
+        <button className="btn btn-sm" type="button" disabled={busyId === '__queue__'} onClick={handleRunJobs}>
           Processar fila
         </button>
       </div>
-      {err && <div className="alert alert-danger">{err}</div>}
+      {err && <div className="alert alert-danger" role="alert">{err}</div>}
       {notice&&<div className="alert alert-info" role="status">{notice}</div>}
       {editing&&<form className="card stack" onSubmit={saveEdit}>
         <h3 className="card-title">Editar anúncio — {editing.platform.toUpperCase()}</h3>
@@ -75,19 +91,21 @@ export function ListingsView({ listings, products, onRefresh }) {
           <button className="btn btn-sm" onClick={()=>{setAssisted(null);setCopied('');}}>Fechar pacote</button>
         </div>
         <div className="alert alert-info">Este pacote não publica nem modifica sua conta. Confira os dados, abra a plataforma e conclua pelo seu navegador. O Desapega não marcará o anúncio como publicado sem confirmação.</div>
-        {[['Título',assisted.data.title],['Preço (R$)',Number.isSafeInteger(assisted.data.priceCents)?(assisted.data.priceCents/100).toFixed(2).replace('.',','):''],['Descrição',assisted.data.description]].map(([label,value])=><div key={label} className="stack">
+        {[['Título',assisted.data.title],['Preço (R$)',Number.isSafeInteger(assisted.data.priceCents)?(assisted.data.priceCents/100).toFixed(2).replace('.',','):''],['Descrição',assisted.data.description]].map(([label,value])=>{
+          const copyBtnLabel = label === 'Preço (R$)' ? 'Copiar preço (R$)' : `Copiar ${label.toLowerCase()}`;
+          return <div key={label} className="stack">
           <label>{label}</label>
           <div className="row"><textarea className="input" readOnly value={value||''} rows={label==='Descrição'?4:1} style={{flex:1}}/>
-          <button className="btn btn-sm" onClick={async()=>{try{await navigator.clipboard.writeText(value||'');setCopied(label+' copiado.');}catch{setCopied('Selecione o texto e copie manualmente.');}}}>Copiar {label.toLowerCase()}</button></div>
-        </div>)}
+          <button className="btn btn-sm" type="button" onClick={async()=>{try{await navigator.clipboard.writeText(value||'');setCopied(label+' copiado.');}catch{setCopied('Selecione o texto e copie manualmente.');}}}>{copyBtnLabel}</button></div>
+        </div>;})}
         {copied&&<span role="status">{copied}</span>}
         <div className="row" style={{flexWrap:'wrap'}}>
           {(assisted.data.photos||[]).filter(u=>typeof u==='string'&&/^\/api\/media\/[a-f0-9-]{36}\.(jpg|png|webp)$/.test(u)).map((u,i)=><a key={u} href={u} download className="btn btn-sm">Salvar foto {i+1}</a>)}
         </div>
         <p className="muted">Abra a página oficial pelo navegador habitual:</p>
-        <textarea readOnly className="input" rows={1} value={assisted.platform==='olx'?'https://www.olx.com.br/anunciar':'https://www.facebook.com/marketplace/create/item'}/>
+        <textarea readOnly className="input" aria-label="URL oficial da plataforma" rows={1} value={assisted.platform==='olx'?'https://www.olx.com.br/anunciar':'https://www.facebook.com/marketplace/create/item'}/>
       </section>}
-      <div className="table-wrap">
+      <div className="table-scroll table-wrap">
         <table>
           <thead>
             <tr>
@@ -128,7 +146,7 @@ export function ListingsView({ listings, products, onRefresh }) {
                     <td className="muted">{formatDateTime(updated)}</td>
                     <td>
                       <div className="row">
-                        {['olx','facebook'].includes(l.platform) && !extUrl && l.data?.title && <button className="btn btn-sm" onClick={()=>{setCopied('');setAssisted({platform:l.platform,data:l.data});}}>Preparar publicação</button>}
+                        {!l.confirmedSold && l.status !== 'sold' && ['olx','facebook'].includes(l.platform) && !extUrl && l.data?.title && <button className="btn btn-sm" type="button" onClick={()=>{setCopied('');setAssisted({platform:l.platform,data:l.data});}}>Preparar publicação</button>}
                         {!l.confirmedSold&&l.status!=='sold'&&<button className="btn btn-sm" disabled={busyId===l.id} onClick={()=>{const original={title:l.data?.title||prod?.title||'',description:l.data?.description||prod?.description||'',priceCents:l.data?.priceCents??prod?.priceCents??0};setEditing({id:l.id,platform:l.platform,original,title:original.title,description:original.description,price:(original.priceCents/100).toFixed(2).replace('.',',')});}}>Editar</button>}
                         {!l.confirmedSold&&l.status!=='sold'&&(l.status==='paused'?<button className="btn btn-sm" disabled={busyId===l.id} onClick={()=>handleResume(l.id)}>Retomar</button>:<button className="btn btn-sm" disabled={busyId === l.id} onClick={() => handlePause(l.id)}><PauseCircle size={13} /> Pausar</button>)}
                         <button className="btn btn-sm btn-primary" disabled={busyId === l.id||l.confirmedSold||l.status==='sold'} onClick={() => handleSold(l.id)}>

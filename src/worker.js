@@ -1,3 +1,5 @@
+import PQueue from 'p-queue';
+import { createOperationTracker } from './core/operation-state-machine.js';
 import { canCommitLiveAction, prepareListingCopy } from './policy.js';
 import { classifyFailureCause, classifyNormativeFailure, getRetryPolicy } from './contracts.js';
 import { redactSecrets } from './security.js';
@@ -13,6 +15,15 @@ const SUPPORTED_KINDS = new Set([
   'update-listing',
   'edit-listing',
 ]);
+
+export const JOB_PRIORITIES = Object.freeze({
+  'update-listing': 100,
+  'reply-buyer': 80,
+  'edit-listing': 70,
+  'publish-listing': 60,
+  'prepare-listing': 50,
+  'sync-inbox': 30,
+});
 
 /**
  * Worker síncrono padrão: prepara rascunhos locais de forma segura sem publicação externa.
@@ -85,6 +96,34 @@ export class WorkerQueue {
     this.circuitCooldownMs = circuitCooldownMs;
     this.clock=clock;
     this.random=random;
+    this.platformQueues = new Map();
+    this.recentTransitions = [];
+  }
+
+  getPlatformQueue(platform = 'default') {
+    const key = String(platform || 'default');
+    if (!this.platformQueues.has(key)) {
+      this.platformQueues.set(key, new PQueue({ concurrency: 1 }));
+    }
+    return this.platformQueues.get(key);
+  }
+
+  enqueueOnPlatform(platform, kind, taskFn, { signal } = {}) {
+    const queue = this.getPlatformQueue(platform);
+    const priority = JOB_PRIORITIES[kind] ?? 40;
+    return queue.add(taskFn, { priority, ...(signal ? { signal } : {}) });
+  }
+
+  _recordTransition(job, finalState, history) {
+    this.recentTransitions.push({
+      jobId: job?.id ?? null,
+      platform: job?.platform ?? null,
+      kind: job?.kind ?? null,
+      state: finalState,
+      steps: history.length,
+      at: new Date().toISOString(),
+    });
+    if (this.recentTransitions.length > 25) this.recentTransitions.shift();
   }
 
   _circuitKey(platform, kind) {
@@ -251,10 +290,17 @@ export class WorkerQueue {
     for (const j of jobs) {
       if (j.status in counts) counts[j.status] += 1;
     }
+    const queues = Object.fromEntries(
+      [...this.platformQueues.entries()].map(([plat, q]) => [plat, { size: q.size, pending: q.pending }])
+    );
     return {
       paused: this.isPaused(),
       total: jobs.length,
       counts,
+      stateMachine: 'xstate-v5',
+      queueEngine: 'p-queue',
+      queues,
+      recentTransitions: this.recentTransitions.slice(-10),
     };
   }
 
@@ -788,10 +834,18 @@ export class WorkerQueue {
   async processAll(limit = 30, {onProgress = () => {},concurrency=1} = {}) {
     const results = [];
     const slots=Number(concurrency)>=2?2:1;
+    const batchQueue = new PQueue({ concurrency: slots });
     for(let i=0;i<limit;){
       const count=Math.min(slots,limit-i);
-      const batch=await Promise.all(Array.from({length:count},async()=>{const r=await this.processNext();onProgress();return r;}));
+      const tracker = createOperationTracker({ kind: 'batch', platform: 'multi' });
+      tracker.send('VALIDATE');
+      tracker.send('LEASE');
+      tracker.send('EXECUTE');
+      const batch=await Promise.all(Array.from({length:count},()=>batchQueue.add(async()=>{const r=await this.processNext();onProgress();return r;})));
       const worked=batch.filter(r=>r&&!r.circuitOpen);
+      tracker.send(worked.length ? 'VERIFY_OK' : 'ASSISTED');
+      if (worked.length) this._recordTransition(worked[0]?.job, tracker.state(), tracker.history());
+      tracker.stop();
       results.push(...worked);i+=worked.length;
       if(!worked.length){const deferred=batch.find(r=>r?.circuitOpen);if(deferred)results.push(deferred);break;}
     }

@@ -1,9 +1,22 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pause, Play, RefreshCw, AlertTriangle } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 
+const JOB_KIND_LABELS = {
+  'prepare-listing': 'Preparar anúncio',
+  'publish-listing': 'Publicar anúncio',
+  'sync-inbox': 'Sincronizar caixa de entrada',
+  'reply-buyer': 'Responder comprador',
+  'update-listing': 'Atualizar anúncio',
+  'edit-listing': 'Editar anúncio',
+};
+
 export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+
   const products = data?.products || [];
   const listings = data?.listings || [];
   const jobs = data?.jobs || [];
@@ -14,21 +27,62 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
   const waStatus = data?.whatsapp?.status || 'disconnected';
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
-  const activeListings = listings.filter((l) => l.status === 'published' || l.status === 'draft');
+  const publishedListings = listings.filter((l) => l.status === 'published');
+  const draftListings = listings.filter((l) => l.status === 'draft' || l.status === 'prepared');
 
   async function toggleWorker() {
-    if (workerPaused) await api.resumeWorker();
-    else await api.pauseWorker();
-    await onRefresh();
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      if (workerPaused) {
+        await api.resumeWorker();
+        setMsg('Automação retomada.');
+      } else {
+        await api.pauseWorker();
+        setMsg('Automação pausada.');
+      }
+      await onRefresh();
+    } catch (e) {
+      setErr(e.message || 'Falha ao alterar estado da automação.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleRunQueue() {
-    await api.runJobs();
-    await onRefresh();
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const results = await api.runJobs();
+      const count = Array.isArray(results) ? results.length : 0;
+      setMsg(count > 0 ? `Fila processada: ${count} tarefa(s) executada(s).` : 'Fila verificada: nenhuma tarefa pendente.');
+      await onRefresh();
+    } catch (e) {
+      setErr(e.message || 'Não foi possível executar a fila.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRefreshClick() {
+    setBusy(true);
+    setErr('');
+    try {
+      await onRefresh();
+    } catch (e) {
+      setErr(e.message || 'Falha ao atualizar painel.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div className="stack">
+      {err && <div className="alert alert-danger" role="alert">{err}</div>}
+      {msg && <div className="alert alert-info" role="status">{msg}</div>}
+
       <div className="card row" style={{ justifyContent: 'space-between' }}>
         <div>
           <div style={{ fontWeight: 700, fontSize: 15 }}>
@@ -39,12 +93,14 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
           </div>
         </div>
         <div className="row">
-          <button className="btn" onClick={onOpenWizard}>Assistente inicial</button>
-          <button className="btn" onClick={handleRunQueue}>Executar fila agora</button>
-          <button className={`btn ${workerPaused ? 'btn-primary' : 'btn-warning'}`} onClick={toggleWorker}>
-            {workerPaused ? <><Play size={15} /> Retomar automação</> : <><Pause size={15} /> Pausar automação</>}
+          <button className="btn" type="button" onClick={onOpenWizard}>Assistente inicial</button>
+          <button className="btn" type="button" disabled={busy} onClick={handleRunQueue}>Executar fila agora</button>
+          <button className={`btn ${workerPaused ? 'btn-primary' : 'btn-warning'}`} type="button" disabled={busy} onClick={toggleWorker}>
+            {workerPaused ? <><Play size={15} aria-hidden="true" /> Retomar automação</> : <><Pause size={15} aria-hidden="true" /> Pausar automação</>}
           </button>
-          <button className="btn" onClick={onRefresh}><RefreshCw size={15} /></button>
+          <button className="btn" type="button" disabled={busy} onClick={handleRefreshClick} aria-label="Atualizar painel" title="Atualizar painel">
+            <RefreshCw size={15} aria-hidden="true" />
+          </button>
         </div>
       </div>
 
@@ -54,8 +110,11 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
           <div className="kpi-value">{products.length}</div>
         </div>
         <div className="card">
-          <div className="kpi-label">Anúncios (OLX / FB)</div>
-          <div className="kpi-value">{activeListings.length}</div>
+          <div className="kpi-label">Anúncios publicados / rascunhos</div>
+          <div className="kpi-value">{publishedListings.length}</div>
+          <div className="muted" style={{ fontSize: 12 }}>
+            {publishedListings.length} publicado(s) • {draftListings.length} rascunho(s)
+          </div>
         </div>
         <div className="card">
           <div className="kpi-label">Conversas ativas</div>
@@ -72,14 +131,14 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
       {pendingApprovals.length > 0 && (
         <div className="card stack">
           <div className="card-header" style={{ marginBottom: 4 }}>
-            <h3 className="card-title row"><AlertTriangle size={16} color="#b45309" /> Pendências aguardando sua decisão</h3>
-            <button className="btn btn-sm" onClick={() => onNavigate('conversas')}>Ver em Conversas</button>
+            <h3 className="card-title row"><AlertTriangle size={16} color="#b45309" aria-hidden="true" /> Pendências aguardando sua decisão</h3>
+            <button className="btn btn-sm" type="button" onClick={() => onNavigate('conversas')}>Ver em Conversas</button>
           </div>
           {pendingApprovals.slice(0, 4).map((ap) => (
             <div key={ap.id} className="row" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
               <div>
                 <strong>{ap.summary}</strong>
-                <div className="muted" style={{ fontSize: 12 }}>{formatDateTime(ap.created_at)}</div>
+                <div className="muted" style={{ fontSize: 12 }}>{formatDateTime(ap.createdAt ?? ap.created_at)}</div>
               </div>
               <StatusBadge status={ap.status} />
             </div>
@@ -91,7 +150,7 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
         <div className="card stack">
           <div className="card-header" style={{ marginBottom: 4 }}>
             <h3 className="card-title">Conexões</h3>
-            <button className="btn btn-sm" onClick={() => onNavigate('configuracoes')}>Gerenciar</button>
+            <button className="btn btn-sm" type="button" onClick={() => onNavigate('configuracoes')}>Gerenciar</button>
           </div>
           <div className="row" style={{ justifyContent: 'space-between' }}>
             <span>OLX Brasil</span>
@@ -110,17 +169,21 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
         <div className="card stack">
           <div className="card-header" style={{ marginBottom: 4 }}>
             <h3 className="card-title">Fila recente</h3>
-            <button className="btn btn-sm" onClick={() => onNavigate('atividade')}>Ver atividade</button>
+            <button className="btn btn-sm" type="button" onClick={() => onNavigate('atividade')}>Ver atividade</button>
           </div>
           {jobs.length === 0 ? (
             <div className="muted">Nenhuma tarefa na fila.</div>
           ) : (
-            jobs.slice(0, 5).map((j) => (
-              <div key={j.id} className="row" style={{ justifyContent: 'space-between', fontSize: 13 }}>
-                <span>{j.type} ({j.platform})</span>
-                <StatusBadge status={j.status} />
-              </div>
-            ))
+            jobs.slice(0, 5).map((j) => {
+              const kind = j.kind ?? j.type;
+              const kindLabel = JOB_KIND_LABELS[kind] || kind || 'Tarefa';
+              return (
+                <div key={j.id} className="row" style={{ justifyContent: 'space-between', fontSize: 13 }}>
+                  <span>{kindLabel} ({String(j.platform || '').toUpperCase()})</span>
+                  <StatusBadge status={j.status} />
+                </div>
+              );
+            })
           )}
         </div>
       </div>

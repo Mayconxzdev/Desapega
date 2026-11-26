@@ -7,7 +7,7 @@ import { classifyBrowserFailure } from '../automation/browser-manager.js';
 import { replaySteps } from '../browser/replay.js';
 import {validatePublishProcedure,validatePublishInputs} from '../browser/publish-procedure.js';
 import {advanceCategoryPrelude} from '../browser/publish-wizard.js';
-import {discoverPublishProcedure,isDiscoveredProcedure,verifyDiscoveredValues,PUBLISH_COMMIT_LABELS} from '../browser/discover-publish.js';
+import {discoverPublishProcedure,isDiscoveredProcedure,verifyDiscoveredValues,waitAndDiagnosePublishForm,PUBLISH_COMMIT_LABELS} from '../browser/discover-publish.js';
 import {PublishProcedureMemory} from '../browser/publish-procedure-memory.js';
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
@@ -300,6 +300,7 @@ export class MarketplaceAdapter {
       waitForAuth = null,
       finishLoginSignal = null,
       timeoutMs = 180_000,
+      preferredBrowser = null,
       onStateChange = () => {},
     } = opts || {};
 
@@ -481,12 +482,12 @@ export class MarketplaceAdapter {
       return runConnect(context, page);
     }
 
-    const { result } = await this.engine.withSession(
+    const { result, channel } = await this.engine.withSession(
       this.platform.id,
       async ({ context: ctx, page: p }) => runConnect(ctx, p),
-      { headless: false, owner: 'connectAccount', keepOpenOnRecoverable: true }
+      { headless: false, owner: 'connectAccount', keepOpenOnRecoverable: true, preferredBrowser }
     );
-    return result;
+    return result && typeof result === 'object' ? { ...result, browserChannel: channel ?? result.browserChannel ?? null } : result;
   }
 
   /**
@@ -812,6 +813,9 @@ export class MarketplaceAdapter {
     let discovered=false,procedureSource=null,learnedIR=null,wizardPrelude=null,learningMemory=this.publishProcedureMemory;
     if(this.platform.id!=='lab'&&!skill?.steps?.length){
       if(!this.operationAuthorizationPolicy(this.platform.id,'prepareForm').allowed||!this.operationAuthorizationPolicy(this.platform.id,'uploadPhotos').allowed)return {status:'assisted_required',reason:'Preparação ou fotos não habilitadas.'};
+      if(typeof page?.locator==='function'){
+        try{await page.locator('input,textarea,select,[role="combobox"],[contenteditable="true"]').first().waitFor({state:'attached',timeout:8000});}catch{}
+      }
       const hasCommit=(await Promise.all(PUBLISH_COMMIT_LABELS.map(name=>page.getByRole('button',{name,exact:true}).count()))).some(Boolean);
       skill=hasCommit?await this.publishProcedureMemory.lookup(page,this.platform.id,params).catch(()=>null):null;
         procedureSource=skill?(skill.rollbackRevision?'learned-rollback':'learned'):'discovered';
@@ -821,7 +825,12 @@ export class MarketplaceAdapter {
         if(wizard){skill=wizard.skill;procedureSource=wizard.source;wizardPrelude=wizard.prelude;learningMemory=this.publishWizardMemory;}
       }
       discovered=isDiscoveredProcedure(skill);
-      if(!discovered)return {status:'assisted_required',reason:'Formulário não reconhecido integralmente; nenhuma publicação iniciada.'};
+      if(!discovered){
+        const diag=await waitAndDiagnosePublishForm(page,this.platform.id,params).catch(()=>null);
+        this.store?.audit?.('publish.form.unrecognized',{platform:this.platform.id,...(diag||{})});
+        const detail=diag?` [encontrados: ${diag.found.join(', ')||'nenhum'} | faltando: ${diag.missing.join(', ')||'nenhum'} | publicar: ${diag.commitButton||'ausente'} | avancar: ${diag.nextButton||'ausente'}${diag.unknownRequired?' | campos obrigatorios extras':''}]`:'';
+        return {status:'assisted_required',reason:'Formulário não reconhecido integralmente; nenhuma publicação iniciada.'+detail,diagnosis:diag};
+      }
     }
     if (skill?.steps?.length) {
       const authorizedPublish=this.platform.id!=='lab' && validatePublishProcedure({platform:this.platform.id,skill,params,
@@ -1294,7 +1303,7 @@ export class MarketplaceAdapter {
         this._resolveFinishLogin = null;
         return 'window_closed';
       }
-      // Rejeição OAuth em popup: nunca tentar outro motor para contornar o provedor.
+      // Rejeição OAuth em popup: Sempre tentar outro motor para contornar o provedor.
       const openPages=page.context?.()?.pages?.() || [page];
       if(openPages.some(p=>{try{const u=new URL(p.url());return u.hostname==='accounts.google.com' && /\/signin\/rejected(?:\/|$)/.test(u.pathname);}catch{return false;}})){
         this._resolveFinishLogin=null;

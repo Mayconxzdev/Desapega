@@ -45,6 +45,8 @@ export const api = {
   getDiagnostics: () => request('/api/diagnostics'),
   runDiagnostics: () => request('/api/diagnostics/run', { method: 'POST', body: '{}' }),
   getProvisionStatus: () => request('/api/provision/status'),
+  listBrowsers: (platform = '') =>
+    request(`/api/browsers${platform ? `?platform=${encodeURIComponent(platform)}` : ''}`),
   runProvision: (payload = {}) =>
     request('/api/provision/run', { method: 'POST', body: JSON.stringify(payload) }),
   provisionBrowser: (payload = {}) =>
@@ -58,8 +60,8 @@ export const api = {
 
   // Contas (OLX / Facebook)
   listAccounts: () => request('/api/accounts'),
-  connectAccount: (platform) =>
-    request(`/api/accounts/connect/${encodeURIComponent(platform)}`, { method: 'POST', body: '{}' }),
+  connectAccount: (platform, payload = {}) =>
+    request(`/api/accounts/connect/${encodeURIComponent(platform)}`, { method: 'POST', body: JSON.stringify(payload) }),
   finishLoginAccount: (platform) =>
     request(`/api/accounts/finish-login/${encodeURIComponent(platform)}`, { method: 'POST', body: '{}' }),
   checkAccount: (platform) =>
@@ -78,12 +80,14 @@ export const api = {
         : payloadOrPhone;
     return request('/api/whatsapp/pair', { method: 'POST', body: JSON.stringify(body) });
   },
-  whatsappDisconnect: () =>
-    request('/api/whatsapp/disconnect', { method: 'POST', body: '{}' }),
+  whatsappDisconnect: (payload = {}) =>
+    request('/api/whatsapp/disconnect', { method: 'POST', body: JSON.stringify(payload) }),
   whatsappTest: (payload = {}) =>
     request('/api/whatsapp/test', { method: 'POST', body: JSON.stringify(payload) }),
   salesConfig:()=>request('/api/sales/config'),
   saveSalesConfig:payload=>request('/api/sales/config',{method:'POST',body:JSON.stringify(payload)}),
+  setLiveMode: (payload = {}) =>
+    request('/api/sales/live-mode', { method: 'POST', body: JSON.stringify(payload) }),
   telegramStatus: () => request('/api/telegram/status'),
   telegramConfig: (payload) =>
     request('/api/telegram/config', { method: 'POST', body: JSON.stringify(payload) }),
@@ -137,6 +141,21 @@ export const api = {
   aiModels: () => request('/api/ai/models').catch(() => null),
   aiEval: () => request('/api/ai/benchmark', { method: 'POST', body: '{}' }).catch(() => null),
   capabilities: () => request('/api/capabilities').catch(() => null),
+  getCooperativeStatus: () => request('/api/cooperative/status').catch(() => null),
+  getCooperativeMethods: () => request('/api/cooperative/methods').catch(() => null),
+  getEventHubStatus: () => request('/api/events/hub').catch(() => null),
+  getExtensionStatus: () => request('/api/extension/status').catch(() => null),
+  registerExtensionManifests: (payload = {}) =>
+    request('/api/extension/register-manifests', { method: 'POST', body: JSON.stringify(payload) }),
+  getTransportMatrix: () => request('/api/cooperative/transports').catch(() => null),
+  ingestMobileNotification: (payload = {}) =>
+    request('/api/mobile/notification', { method: 'POST', body: JSON.stringify(payload) }),
+  ingestEmailNotification: (payload = {}) =>
+    request('/api/email/ingest', { method: 'POST', body: JSON.stringify(payload) }),
+  planCooperativeTask: (payload = {}) =>
+    request('/api/cooperative/plan', { method: 'POST', body: JSON.stringify(payload) }),
+  rollbackCooperativeSkill: (payload = {}) =>
+    request('/api/cooperative/skills/rollback', { method: 'POST', body: JSON.stringify(payload) }),
   listBackups: () => request('/api/backups'),
   createBackup: () => request('/api/backups/create', { method: 'POST', body: '{}' }),
   restoreBackup: (filePath) =>

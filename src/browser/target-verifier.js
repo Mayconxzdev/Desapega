@@ -27,13 +27,13 @@ export async function resolveExplicitOptionLabel(locator,value){
    const matches=Array.from(el.options||[]).filter(o=>norm(o.label)===norm(value));
    return !el.multiple&&matches.length===1&&Boolean(matches[0].value)&&!matches[0].disabled&&!matches[0].hidden&&!matches[0].closest('optgroup[disabled]')?matches[0].label:null;
   }
-  const isAria=el.getAttribute('role')==='combobox'||el.getAttribute('aria-haspopup')==='listbox';
+  const isAria=el.getAttribute('role')==='combobox'||el.getAttribute('aria-haspopup')==='listbox'||el.getAttribute('aria-haspopup')==='menu';
   if(!isAria)return null;
   const listboxId=el.getAttribute('aria-controls')||el.getAttribute('aria-owns');
   const root=el.getRootNode?.()||document;
   const listbox=listboxId?root.getElementById?.(listboxId):null;
   if(!listbox)return null;
-  const options=Array.from(listbox.querySelectorAll('[role="option"]')).filter(o=>o.getAttribute('aria-disabled')!=='true'&&!o.hasAttribute('disabled'));
+  const options=Array.from(listbox.querySelectorAll('[role="option"],[role="menuitem"],[role="menuitemradio"]')).filter(o=>o.getAttribute('aria-disabled')!=='true'&&!o.hasAttribute('disabled'));
   const matches=options.filter(o=>norm(o.textContent)===norm(value));
   return matches.length===1?matches[0].textContent.replace(/\s+/g,' ').trim():null;
  },value);}catch{return null;}
@@ -43,10 +43,14 @@ export async function applyExplicitSelect(page,locator,label){
  if(isNative){await locator.selectOption({label},{timeout:10000});return;}
  const listboxId=await locator.evaluate(el=>el.getAttribute('aria-controls')||el.getAttribute('aria-owns')||'');
  await locator.click({timeout:5000});
- const scope=listboxId?page.locator('#'+listboxId):page.locator('[role="listbox"]');
+ const scope=listboxId?page.locator('#'+listboxId):page.locator('[role="listbox"],[role="menu"]');
  const option=scope.getByRole('option',{name:label,exact:true});
- if(await option.count()!==1)throw new Error('Opção ARIA combobox inexistente ou ambígua.');
- await option.click({timeout:5000});
+ if(await option.count()===1){await option.click({timeout:5000});return;}
+ const menuItem=scope.getByRole('menuitem',{name:label,exact:true});
+ if(await menuItem.count()===1){await menuItem.click({timeout:5000});return;}
+ const menuRadio=scope.getByRole('menuitemradio',{name:label,exact:true});
+ if(await menuRadio.count()===1){await menuRadio.click({timeout:5000});return;}
+ throw new Error('Opção ARIA combobox/menu inexistente ou ambígua.');
 }
 export async function verifyReplayResult(locator,step,value){
  if(typeof locator?.evaluate!=='function'||await locator.count()!==1)return false;

@@ -303,15 +303,18 @@ export class Provisioner {
     try{return await this.inflightBrowser;}finally{this.inflightBrowser=null;}
   }
 
-  async _provisionBrowser({ onProgress = null, maxRetries = 2, verifyIntegrity = null } = {}) {
+  async _provisionBrowser({ onProgress = null, maxRetries = 2, verifyIntegrity = null, forceChromium = false } = {}) {
     const emit = (ev) => {
       if (typeof onProgress === 'function') onProgress(ev);
     };
 
     const checkFn = verifyIntegrity || (async () => {
       const info=getPlaywrightChromiumInfo();
+      if (forceChromium && !info.available) {
+        return { ...info, available: false, version: info.version };
+      }
       const launch=await testBrowserLaunch({dataDir:this.store.dataDir,browsers:detectInstalledBrowsers(),force:true});
-      return {...info,available:launch.ok,version:launch.channel || info.version};
+      return {...info,available:launch.ok && (!forceChromium || info.available),version:launch.channel || info.version};
     });
     const initial = await checkFn();
     if (initial.available) {
@@ -392,12 +395,14 @@ export class Provisioner {
   async _runProvisioning({ installBrowserIfMissing = true, onProgress = null } = {}) {
     await this.checkComponents({ onProgress });
     const status = this.getStatus();
+    const browsers = detectInstalledBrowsers();
+    const hasOfficialChannel = Boolean(browsers.chrome || browsers.edge || browsers.details?.playwrightChromium?.available);
     if (
       installBrowserIfMissing &&
-      status.components.browser.state !== PROVISION_STATES.PRONTO &&
-      status.components.browser.state !== PROVISION_STATES.IGNORADO
+      status.components.browser.state !== PROVISION_STATES.IGNORADO &&
+      (status.components.browser.state !== PROVISION_STATES.PRONTO || !hasOfficialChannel)
     ) {
-      await this.provisionBrowser({ onProgress });
+      await this.provisionBrowser({ onProgress, forceChromium: !hasOfficialChannel });
     }
     return this.getStatus();
   }

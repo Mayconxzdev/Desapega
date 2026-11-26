@@ -70,7 +70,9 @@ export function ConversationsView({ conversations, approvals, onRefresh }) {
             <div key={ap.id} className="row" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
               <div>
                 <strong>{ap.summary}</strong>
-                <div className="muted" style={{ fontSize: 12 }}>Solicitado via {ap.requested_via || 'sistema'} • {formatDateTime(ap.created_at)}</div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Solicitado via {ap.requestedVia ?? ap.requested_via ?? 'sistema'} • {formatDateTime(ap.createdAt ?? ap.created_at)}
+                </div>
               </div>
               <div className="row">
                 <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => handleResolveApproval(ap.id, 'approved')}>
@@ -118,19 +120,23 @@ export function ConversationsView({ conversations, approvals, onRefresh }) {
               messages.map((m) => {
                 const isOutbound = m.direction === 'outbound' || m.direction === 'out';
                 const hasOffer = Boolean(m.isOffer ?? m.is_offer);
-                const offerValue =
-                  m.offerAmountCents != null
-                    ? m.offerAmountCents / 100
-                    : m.offer_amount;
+                const rawOfferCents = m.offerAmount ?? m.offer_amount ?? m.offerAmountCents;
+                const offerValue = rawOfferCents != null ? Number(rawOfferCents) / 100 : null;
                 return (
                   <div key={m.id} className={`bubble ${isOutbound ? 'out' : 'in'}`}>
                     <div>{m.body}</div>
-                    {hasOffer ? (
+                    {hasOffer && offerValue != null ? (
                       <div style={{ fontSize: 11, marginTop: 4, fontWeight: 700 }}>
                         Proposta detectada: {formatBRL(offerValue)}
                       </div>
                     ) : null}
-                    <div style={{ fontSize: 10, opacity: 0.75, marginTop: 3 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        marginTop: 4,
+                        color: isOutbound ? '#f0fdfa' : 'var(--text-muted)',
+                      }}
+                    >
                       {formatDateTime(m.createdAt ?? m.created_at)}
                     </div>
                   </div>
@@ -140,9 +146,14 @@ export function ConversationsView({ conversations, approvals, onRefresh }) {
           </div>
 
           <form className="row" onSubmit={handleSendReply}>
+            <label htmlFor="conv-reply-input" className="sr-only">
+              Resposta para o comprador
+            </label>
             <input
+              id="conv-reply-input"
               className="input"
               style={{ flex: 1 }}
+              aria-label="Escreva uma resposta para o comprador"
               placeholder="Escreva uma resposta para o comprador..."
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}

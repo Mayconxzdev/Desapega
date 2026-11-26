@@ -23,6 +23,7 @@ export function SettingsView({ data, onRefresh }) {
 
   const [sales,setSales]=useState(null);
   const [salesBusy,setSalesBusy]=useState(false);
+  const [accountBusy, setAccountBusy] = useState('');
   const [backups, setBackups] = useState([]);
   const [autostart, setAutostart] = useState(false);
   const [isTauri, setIsTauri] = useState(false);
@@ -96,7 +97,11 @@ export function SettingsView({ data, onRefresh }) {
     try{
       const result=await api.aiProvision({allowDownload:provisionConsent,allowRuntimeInstall:provisionConsent,requireVision:provisionVision});
       setProvisionResult(result);
-      if(result.state==='ready')setMsg('Modelo verificado e aprovado no benchmark.');
+      if(result.state==='ready'){
+        setMsg('Modelo verificado e aprovado no benchmark.');
+      }else if(result?.reason){
+        setErr(aiProvisionMessage(result.reason));
+      }
       await Promise.allSettled([api.aiStatus().then(setAiInfo),api.aiModels().then(setAiModels)]);
     }catch(error){setErr(error.message);}
     finally{setProvisionStatus(null);setProvisionBusy(false);}
@@ -141,16 +146,68 @@ export function SettingsView({ data, onRefresh }) {
 
   return (
     <div className="stack">
-      {err && <div className="alert alert-danger">{err}</div>}
-      {msg && <div className="alert alert-success">{msg}</div>}
+      {err && <div className="alert alert-danger" role="alert">{err}</div>}
+      {msg && <div className="alert alert-success" role="status">{msg}</div>}
 
-      {sales&&<form className="card stack" onSubmit={async e=>{e.preventDefault();setSalesBusy(true);setErr('');try{setSales(await api.saveSalesConfig({autoReplyEnabled:sales.autoReplyEnabled,primaryChannel:sales.primaryChannel}));setMsg('Preferências de atendimento salvas.');}catch(error){setErr(error.message);}finally{setSalesBusy(false);}}}>
+      {sales&&<form className="card stack" onSubmit={async e=>{e.preventDefault();setSalesBusy(true);setErr('');setMsg('');try{setSales(await api.saveSalesConfig({autoReplyEnabled:sales.autoReplyEnabled,primaryChannel:sales.primaryChannel}));setMsg('Preferências de atendimento salvas.');}catch(error){setErr(error.message);}finally{setSalesBusy(false);}}}>
         <h3 className="card-title">Atendimento pelo celular</h3>
-        <label>Canal de notificações<select className="input" value={sales.primaryChannel} onChange={e=>setSales({...sales,primaryChannel:e.target.value})}><option value="auto">Automático (WhatsApp preferencial)</option><option value="whatsapp">WhatsApp</option><option value="telegram">Telegram</option></select></label>
+        <div className="field">
+          <label htmlFor="sales-primary-channel">Canal de notificações</label>
+          <select id="sales-primary-channel" className="input" value={sales.primaryChannel} onChange={e=>setSales({...sales,primaryChannel:e.target.value})}><option value="auto">Automático (WhatsApp preferencial)</option><option value="whatsapp">WhatsApp</option><option value="telegram">Telegram</option></select>
+        </div>
         <label className="row"><input type="checkbox" checked={sales.autoReplyEnabled} onChange={e=>setSales({...sales,autoReplyEnabled:e.target.checked})}/> Responder automaticamente perguntas simples com dados confirmados</label>
         <p className="muted">Descontos e fechamento exigem sua decisão. O atendimento real depende de sessão e operação homologadas; ativar esta opção não libera plataformas bloqueadas.</p>
-        {!sales.livePublishingEnabled&&<div className="alert alert-info">Modo comercial real ainda desativado.</div>}
-        <button className="btn btn-primary" disabled={salesBusy}>Salvar preferências</button>
+        {!sales.livePublishingEnabled&&<div className="alert alert-info">Modo comercial real ainda desativado (rascunho local).</div>}
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button className="btn btn-primary" disabled={salesBusy}>Salvar preferências</button>
+          {!sales.livePublishingEnabled ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={salesBusy}
+              onClick={async () => {
+                setSalesBusy(true);
+                setErr('');
+                setMsg('');
+                try {
+                  const res = await api.setLiveMode({ enabled: true, confirmOwnerAuthorization: true });
+                  setSales((prev) => ({ ...prev, livePublishingEnabled: Boolean(res?.livePublishingEnabled) }));
+                  setMsg(`Modo comercial real ativado para: ${(res?.authorizedPlatforms || []).map((p) => p.toUpperCase()).join(', ')}.`);
+                  await onRefresh();
+                } catch (error) {
+                  setErr(error.message);
+                } finally {
+                  setSalesBusy(false);
+                }
+              }}
+            >
+              Ativar postagem e atendimento real
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={salesBusy}
+              onClick={async () => {
+                setSalesBusy(true);
+                setErr('');
+                setMsg('');
+                try {
+                  await api.setLiveMode({ enabled: false });
+                  setSales((prev) => ({ ...prev, livePublishingEnabled: false }));
+                  setMsg('Modo seguro (rascunho local) reativado.');
+                  await onRefresh();
+                } catch (error) {
+                  setErr(error.message);
+                } finally {
+                  setSalesBusy(false);
+                }
+              }}
+            >
+              Voltar para modo rascunho
+            </button>
+          )}
+        </div>
       </form>}
       <div className="grid-2">
         <div className="card stack">
@@ -165,11 +222,45 @@ export function SettingsView({ data, onRefresh }) {
                 </div>
                 <div className="row">
                   <StatusBadge status={acc?.status || 'disconnected'} />
-                  <button className="btn btn-sm" onClick={async () => { await api.connectAccount(plat); await onRefresh(); }}>
+                  <button
+                    className="btn btn-sm"
+                    disabled={accountBusy === plat}
+                    onClick={async () => {
+                      setAccountBusy(plat);
+                      setErr('');
+                      setMsg('');
+                      try {
+                        await api.connectAccount(plat);
+                        await onRefresh();
+                        setMsg(`Janela de conexão aberta para ${plat.toUpperCase()}.`);
+                      } catch (error) {
+                        setErr(error.message);
+                      } finally {
+                        setAccountBusy('');
+                      }
+                    }}
+                  >
                     Conectar
                   </button>
                   {acc && (
-                    <button className="btn btn-sm" onClick={async () => { await api.disconnectAccount(plat); await onRefresh(); }}>
+                    <button
+                      className="btn btn-sm"
+                      disabled={accountBusy === plat}
+                      onClick={async () => {
+                        setAccountBusy(plat);
+                        setErr('');
+                        setMsg('');
+                        try {
+                          await api.disconnectAccount(plat);
+                          await onRefresh();
+                          setMsg(`Conta ${plat.toUpperCase()} desconectada.`);
+                        } catch (error) {
+                          setErr(error.message);
+                        } finally {
+                          setAccountBusy('');
+                        }
+                      }}
+                    >
                       Desconectar
                     </button>
                   )}
@@ -188,8 +279,8 @@ export function SettingsView({ data, onRefresh }) {
             />
           </div>
           <div className="field">
-            <label>Modo de operação</label>
-            {aiMode === null ? <span role="status">Carregando configuração...</span> : <select className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
+            <label htmlFor="ai-mode-select">Modo de operação</label>
+            {aiMode === null ? <span role="status">Carregando configuração...</span> : <select id="ai-mode-select" className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
               <option value="auto">Automático (detecta runtimes locais e fallback)</option>
               <option value="ollama">Ollama local (localhost:11434)</option>
               <option value="lmstudio">LM Studio local (localhost:1234)</option>
@@ -211,10 +302,14 @@ export function SettingsView({ data, onRefresh }) {
             Permitir llama.cpp local como alternativa
           </label>
           {(llamaCppEnabled||aiMode==='llamacpp')&&<>
-            <label>Endpoint local do llama.cpp</label>
-            <input className="input" value={llamaCppUrl} onChange={e=>setLlamaCppUrl(e.target.value)}/>
-            <label>Identificador do modelo no servidor</label>
-            <input className="input" value={llamaCppModel} onChange={e=>setLlamaCppModel(e.target.value)} placeholder="ID retornado por /v1/models"/>
+            <div className="field">
+              <label htmlFor="llamacpp-url">Endpoint local do llama.cpp</label>
+              <input id="llamacpp-url" className="input" value={llamaCppUrl} onChange={e=>setLlamaCppUrl(e.target.value)}/>
+            </div>
+            <div className="field">
+              <label htmlFor="llamacpp-model">Identificador do modelo no servidor</label>
+              <input id="llamacpp-model" className="input" value={llamaCppModel} onChange={e=>setLlamaCppModel(e.target.value)} placeholder="ID retornado por /v1/models"/>
+            </div>
             <small className="muted">O servidor deve estar instalado e iniciado. Este modo não baixa executáveis nem pesos automaticamente.</small>
           </>}
           {aiModels?.hardwareProfile && (
@@ -226,16 +321,16 @@ export function SettingsView({ data, onRefresh }) {
           {aiMode === 'cloud' && (
             <>
               <div className="field">
-                <label>Provedor</label>
-                <select className="select" value={cloudProvider} onChange={(e) => setCloudProvider(e.target.value)}>
+                <label htmlFor="cloud-provider-select">Provedor</label>
+                <select id="cloud-provider-select" className="select" value={cloudProvider} onChange={(e) => setCloudProvider(e.target.value)}>
                   <option value="openai">OpenAI</option>
                   <option value="gemini">Google Gemini</option>
                   <option value="anthropic">Anthropic Claude</option>
                 </select>
               </div>
               <div className="field">
-                <label>Chave de API (armazenada com DPAPI)</label>
-                <input className="input" type="password" placeholder="sk-..." value={cloudKey} onChange={(e) => setCloudKey(e.target.value)} />
+                <label htmlFor="cloud-api-key">Chave de API (armazenada com DPAPI)</label>
+                <input id="cloud-api-key" className="input" type="password" placeholder="sk-..." value={cloudKey} onChange={(e) => setCloudKey(e.target.value)} />
               </div>
             </>
           )}

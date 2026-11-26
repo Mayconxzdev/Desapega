@@ -146,6 +146,11 @@ export function SetupWizard({ onFinished, initialRules }) {
     olx: null,
     facebook: null,
   });
+  const [browserInventory, setBrowserInventory] = useState(null);
+  const [selectedBrowsers, setSelectedBrowsers] = useState({
+    olx: '',
+    facebook: '',
+  });
 
   const [waStatus, setWaStatus] = useState(null);
   const [waLinkedPhone, setWaLinkedPhone] = useState('');
@@ -164,6 +169,7 @@ export function SetupWizard({ onFinished, initialRules }) {
   const [rulesConfirmed, setRulesConfirmed] = useState(false);
   const [errorObj, setErrorObj] = useState(null);
   const [info, setInfo] = useState('');
+  const [finishing, setFinishing] = useState(false);
 
   const pollTimerRef = useRef(null);
   const autoPrepRef = useRef(false);
@@ -302,6 +308,21 @@ export function SetupWizard({ onFinished, initialRules }) {
     return Math.round(((okCount + warnCount * 0.5) / localChecks.length) * 100);
   }, [localChecks]);
 
+  async function loadBrowsers(platform = '') {
+    try {
+      const inv = await api.listBrowsers(platform);
+      setBrowserInventory(inv);
+    } catch {
+      // Opcional: inventário de navegadores não bloqueia o wizard.
+    }
+  }
+
+  useEffect(() => {
+    if (currentStep.id === 'B') void loadBrowsers();
+    else if (currentStep.id === 'C') void loadBrowsers('olx');
+    else if (currentStep.id === 'D') void loadBrowsers('facebook');
+  }, [currentStep.id]);
+
   // Automatic preparation on the first visit; retry remains available if it fails.
   useEffect(() => {
     if (currentStep.id === 'B' && !autoPrepRef.current) {
@@ -348,14 +369,16 @@ export function SetupWizard({ onFinished, initialRules }) {
     }
   }
 
-  async function handleProvisionBrowser() {
+  async function handleProvisionBrowser(forceChromium = false) {
     setProvisionBusy(true);
     setError('');
     try {
-      const res = await api.provisionBrowser();
+      const res = await api.provisionBrowser(forceChromium ? { forceChromium: true } : {});
       setPrepDetail(res);
+      if (res?.browsers) setBrowserInventory(res.browsers);
+      else await loadBrowsers();
       await loadDiagnostics(true);
-      setInfo(res?.message || 'Navegador verificado/provisionado.');
+      setInfo(res?.message || 'Navegador oficial verificado/provisionado.');
     } catch (e) {
       setError(e.message);
     } finally {
@@ -363,10 +386,14 @@ export function SetupWizard({ onFinished, initialRules }) {
     }
   }
 
-  async function handleConnectPlatform(platform) {
+  async function handleConnectPlatform(platform, overrideBrowser = null) {
     setPlatformStates((p) => ({ ...p, [platform]: 'abrindo_navegador' }));
     setError('');
     setInfo('');
+    const chosen = overrideBrowser !== null ? overrideBrowser : (selectedBrowsers[platform] || '');
+    if (overrideBrowser !== null) {
+      setSelectedBrowsers((prev) => ({ ...prev, [platform]: overrideBrowser }));
+    }
     try {
       const timer = setTimeout(() => {
         setPlatformStates((p) =>
@@ -374,9 +401,10 @@ export function SetupWizard({ onFinished, initialRules }) {
         );
       }, 900);
 
-      const res = await api.connectAccount(platform);
+      const res = await api.connectAccount(platform, chosen ? { preferredBrowser: chosen } : {});
       clearTimeout(timer);
       setPlatformDetails((p) => ({ ...p, [platform]: res }));
+      if (res?.browserInventory) setBrowserInventory(res.browserInventory);
       await loadAccounts();
 
       if (res?.connected || res?.account?.status === 'connected') {
@@ -549,12 +577,16 @@ export function SetupWizard({ onFinished, initialRules }) {
   }
 
   async function handleFinishWizard() {
+    if (finishing) return;
+    setFinishing(true);
     setError('');
     try {
       await api.completeSetup({ rules });
       onFinished();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setFinishing(false);
     }
   }
 
@@ -688,7 +720,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                       diagChecks.map((c) => (
                         <div key={c.id || c.name} className="row" style={{ justifyContent: 'space-between', fontSize: 13 }}>
                           <span>{c.name || c.id}</span>
-                          <StatusBadge status={c.status} label={c.detail ? undefined : undefined} />
+                          <StatusBadge status={c.status} />
                         </div>
                       ))
                     )}
@@ -794,6 +826,27 @@ export function SetupWizard({ onFinished, initialRules }) {
                     </div>
                     <StatusBadge status={st} />
                   </div>
+                  <div className="row" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <label className="muted" style={{ fontSize: 12 }} htmlFor={`browser-select-${plat}`}>
+                      Navegador para esta conta:
+                    </label>
+                    <select
+                      id={`browser-select-${plat}`}
+                      value={selectedBrowsers[plat] || ''}
+                      disabled={busy}
+                      onChange={(e) => setSelectedBrowsers((prev) => ({ ...prev, [plat]: e.target.value }))}
+                      style={{ maxWidth: 280 }}
+                    >
+                      <option value="">Automático (Chrome / Edge / Chromium embutido)</option>
+                      {(browserInventory?.browsers || [])
+                        .filter((b) => b.detectedOnDisk)
+                        .map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                   <div className="row">
                     <button
                       className="btn btn-primary"
@@ -812,6 +865,50 @@ export function SetupWizard({ onFinished, initialRules }) {
                       Ignorar por enquanto
                     </button>
                   </div>
+                  {detail && !detail.connected && (() => {
+                    const used = detail.browserChannel || detail.result?.browserChannel || null;
+                    const inv = detail.browserInventory || browserInventory;
+                    const alternatives = (inv?.browsers || []).filter(
+                      (b) => b.detectedOnDisk && b.id !== used
+                    );
+                    const officialAlts = alternatives.filter((b) => b.official);
+                    const shownAlts = officialAlts.length ? officialAlts : alternatives;
+                    return (
+                      <div className="alert alert-info stack" role="status">
+                        <div>
+                          <strong>
+                            {used ? `Falha ou bloqueio com o navegador "${used}".` : 'Falha ou bloqueio ao abrir a plataforma.'}
+                          </strong>{' '}
+                          {shownAlts.length > 0
+                            ? 'Você pode testar com outro navegador compatível já disponível nesta máquina:'
+                            : inv?.canProvisionChromium
+                              ? 'Nenhum outro navegador oficial está pronto ainda. Posso baixar e preparar o Chromium embutido para testar:'
+                              : 'Se o bloqueio vier do Cloudflare/anti-bot da plataforma, não fazemos bypass automático; confira o acesso no navegador comum ou instale Chrome/Edge oficial.'}
+                        </div>
+                        <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                          {shownAlts.map((alt) => (
+                            <button
+                              key={alt.id}
+                              className="btn btn-sm"
+                              disabled={busy || provisionBusy}
+                              onClick={() => handleConnectPlatform(plat, alt.id)}
+                            >
+                              Tentar com {alt.label}
+                            </button>
+                          ))}
+                          {inv?.canProvisionChromium && (
+                            <button
+                              className="btn btn-sm btn-primary"
+                              disabled={busy || provisionBusy}
+                              onClick={() => handleProvisionBrowser(true)}
+                            >
+                              {provisionBusy ? 'Baixando Chromium...' : 'Baixar e preparar Chromium embutido'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   {detail && (
                     <details className="tech-details">
                       <summary>Detalhes técnicos</summary>
@@ -854,8 +951,9 @@ export function SetupWizard({ onFinished, initialRules }) {
 
                   {waDedicatedMode && (
                     <div className="field">
-                      <label>Número vinculado ao Desapega (robô)</label>
+                      <label htmlFor="wa-linked-phone">Número vinculado ao Desapega (robô)</label>
                       <input
+                        id="wa-linked-phone"
                         className="input"
                         placeholder="5511988888888"
                         value={waLinkedPhone}
@@ -865,8 +963,9 @@ export function SetupWizard({ onFinished, initialRules }) {
                   )}
 
                   <div className="field">
-                    <label>Número autorizado do vendedor (quem envia comandos)</label>
+                    <label htmlFor="wa-seller-phone">Número autorizado do vendedor (quem envia comandos)</label>
                     <input
+                      id="wa-seller-phone"
                       className="input"
                       placeholder="5511999999999"
                       value={waSellerPhone}
@@ -883,6 +982,25 @@ export function SetupWizard({ onFinished, initialRules }) {
                     </button>
                     <button className="btn" onClick={loadWhatsApp}>
                       Atualizar
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={waBusy}
+                      onClick={async () => {
+                        setWaBusy(true);
+                        setError('');
+                        try {
+                          const st = await api.whatsappDisconnect({ clearAuth: true });
+                          setWaStatus(st);
+                          setInfo('Sessão WhatsApp limpa. Clique em "Gerar QR Code" ou "Parear por código" para reconectar sem erro de chave (Bad MAC).');
+                        } catch (e) {
+                          setError(e.message);
+                        } finally {
+                          setWaBusy(false);
+                        }
+                      }}
+                    >
+                      Limpar sessão e re-parear
                     </button>
                     <button
                       className="btn"
@@ -916,9 +1034,9 @@ export function SetupWizard({ onFinished, initialRules }) {
                   )}
 
                   <div className="field">
-                    <label>Mensagem de teste</label>
+                    <label htmlFor="wa-test-msg">Mensagem de teste</label>
                     <div className="row">
-                      <input className="input" style={{ flex: 1 }} value={waTestMsg} onChange={(e) => setWaTestMsg(e.target.value)} />
+                      <input id="wa-test-msg" className="input" style={{ flex: 1 }} value={waTestMsg} onChange={(e) => setWaTestMsg(e.target.value)} />
                       <button className="btn" disabled={waBusy || !waConnected} onClick={handleWaTest}>
                         Enviar teste
                       </button>
@@ -932,12 +1050,12 @@ export function SetupWizard({ onFinished, initialRules }) {
                     Se desejar receber notificações ou enviar comandos também pelo Telegram, informe o token do seu bot.
                   </p>
                   <div className="field">
-                    <label>Bot Token</label>
-                    <input className="input" type="password" placeholder="123456:ABC..." value={tgToken} onChange={(e) => setTgToken(e.target.value)} />
+                    <label htmlFor="tg-bot-token">Bot Token</label>
+                    <input id="tg-bot-token" className="input" type="password" placeholder="123456:ABC..." value={tgToken} onChange={(e) => setTgToken(e.target.value)} />
                   </div>
                   <div className="field">
-                    <label>Chat ID autorizado</label>
-                    <input className="input" placeholder="Ex: 987654321" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
+                    <label htmlFor="tg-chat-id">Chat ID autorizado</label>
+                    <input id="tg-chat-id" className="input" placeholder="Ex: 987654321" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
                   </div>
                   <div>
                     <button className="btn" disabled={!tgToken.trim()||!/^\d+$/.test(tgChatId.trim())} onClick={handleSaveTelegram}>Conectar Telegram</button>
@@ -961,8 +1079,8 @@ export function SetupWizard({ onFinished, initialRules }) {
                 <label className="row"><input type="checkbox" checked={rules.neverInventSpecs} onChange={(e) => setRules({ ...rules, neverInventSpecs: e.target.checked })} /> Nunca inventar especificações, bateria ou nota fiscal</label>
                 <label className="row"><input type="checkbox" checked={rules.requireApprovalForDiscountsAndClosing} onChange={(e) => setRules({ ...rules, requireApprovalForDiscountsAndClosing: e.target.checked })} /> Descontos fora da faixa autorizada e fechamento exigem decisão humana</label>
                 <div className="field">
-                  <label>Região / Shopping preferido para entrega (opcional)</label>
-                  <input className="input" placeholder="Ex: Shopping Eldorado ou metrô próximo" value={rules.meetingNeighborhood} onChange={(e) => setRules({ ...rules, meetingNeighborhood: e.target.value })} />
+                  <label htmlFor="rules-meeting-place">Região / Shopping preferido para entrega (opcional)</label>
+                  <input id="rules-meeting-place" className="input" placeholder="Ex: Shopping Eldorado ou metrô próximo" value={rules.meetingNeighborhood} onChange={(e) => setRules({ ...rules, meetingNeighborhood: e.target.value })} />
                 </div>
                 <div>
                   <button className="btn btn-primary" onClick={handleConfirmRules}>
@@ -1003,10 +1121,10 @@ export function SetupWizard({ onFinished, initialRules }) {
                     </div>
                   </div>
                 </div>
-                <div>
+                <div className="stack">
                   {readiness&&<div className="stack" role="status"><strong>{readiness.commercialReady?'Requisitos comerciais verificados':'Configuração ainda não habilita vendas externas'}</strong>{Object.entries(readiness.platforms).map(([id,p])=><div key={id} className="muted">{id==='olx'?'OLX':'Marketplace'}: {p.ready?'operações autorizadas e homologadas':({login_required:'login necessário',live_disabled:'operações externas desativadas',authorization_required:'autorização necessária',homologation_required:'homologação necessária'}[p.reason]||'pendente')} ({Object.keys(p.operations).length-p.pending.length}/{Object.keys(p.operations).length})</div>)}<div className="muted">Canal do vendedor: {readiness.channels.ready?'conectado':'pendente'} • IA: {readiness.ai.provider}</div></div>}
-                  <button className="btn btn-primary" onClick={handleFinishWizard}>
-                    Ir para o Painel Principal
+                  <button className="btn btn-primary" disabled={finishing} onClick={handleFinishWizard}>
+                    {finishing ? 'Finalizando...' : 'Ir para o Painel Principal'}
                   </button>
                 </div>
               </div>

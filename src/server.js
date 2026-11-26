@@ -1,4 +1,5 @@
-import {setupReadiness} from './setup-readiness.js';
+import {setupReadiness, commercialOperations} from './setup-readiness.js';
+import {browserSessionDigest} from './platforms/marketplace-permission-records.js';
 import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from './runtime/local-http.js';
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
@@ -10,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appConfig, acquireInstanceLock } from './config.js';
+import { safeJsonParse } from './utils.js';
 import { Store } from './store.js';
 import { TeachService } from './browser/teach-service.js';
 import { LocalMcpIntegrations } from './integrations/local-mcp.js';
@@ -40,6 +42,11 @@ import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sa
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
+import { EventHub } from './core/event-hub.js';
+import { ExtensionBridgeManager } from './integrations/extension-bridge.js';
+import { MobileCompanionGateway } from './channels/mobile-companion.js';
+import { EmailIntakeParser } from './channels/email-intake.js';
+import { buildAssistedHandoff } from './automation/desktop-assist.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uiRoot = path.resolve(__dirname, 'ui');
@@ -114,6 +121,149 @@ function safeDistFile(distRoot, routePath) {
   return null;
 }
 
+function isWithinDirectory(rootDir, targetPath) {
+  const root = process.platform === 'win32' ? rootDir.toLowerCase() : rootDir;
+  const target = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+  return target.startsWith(root + path.sep);
+}
+
+/**
+ * Resolve e confina o caminho de restauração ao diretório de backups sem permitir symlinks.
+ */
+function resolveSafeBackupRestorePath(backupsDir, rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw new HttpError('Caminho do arquivo de backup obrigatório.', 400);
+  }
+  const root = path.resolve(backupsDir);
+  const candidate = path.resolve(root, rawPath.trim());
+  if (!isWithinDirectory(root, candidate)) {
+    throw new HttpError('Caminho de backup inválido: fora do diretório permitido.', 400);
+  }
+  if (!fs.existsSync(root) || fs.lstatSync(root).isSymbolicLink()) {
+    throw new HttpError('Diretório de backups inválido ou indisponível.', 400);
+  }
+
+  const relParts = path.relative(root, candidate).split(path.sep).filter(Boolean);
+  let cursor = root;
+  for (const part of relParts) {
+    cursor = path.join(cursor, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch {
+      throw new HttpError('Arquivo de backup não encontrado.', 400);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new HttpError('Arquivo de backup não pode apontar para link simbólico.', 400);
+    }
+  }
+
+  const finalStat = fs.lstatSync(candidate);
+  if (!finalStat.isFile()) {
+    throw new HttpError('Caminho de backup inválido.', 400);
+  }
+  const realRoot = fs.realpathSync(root);
+  const realCandidate = fs.realpathSync(candidate);
+  if (!isWithinDirectory(realRoot, realCandidate)) {
+    throw new HttpError('Caminho de backup inválido: fora do diretório permitido.', 400);
+  }
+  return candidate;
+}
+
+/**
+ * Valida entrada HTTP para criação de produto antes da persistência.
+ */
+function normalizeProductPayload(body) {
+  const rawTitle = typeof body?.title === 'string' ? body.title.trim() : '';
+  if (!rawTitle) {
+    throw new HttpError('Título do produto é obrigatório.', 400);
+  }
+  if (rawTitle.length > 160) {
+    throw new HttpError('Título do produto deve ter no máximo 160 caracteres.', 400);
+  }
+  const hasCents = body?.priceCents !== undefined && body?.priceCents !== null && body?.priceCents !== '';
+  const priceCents = hasCents ? Number(body.priceCents) : Math.round(Number(body?.price) * 100);
+  if (!Number.isSafeInteger(priceCents) || priceCents <= 0) {
+    throw new HttpError('Preço do produto inválido: informe um valor maior que zero.', 400);
+  }
+  return {
+    ...body,
+    title: rawTitle,
+    ...(body?.price === undefined ? { price: priceCents / 100 } : {}),
+  };
+}
+
+/**
+ * Validação offline de passos gravados compatível com IR v2 e formato legado.
+ */
+function validateOfflineSkillSteps(steps) {
+  const errors = [];
+  const warnings = [];
+  if (steps.length === 0) {
+    errors.push('Habilidade não possui passos gravados.');
+  }
+  const validActions = new Set(['click', 'fill', 'select', 'navigate', 'goto', 'wait', 'upload', 'press', 'type']);
+  const sensitiveRe = /(password|passwd|senha|pin|cvv|token|cookie|cpf|secret)/i;
+
+  steps.forEach((step, idx) => {
+    const num = idx + 1;
+    const action = String(step?.kind || step?.action || step?.type || '').toLowerCase();
+    if (!validActions.has(action)) {
+      errors.push(`Passo ${num}: ação inválida ou ausente ("${action || 'vazia'}").`);
+    }
+
+    const hasObjectValues = (obj) =>
+      Boolean(obj && typeof obj === 'object' && !Array.isArray(obj) && Object.values(obj).some((v) => (typeof v === 'string' ? v.trim().length > 0 : Boolean(v))));
+    const hasSelector = typeof step?.selector === 'string' ? step.selector.trim().length > 0 : hasObjectValues(step?.selector);
+    const hasSemantic = Array.isArray(step?.semanticLocators)
+      ? step.semanticLocators.length > 0
+      : hasObjectValues(step?.semanticLocators);
+
+    if (['click', 'fill', 'select', 'type', 'upload'].includes(action)) {
+      const hasLocator = Boolean(
+        hasSelector ||
+        hasSemantic ||
+        step?.chooserSelector ||
+        step?.testId ||
+        step?.label ||
+        step?.role ||
+        step?.placeholder ||
+        step?.target,
+      );
+      if (!hasLocator) {
+        errors.push(`Passo ${num}: seletor semântico ou CSS ausente para "${action}".`);
+      } else if (
+        step?.selector &&
+        typeof step.selector === 'object' &&
+        step.selector.css &&
+        !step.selector.label &&
+        !step.selector.role &&
+        !step.selector.testId
+      ) {
+        warnings.push(`Passo ${num}: depende apenas de seletor CSS sem âncora semântica.`);
+      }
+    }
+
+    const rawVal = String(step?.value ?? '');
+    const fieldHint = [
+      step?.name,
+      step?.label,
+      step?.input,
+      step?.selector?.label,
+      step?.selector?.name,
+      step?.semanticLocators?.label,
+      step?.semanticLocators?.name,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (rawVal && !/^\{\{.*\}\}$/.test(rawVal) && sensitiveRe.test(fieldHint)) {
+      errors.push(`Passo ${num}: campo sensível não parametrizado.`);
+    }
+  });
+
+  return { errors, warnings };
+}
+
 /**
  * Cria a aplicação HTTP local do Desapega Hybrid integrando Store, Worker,
  * Teach Studio, IA, Diagnósticos, Backups, WhatsApp, Telegram e Motor de Negociação.
@@ -123,6 +273,15 @@ export function createApplication(config = appConfig(), deps = {}) {
   const bootSecret = takeBootSecret();
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
+  const localAuthFile = path.join(config.dataDir, 'marketplace-authorizations.json');
+  if (
+    !config.marketplaceAuthorizationFile &&
+    store.getSetting('sales.live-mode-enabled', false) === true &&
+    fs.existsSync(localAuthFile)
+  ) {
+    config.marketplaceAuthorizationFile = localAuthFile;
+    config.livePublishingEnabled = true;
+  }
   const browserPolicy=createMarketplaceAutomationPolicy({config,store});
   const olxTransport=deps.olxTransport??new OlxWorkerTransport({store,config});
   // OAuth is a distinct, scoped transport; browser policy remains unchanged.
@@ -130,6 +289,17 @@ export function createApplication(config = appConfig(), deps = {}) {
   loadLabControls(config,store);
   const aiRouter = deps.aiRouter ?? new AiRouter({ store, dataDir: config.dataDir });
   const engine = deps.engine ?? new HybridAutomationEngine({ config, aiRouter, store });
+  const eventHub = deps.eventHub ?? new EventHub({ store });
+  if (engine.transportFailover) {
+    engine.transportFailover.eventHub = eventHub;
+  }
+  const extensionBridge =
+    deps.extensionBridge ??
+    new ExtensionBridgeManager({
+      dataDir: config.dataDir,
+      eventHub,
+      capabilityRegistry: engine.capabilityRegistry ?? null,
+    });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
   const localMcp = new LocalMcpIntegrations({dataDir:config.dataDir,enabled:config.localMcpEnabled===true});
   const whatsapp =
@@ -231,12 +401,46 @@ export function createApplication(config = appConfig(), deps = {}) {
       const beforeCommit=async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.beginJobCommit(job,{listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents});};
       if(job.platform==='olx'&&config.livePublishingEnabled&&!browserPolicy('olx','publish').allowed&&store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes('uploadPhotos')){const apiResult=await olxTransport.publish(job,{product,draft,beforeCommit});if(apiResult!==null)return apiResult;}
       // Browser fallback is allowed only before any API commit and under its own scoped policy.
-      if(!browserPolicy(job.platform,'publish').allowed)return {status:'assisted_required',reason:'Nenhum transporte de publicação configurado para este aparelho.'};
-      return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit});
+      if(browserPolicy(job.platform,'publish').allowed){
+        try {
+          const browserRes = await runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit});
+          if (browserRes?.status === 'published') return browserRes;
+          if (!['needs_attention','blocked'].includes(browserRes?.status) && !browserRes?.blocked && extensionBridge.activeClients().length > 0 && !store.getJobCommit(job)) {
+            return await extensionBridge.executeTransportOperation('publish', {
+              platform: job.platform,
+              context: { draft: draft.data, beforeCommit },
+            });
+          }
+          return browserRes;
+        } catch (err) {
+          if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','captcha_or_waf','permission_denied'].includes(err?.errorClass)) {
+            return await extensionBridge.executeTransportOperation('publish', {
+              platform: job.platform,
+              context: { draft: draft.data, beforeCommit },
+            });
+          }
+          throw err;
+        }
+      }
+      if (extensionBridge.activeClients().length > 0 && config.livePublishingEnabled) {
+        return extensionBridge.executeTransportOperation('publish', {
+          platform: job.platform,
+          context: { draft: draft.data, beforeCommit },
+        });
+      }
+      return {status:'assisted_required',reason:'Nenhum transporte de publicação configurado para este aparelho.',handoff:buildAssistedHandoff(product,draft,job.platform)};
     },
     async syncInbox(job) {
       if(!inboxJobCurrent(store,config,job))return {status:'assisted_required',reason:'Escopo ou inventário da leitura mudou.'};
-      const result = await runOperation(job,'readInbox');
+      let result = await runOperation(job,'readInbox');
+      if ((!result || result.status === 'assisted_required' || result.verified !== true) && extensionBridge.activeClients().length > 0 && job.platform !== 'lab') {
+        try {
+          const extInbox = await extensionBridge.executeTransportOperation('readInbox', { platform: job.platform });
+          if (extInbox?.verified === true) result = extInbox;
+        } catch {
+          // Mantém o diagnóstico original se a extensão falhar ou detectar restrição.
+        }
+      }
       store.assertJobLease(job);
       if(!inboxJobCurrent(store,config,job)||job.platform!=='lab'&&!browserPolicy(job.platform,'readInbox').allowed)return {status:'assisted_required',reason:'Autorização ou sessão mudou durante a leitura.'};
       if (result?.status) return result;
@@ -272,9 +476,29 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       const previousReply=previousFactReply(store,job);
       if(job.payload?.priorReplyJobId&&!previousReply)return {status:'assisted_required',reason:'Envio anterior não confirmado.'};
-      return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
-        listingUrl:listing?.externalUrl,sourceMessageId,text:job.payload?.body ?? job.payload?.text ?? '',
-        beforeCommit:async()=>{if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});}});
+      const replyBeforeCommit = async()=>{if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
+      const replyText = job.payload?.body ?? job.payload?.text ?? '';
+      try {
+        const res = await runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
+          listingUrl:listing?.externalUrl,sourceMessageId,text:replyText,
+          beforeCommit:replyBeforeCommit});
+        if (res && !['needs_attention','blocked'].includes(res.status) && !res.blocked) return res;
+        if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !res?.blocked && res?.reasonCode !== 'auth_challenge') {
+          return await extensionBridge.executeTransportOperation('sendMessage', {
+            platform: job.platform,
+            context: { threadId: conv?.externalId || job.payload?.conversationExternalId, text: replyText, commitApproved: true, beforeCommit: replyBeforeCommit },
+          });
+        }
+        return res;
+      } catch (err) {
+        if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','captcha_or_waf','permission_denied'].includes(err?.errorClass)) {
+          return await extensionBridge.executeTransportOperation('sendMessage', {
+            platform: job.platform,
+            context: { threadId: conv?.externalId || job.payload?.conversationExternalId, text: replyText, commitApproved: true, beforeCommit: replyBeforeCommit },
+          });
+        }
+        throw err;
+      }
     },
     async editListing(job){
       const listing=store.getListing(job.payload?.listingId);
@@ -293,6 +517,22 @@ export function createApplication(config = appConfig(), deps = {}) {
   const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy });
   const workerConcurrency=()=>engine.hardwareProfile?.maxConcurrentBrowsers>=2&&os.freemem()>=2500*1024**2?2:1;
   const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications });
+  const mobileCompanion = deps.mobileCompanion ?? new MobileCompanionGateway({ store, eventHub, nlp, negotiation, notifications });
+  const emailIntake = deps.emailIntake ?? new EmailIntakeParser({ store, eventHub });
+  if (engine.transportFailover) {
+    engine.transportFailover.registerExecutor('webextension-companion', ({ platform, operation, context }) =>
+      extensionBridge.executeTransportOperation(operation, { platform, context }),
+    );
+    engine.transportFailover.registerExecutor('olx-official-api', async ({ platform, operation, context }) => {
+      if (platform !== 'olx') throw Object.assign(new Error('API OLX restrita à plataforma OLX.'), { errorClass: 'dependency_unhealthy' });
+      if (operation === 'publish') {
+        const res = await olxTransport.publish(context.job, context);
+        if (res === null) throw Object.assign(new Error('API OLX indisponível ou sem credencial.'), { errorClass: 'dependency_unhealthy' });
+        return res;
+      }
+      throw Object.assign(new Error(`Operação não suportada pela API OLX: ${operation}`), { errorClass: 'dependency_unhealthy' });
+    });
+  }
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
 
   let lastDiagnostics = null;
@@ -452,12 +692,73 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:{...(engine.optionalObservers?.status?.()??{}),...(engine.agentBrowserObserver?{agentBrowser:engine.agentBrowserObserver.status()}: {})},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
         }
         if (route === '/api/cooperative/status') {
-          return json(res, 200, {
-            capabilities: engine.capabilityRegistry?.snapshot?.() ?? null,
-            observations: engine.observationStore?.status?.() ?? null,
-            operationalMemory: engine.operationalMemory?.status?.() ?? null,
-            recovery: engine.recoveryCoordinator?.snapshot?.() ?? [],
-          });
+          const baseStatus =
+            typeof engine.getCooperativeStatus === 'function'
+              ? engine.getCooperativeStatus()
+              : {
+                  hardwareProfile: engine.hardwareProfile ?? null,
+                  capabilities: engine.capabilityRegistry?.snapshot?.() ?? null,
+                  rankedByTask: null,
+                  observations: engine.observationStore?.status?.() ?? null,
+                  operationalMemory: engine.operationalMemory?.status?.() ?? null,
+                  learning: engine.learningEngine?.status?.() ?? null,
+                  recovery: engine.recoveryCoordinator?.snapshot?.() ?? [],
+                  plannerSupportedObjectives: engine.taskPlanner?.supportedObjectives ?? null,
+                };
+          const outboxAll = typeof store.listOutbox === 'function' ? store.listOutbox() : [];
+          const outboxPending = outboxAll.filter((item) => item.status === 'pending').length;
+          const outboxFailed = outboxAll.filter((item) => item.status === 'failed').length;
+          const rawAudit = typeof store.listAudit === 'function' ? store.listAudit(30) : [];
+          const recentEvents = rawAudit
+            .filter((ev) => {
+              const action = String(ev?.action || '');
+              return action.startsWith('event.') || action.startsWith('cooperative.');
+            })
+            .slice(0, 15);
+          return json(
+            res,
+            200,
+            security.redactSecrets({
+              ...baseStatus,
+              eventHub: eventHub.status(),
+              extensionBridge: extensionBridge.status(),
+              outboxCount: outboxPending,
+              outboxSummary: { pending: outboxPending, failed: outboxFailed, total: outboxAll.length },
+              recentEvents,
+            }),
+          );
+        }
+        if (route === '/api/events/hub') {
+          return json(res, 200, security.redactSecrets(eventHub.status()));
+        }
+        if (route === '/api/extension/status') {
+          return json(res, 200, security.redactSecrets(extensionBridge.status()));
+        }
+        if (route === '/api/cooperative/transports') {
+          return json(
+            res,
+            200,
+            security.redactSecrets(
+              engine.transportFailover?.independenceMatrix?.() ?? { independentGroupCount: 0, groups: [], recentFailovers: [] },
+            ),
+          );
+        }
+        if (route === '/api/cooperative/methods') {
+          return json(
+            res,
+            200,
+            security.redactSecrets({
+              eventHub: eventHub.status(),
+              extensionBridge: extensionBridge.status(),
+              transportIndependence: engine.transportFailover?.independenceMatrix?.() ?? null,
+              channels: {
+                whatsapp: whatsapp.status ?? 'disconnected',
+                telegram: telegram.getStatus?.() ?? { enabled: false, running: false },
+                mobileCompanion: { authorized: true, source: 'mobile-companion' },
+                emailIntake: { authorized: true, source: 'email-intake' },
+              },
+            }),
+          );
         }
         if (route === '/api/teach/active') return json(res, 200, teach.active());
 
@@ -470,6 +771,11 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
         if (route === '/api/provision/status') {
           return json(res, 200, provisioner.getStatus());
+        }
+        if (route === '/api/browsers') {
+          const plat = new URL(req.url || '/api/browsers', 'http://127.0.0.1').searchParams.get('platform');
+          const allowedPlat = ['olx', 'facebook', 'lab'].includes(plat) ? plat : null;
+          return json(res, 200, engine.browserManager.getBrowserInventory(allowedPlat));
         }
 
         // Setup
@@ -487,10 +793,11 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
         if (route === '/api/setup/rules') {
           const custom = store.getSetting('commercial_rules_json');
+          const parsedCustom = typeof custom === 'string' ? safeJsonParse(custom, {}) : (custom || {});
           return json(res, 200, {
             policy: SALES_POLICY,
             confirmed: store.getSetting('setup_rules_confirmed') === true || store.getSetting('setup_rules_confirmed') === 'true',
-            custom: typeof custom === 'string' ? JSON.parse(custom) : (custom || {}),
+            custom: parsedCustom && typeof parsedCustom === 'object' ? parsedCustom : {},
           });
         }
 
@@ -577,7 +884,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         const b = await bodyOf(req);
 
         // Existentes
-        if (route === '/api/products') return json(res, 201, store.addProduct(b));
+        if (route === '/api/products') return json(res, 201, store.addProduct(normalizeProductPayload(b)));
         if (route === '/api/uploads') {
           return json(
             res,
@@ -605,9 +912,16 @@ export function createApplication(config = appConfig(), deps = {}) {
           );
         }
         if (route === '/api/jobs/run') {
-          const result = await supervisor.run('manual-worker', () => worker.processAll(30,{onProgress:()=>supervisor.progress(),concurrency:workerConcurrency()}));
-          if (!result.accepted) throw new HttpError('Fila já está em processamento.',409);
-          return json(res,200,result.value);
+          const result = await supervisor.run('manual-worker', async () => {
+            const processed = await worker.processAll(30, {
+              onProgress: () => supervisor.progress(),
+              concurrency: workerConcurrency(),
+            });
+            await notifications.flush({ onProgress: () => supervisor.progress() }).catch(() => {});
+            return processed;
+          });
+          if (!result.accepted) throw new HttpError('Fila já está em processamento.', 409);
+          return json(res, 200, result.value);
         }
         if (route === '/api/integrations/config') {
           return json(res,200,updateLabControls({config,store,engine,localMcp},b));
@@ -656,8 +970,15 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, status);
         }
         if (route === '/api/provision/browser') {
-          const component = await provisioner.provisionBrowser({maxRetries:Number.isInteger(b.maxRetries)?Math.max(1,Math.min(3,b.maxRetries)):2});
-          return json(res, 200, { component, status: provisioner.getStatus() });
+          const component = await provisioner.provisionBrowser({
+            maxRetries: Number.isInteger(b.maxRetries) ? Math.max(1, Math.min(3, b.maxRetries)) : 2,
+            forceChromium: b.forceChromium === true,
+          });
+          return json(res, 200, {
+            component,
+            status: provisioner.getStatus(),
+            browsers: engine.browserManager.getBrowserInventory(),
+          });
         }
 
         // Setup
@@ -681,7 +1002,11 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (accConnect) {
           const platformId = accConnect[1];
           const adapter = getAdapter(platformId);
-          const connectPromise = adapter.connectAccount(b);
+          const allowedBrowsers = new Set(['chrome', 'msedge', 'chromium', 'brave', 'opera', 'vivaldi']);
+          const preferredBrowser = typeof b.preferredBrowser === 'string' && allowedBrowsers.has(b.preferredBrowser)
+            ? b.preferredBrowser
+            : null;
+          const connectPromise = adapter.connectAccount({ ...b, preferredBrowser });
           activeConnectPromises.set(platformId, connectPromise);
           let result;
           try {
@@ -705,11 +1030,14 @@ export function createApplication(config = appConfig(), deps = {}) {
             capabilities: result?.availableOperations || adapter.capabilities(),
             lastCheckedAt: new Date().toISOString(),
           });
+          const browserInventory = engine.browserManager.getBrowserInventory(platformId);
           return json(res, 200, {
             account,
             result,
             connected: isConnected,
             status: accountStatus,
+            browserChannel: result?.browserChannel || null,
+            browserInventory,
             message:
               result?.reason ||
               (isConnected
@@ -814,6 +1142,77 @@ export function createApplication(config = appConfig(), deps = {}) {
           if(typeof b.autoReplyEnabled!=='boolean'||!['auto','whatsapp','telegram'].includes(b.primaryChannel))throw new HttpError('Configuração comercial inválida.');
           store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel});});
           return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,livePublishingEnabled:isLiveMarketplaceEnabled()});
+        }
+        if (route === '/api/sales/live-mode') {
+          if (b.enabled === false) {
+            config.livePublishingEnabled = false;
+            store.setSetting('sales.live-mode-enabled', false);
+            try { if (fs.existsSync(localAuthFile)) fs.unlinkSync(localAuthFile); } catch {}
+            store.audit('sales.live_mode.disabled', {});
+            return json(res, 200, {
+              livePublishingEnabled: false,
+              authorizedPlatforms: [],
+              readiness: setupReadiness({ store, config, provisioner, whatsapp, telegram, operationAuthorizationPolicy, aiStatus: await aiRouter.getStatus({ skipProbes: true }) }),
+            });
+          }
+          if (b.enabled !== true || b.confirmOwnerAuthorization !== true) {
+            throw new HttpError('Confirmação explícita do titular obrigatória para ativar o modo comercial real.');
+          }
+          const rulesOk = [true, 'true'].includes(store.getSetting('setup_rules_confirmed'));
+          if (!rulesOk) {
+            throw new HttpError('Confirme as regras comerciais de segurança antes de ativar a operação real.');
+          }
+          const requested = Array.isArray(b.platforms) && b.platforms.length
+            ? b.platforms.filter((p) => ['olx', 'facebook'].includes(p))
+            : ['olx', 'facebook'];
+          const grants = [];
+          const authorizedPlatforms = [];
+          const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
+          const nowIso = new Date().toISOString();
+          for (const plat of requested) {
+            const acc = store.getAccount(plat);
+            const digest = browserSessionDigest(config.dataDir, plat);
+            if (acc?.status === 'connected' && acc.hasSession && acc.id && digest) {
+              grants.push({
+                platform: plat,
+                transport: 'browser',
+                accountId: acc.id,
+                sessionDigest: digest,
+                permissionReference: `owner-desktop-authorization-${plat}-${Date.now()}`,
+                expiresAt,
+                operations: [...commercialOperations],
+              });
+              authorizedPlatforms.push(plat);
+            }
+          }
+          if (!grants.length) {
+            throw new HttpError('Nenhuma conta conectada com sessão verificada em disco. Conecte e clique em "Verificar sessão" na OLX ou Facebook primeiro.');
+          }
+          const tmpAuth = `${localAuthFile}.tmp-${process.pid}`;
+          fs.writeFileSync(tmpAuth, JSON.stringify({ schema: 1, updatedAt: nowIso, grants }, null, 2), { mode: 0o600 });
+          fs.renameSync(tmpAuth, localAuthFile);
+          config.marketplaceAuthorizationFile = localAuthFile;
+          config.livePublishingEnabled = true;
+          const prevHom = store.getSetting('homologation.platforms', {}) || {};
+          const nextHom = { ...prevHom };
+          for (const plat of authorizedPlatforms) {
+            nextHom[plat] = {
+              ...(prevHom[plat] || {}),
+              homologatedOperations: [...commercialOperations],
+              ownerActivatedAt: nowIso,
+            };
+          }
+          store.transaction(() => {
+            store.setSetting('sales.live-mode-enabled', true);
+            store.setSetting('homologation.platforms', nextHom);
+            store.audit('sales.live_mode.enabled', { platforms: authorizedPlatforms, expiresAt });
+          });
+          return json(res, 200, {
+            livePublishingEnabled: isLiveMarketplaceEnabled(),
+            authorizedPlatforms,
+            expiresAt,
+            readiness: setupReadiness({ store, config, provisioner, whatsapp, telegram, operationAuthorizationPolicy, aiStatus: await aiRouter.getStatus({ skipProbes: true }) }),
+          });
         }
         // Telegram
         if (route === '/api/telegram/config') {
@@ -936,12 +1335,16 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 201, backup);
         }
         if (route === '/api/backups/restore') {
-          const result=await supervisor.run('backup-restore',()=>restoreBackup(b.filePath, {
-            store,
-            dataDir: config.dataDir,
-            expectedSha256: b.sha256 || null,
-          }));
-          if(!result.accepted)throw new HttpError('Restauração bloqueada: fila em execução.',409);
+          const backupsDir = config.paths?.backupsDir || path.join(config.dataDir, 'backups');
+          const safePath = resolveSafeBackupRestorePath(backupsDir, b.filePath);
+          const result = await supervisor.run('backup-restore', () =>
+            restoreBackup(safePath, {
+              store,
+              dataDir: config.dataDir,
+              expectedSha256: b.sha256 || null,
+            }),
+          );
+          if (!result.accepted) throw new HttpError('Restauração bloqueada: fila em execução.', 409);
           return json(res, 200, result.value);
         }
 
@@ -965,44 +1368,132 @@ export function createApplication(config = appConfig(), deps = {}) {
 
           // Validação estrutural offline IR v2 para habilidades externas (sem simular sucesso de navegador real)
           const steps = Array.isArray(skill.steps) ? skill.steps : [];
-          const errors = [];
-          if (steps.length === 0) {
-            errors.push('Habilidade não possui passos gravados.');
-          }
-          const validActions = new Set(['click', 'fill', 'select', 'navigate', 'goto', 'wait', 'upload', 'press', 'type']);
-          const sensitiveRe = /(password|passwd|senha|pin|cvv|token|cookie|cpf|secret)/i;
-          steps.forEach((step, idx) => {
-            const num = idx + 1;
-            const action = String(step?.action || step?.type || '').toLowerCase();
-            if (!validActions.has(action)) {
-              errors.push(`Passo ${num}: ação inválida ou ausente ("${action || 'vazia'}").`);
-            }
-            if (['click', 'fill', 'select', 'type'].includes(action)) {
-              const hasLocator = Boolean(
-                step?.selector ||
-                step?.testId ||
-                step?.label ||
-                step?.role ||
-                step?.placeholder ||
-                step?.target ||
-                (Array.isArray(step?.semanticLocators) && step.semanticLocators.length > 0),
-              );
-              if (!hasLocator) {
-                errors.push(`Passo ${num}: seletor semântico ou CSS ausente para "${action}".`);
-              }
-            }
-            const rawVal = String(step?.value ?? '');
-            if (rawVal && !/^\{\{.*\}\}$/.test(rawVal) && sensitiveRe.test(String(step?.name || step?.label || ''))) {
-              errors.push(`Passo ${num}: campo sensível não parametrizado.`);
-            }
-          });
+          const { errors, warnings } = validateOfflineSkillSteps(steps);
           return json(res, 200, {
             ok: errors.length === 0,
             mode: 'offline_ir_validation',
             realBrowserTested: false,
             errors,
+            warnings,
             stepCount: steps.length,
             skillId: skill.id,
+          });
+        }
+
+        if (route === '/api/events/ingest') {
+          const result = eventHub.ingest({
+            source: b.source,
+            eventType: b.eventType,
+            platform: b.platform || 'system',
+            correlationId: b.correlationId || null,
+            idempotencyKey: b.idempotencyKey || null,
+            payload: b.payload && typeof b.payload === 'object' ? b.payload : {},
+          });
+          return json(res, result.accepted ? 200 : 202, security.redactSecrets(result));
+        }
+
+        if (route === '/api/extension/heartbeat') {
+          const headerToken = req.headers['x-desapega-extension-token'];
+          if (headerToken && !extensionBridge.validateToken(headerToken)) {
+            throw new HttpError('Token da extensão inválido.', 403);
+          }
+          return json(res, 200, security.redactSecrets(extensionBridge.recordHeartbeat(b)));
+        }
+
+        if (route === '/api/extension/event') {
+          const headerToken = req.headers['x-desapega-extension-token'];
+          if (headerToken && !extensionBridge.validateToken(headerToken)) {
+            throw new HttpError('Token da extensão inválido.', 403);
+          }
+          return json(res, 200, security.redactSecrets(extensionBridge.ingestExtensionEvent(b)));
+        }
+
+        if (route === '/api/extension/register-manifests') {
+          const ids = Array.isArray(b.chromeExtensionIds) ? b.chromeExtensionIds : [];
+          const materialized = extensionBridge.materializeNativeHostFiles({ chromeExtensionIds: ids });
+          return json(res, 200, security.redactSecrets(materialized));
+        }
+
+        if (route === '/api/mobile/notification') {
+          const result = await mobileCompanion.ingestNotification(b);
+          return json(res, 200, security.redactSecrets(result));
+        }
+
+        if (route === '/api/mobile/command') {
+          const result = await mobileCompanion.ingestSellerCommand(b);
+          return json(res, 200, security.redactSecrets(result));
+        }
+
+        if (route === '/api/email/ingest') {
+          const result = emailIntake.ingestEmail(b);
+          return json(res, 200, security.redactSecrets(result));
+        }
+
+        if (route === '/api/cooperative/plan') {
+          const objective = typeof b.objective === 'string' ? b.objective.trim() : '';
+          if (!objective) {
+            throw new HttpError('Objetivo obrigatório para planejamento cooperativo.', 400);
+          }
+          const platform = b.platform ? String(b.platform).trim() : 'lab';
+          if (!['olx', 'facebook', 'lab'].includes(platform)) {
+            throw new HttpError('Plataforma inválida para planejamento cooperativo.', 400);
+          }
+          const hardwareProfile =
+            b.hardwareProfile ??
+            engine.getCooperativeStatus?.()?.hardwareProfile ??
+            engine.hardwareProfile ??
+            null;
+          const capabilities = b.capabilities ?? engine.capabilityRegistry?.snapshot?.() ?? null;
+          const knownSkill =
+            b.knownSkill ??
+            engine.learningEngine?.getActiveQualified?.(platform, objective) ??
+            null;
+          const plan = engine.taskPlanner?.plan?.({
+            objective,
+            platform,
+            knownSkill,
+            hardwareProfile,
+            capabilities,
+          });
+          return json(
+            res,
+            200,
+            plan ?? {
+              available: false,
+              objective,
+              platform,
+              steps: [],
+              reason: 'AdaptiveTaskPlanner indisponível no momento.',
+            },
+          );
+        }
+
+        if (route === '/api/cooperative/skills/rollback') {
+          const platform = String(b.platform || '').trim();
+          if (!['olx', 'facebook', 'lab'].includes(platform)) {
+            throw new HttpError('Plataforma inválida para rollback cooperativo.', 400);
+          }
+          const operation = String(b.operation || 'publish').trim();
+          if (!operation) {
+            throw new HttpError('Operação obrigatória para rollback cooperativo.', 400);
+          }
+          const reason = String(b.reason || 'manual_rollback').trim().slice(0, 200);
+          const result =
+            typeof engine.rollbackSkill === 'function'
+              ? engine.rollbackSkill(platform, operation, reason)
+              : null;
+          store.audit('cooperative.skill.rollback', {
+            platform,
+            operation,
+            reason,
+            rolledBack: Boolean(result),
+          });
+          return json(res, 200, {
+            ok: Boolean(result),
+            platform,
+            operation,
+            reason,
+            result,
           });
         }
       }
@@ -1019,8 +1510,9 @@ export function createApplication(config = appConfig(), deps = {}) {
       throw new HttpError('Rota não encontrada', 404);
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 400;
-      console.error('[desapega]', e.message);
-      if (!res.headersSent) json(res, status, { error: String(e.message) });
+      const safeMessage = security.redactSecrets(String(e?.message || 'Erro interno'));
+      console.error('[desapega]', safeMessage);
+      if (!res.headersSent) json(res, status, { error: safeMessage });
       else res.end();
     }
   });
@@ -1035,6 +1527,10 @@ export function createApplication(config = appConfig(), deps = {}) {
     telegram,
     nlp,
     negotiation,
+    eventHub,
+    extensionBridge,
+    mobileCompanion,
+    emailIntake,
     config,
     listen() {
       return new Promise((resolve, reject) => {

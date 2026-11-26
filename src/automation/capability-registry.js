@@ -8,6 +8,61 @@ const SCOPE_RANK = Object.freeze({
   commercial: 3,
 });
 
+export const TASK_CLASSES = Object.freeze([
+  'known_form',
+  'changed_form',
+  'visual_ambiguity',
+  'unknown_flow',
+]);
+
+const TASK_CLASS_AFFINITY = Object.freeze({
+  known_form: new Set(['playwright-deterministic', 'playwright-accessibility']),
+  changed_form: new Set([
+    'testing-library-dom',
+    'adaptive-dom-signature',
+    'bounded-form-observer',
+    'chromium-cdp',
+    'playwright-accessibility',
+  ]),
+  visual_ambiguity: new Set([
+    'local-vision',
+    'midscene',
+    'stagehand',
+    'playwright-accessibility',
+    'adaptive-dom-signature',
+  ]),
+  unknown_flow: new Set([
+    'agent-browser',
+    'browseruse',
+    'skyvern',
+    'stagehand',
+    'bounded-form-observer',
+    'playwright-accessibility',
+  ]),
+});
+
+function resolveHardwareTier(hardwareProfile) {
+  if (!hardwareProfile || typeof hardwareProfile !== 'object') return 'unknown';
+  const tierRaw = String(hardwareProfile.tier || '').toLowerCase();
+  const ramGb = Number(hardwareProfile.ramGb ?? hardwareProfile.totalRamGb);
+  if (
+    tierRaw === 'low' ||
+    tierRaw === 'low-ram' ||
+    hardwareProfile.lowMemoryProfile === true ||
+    hardwareProfile.lowRamDevice === true ||
+    (Number.isFinite(ramGb) && ramGb > 0 && ramGb <= 8)
+  ) {
+    return 'low';
+  }
+  if (tierRaw === 'high' || tierRaw === 'heavy' || (Number.isFinite(ramGb) && ramGb >= 16)) {
+    return 'high';
+  }
+  if (tierRaw === 'medium' || tierRaw === 'compact' || (Number.isFinite(ramGb) && ramGb > 8)) {
+    return 'medium';
+  }
+  return 'unknown';
+}
+
 /**
  * Capability Registry normativo (docs/DESAPEGA.md §6, docs/CONTRATOS_E_ARQUITETURA.md §3-4).
  *
@@ -106,34 +161,108 @@ export class CapabilityRegistry {
     return !(group.openUntil > this.clock());
   }
 
+  _isEligible(desc, { operation, mode, requiredScope, excludeGroups, hardwareTier }) {
+    if (!CAPABILITY_MODES.includes(mode)) return false;
+    const minRank = SCOPE_RANK[requiredScope] ?? 1;
+    const excluded = excludeGroups instanceof Set ? excludeGroups : new Set(excludeGroups);
+    if (desc.health === 'unavailable' || desc.health === 'unhealthy') return false;
+    if (!desc.modes.includes(mode)) return false;
+    if (operation && desc.operations.length > 0 && !desc.operations.includes(operation)) return false;
+    if ((SCOPE_RANK[desc.qualificationScope] ?? 0) < minRank) return false;
+    if (excluded.has(desc.dependencyGroup)) return false;
+    if (!this.isGroupHealthy(desc.dependencyGroup)) return false;
+    if (hardwareTier === 'low' && ['local-llm', 'local-vlm'].includes(desc.dependencyGroup)) return false;
+    return true;
+  }
+
+  _scoreDescriptor(desc, { taskClass = null, hardwareTier = 'unknown' } = {}) {
+    const m = this.metrics.get(desc.id);
+    const reliability = m ? (m.successes + 1) / (m.attempts + 2) : 0.5;
+    const latencyPenalty = m ? Math.min(m.meanLatencyMs / 10_000, 0.25) : 0;
+    const healthBonus = desc.health === 'healthy' ? 0.1 : 0;
+    let taskBonus = 0;
+    if (taskClass && TASK_CLASS_AFFINITY[taskClass]?.has(desc.id)) {
+      if (taskClass === 'known_form') {
+        taskBonus = desc.id === 'playwright-deterministic' ? 0.3 : 0.12;
+      } else {
+        taskBonus = 0.12;
+      }
+    }
+    const hardwarePenalty =
+      hardwareTier === 'medium' && ['local-llm', 'local-vlm'].includes(desc.dependencyGroup) ? 0.18 : 0;
+    return Math.max(0.01, reliability + healthBonus + taskBonus - latencyPenalty - hardwarePenalty);
+  }
+
+  /**
+   * Ranqueia todas as capacidades registradas com base apenas em disponibilidade real e evidência medida.
+   * Capacidades indisponíveis, não saudáveis ou fora do escopo recebem score 0.
+   */
+  rank({
+    operation = null,
+    mode = 'observe',
+    requiredScope = 'lab',
+    excludeGroups = [],
+    hardwareProfile = null,
+    taskClass = null,
+  } = {}) {
+    const excluded = new Set(excludeGroups);
+    const hardwareTier = resolveHardwareTier(hardwareProfile);
+    const defaultMetrics = { attempts: 0, successes: 0, failures: 0, meanLatencyMs: 0, lastAt: 0 };
+
+    return this.list()
+      .map((desc) => {
+        const eligible = this._isEligible(desc, {
+          operation,
+          mode,
+          requiredScope,
+          excludeGroups: excluded,
+          hardwareTier,
+        });
+        const metrics = { ...(this.metrics.get(desc.id) ?? defaultMetrics) };
+        const score = eligible ? Number(this._scoreDescriptor(desc, { taskClass, hardwareTier }).toFixed(4)) : 0;
+        return {
+          id: desc.id,
+          score,
+          health: desc.health,
+          qualificationScope: desc.qualificationScope,
+          dependencyGroup: desc.dependencyGroup,
+          metrics,
+        };
+      })
+      .sort((a, b) => b.score - a.score || b.metrics.successes - a.metrics.successes || a.id.localeCompare(b.id));
+  }
+
   /**
    * Seleciona candidatos qualificados para (operation, mode, requiredScope),
-   * filtrando saúde, grupo de dependência e ordenando por evidência medida.
+   * filtrando saúde, grupo de dependência, perfil de hardware e classe de tarefa.
    */
-  select({ operation, mode = 'observe', requiredScope = 'lab', excludeGroups = [] } = {}) {
+  select({
+    operation,
+    mode = 'observe',
+    requiredScope = 'lab',
+    excludeGroups = [],
+    hardwareProfile = null,
+    taskClass = null,
+  } = {}) {
     if (!CAPABILITY_MODES.includes(mode)) return [];
-    const minRank = SCOPE_RANK[requiredScope] ?? 1;
     const excluded = new Set(excludeGroups);
+    const hardwareTier = resolveHardwareTier(hardwareProfile);
 
-    const eligible = this.list().filter((desc) => {
-      if (desc.health === 'unavailable' || desc.health === 'unhealthy') return false;
-      if (!desc.modes.includes(mode)) return false;
-      if (operation && desc.operations.length > 0 && !desc.operations.includes(operation)) return false;
-      if ((SCOPE_RANK[desc.qualificationScope] ?? 0) < minRank) return false;
-      if (excluded.has(desc.dependencyGroup)) return false;
-      if (!this.isGroupHealthy(desc.dependencyGroup)) return false;
-      return true;
-    });
+    const eligible = this.list().filter((desc) =>
+      this._isEligible(desc, {
+        operation,
+        mode,
+        requiredScope,
+        excludeGroups: excluded,
+        hardwareTier,
+      })
+    );
 
-    const scoreOf = (desc) => {
-      const m = this.metrics.get(desc.id);
-      const reliability = m ? (m.successes + 1) / (m.attempts + 2) : 0.5;
-      const latencyPenalty = m ? Math.min(m.meanLatencyMs / 10_000, 0.25) : 0;
-      const healthBonus = desc.health === 'healthy' ? 0.1 : 0;
-      return reliability + healthBonus - latencyPenalty;
-    };
-
-    return eligible.sort((a, b) => scoreOf(b) - scoreOf(a));
+    return eligible.sort(
+      (a, b) =>
+        this._scoreDescriptor(b, { taskClass, hardwareTier }) -
+        this._scoreDescriptor(a, { taskClass, hardwareTier })
+    );
   }
 
   snapshot() {
@@ -204,6 +333,15 @@ export function registerBuiltinCapabilities(registry, { playwrightVersion = '1.6
     qualificationScope: 'fixture',
   });
   registry.register({
+    id: 'adaptive-dom-signature',
+    sdkVersion: 'builtin',
+    operations: ['prepareForm', 'publish', 'editListing'],
+    modes: ['observe', 'verify'],
+    dependencyGroup: 'chromium-dom',
+    health: 'healthy',
+    qualificationScope: 'fixture',
+  });
+  registry.register({
     id: 'agent-browser',
     sdkVersion: '0.44.0',
     operations: ['prepareForm', 'publish'],
@@ -229,6 +367,42 @@ export function registerBuiltinCapabilities(registry, { playwrightVersion = '1.6
     dependencyGroup: 'local-llm',
     health: localVisionReady ? 'healthy' : 'unavailable',
     qualificationScope: localVisionReady ? 'lab' : 'disabled',
+  });
+  registry.register({
+    id: 'webextension-companion',
+    sdkVersion: '0.2.1-mv3',
+    operations: ['prepareForm', 'publish', 'editListing', 'readInbox', 'sendMessage', 'updateAvailability'],
+    modes: ['observe', 'execute', 'verify'],
+    dependencyGroup: 'browser-extension-native',
+    health: 'degraded',
+    qualificationScope: 'lab',
+  });
+  registry.register({
+    id: 'olx-official-api',
+    sdkVersion: 'olx-oauth-v1',
+    operations: ['publish', 'editListing', 'updateAvailability'],
+    modes: ['execute', 'verify'],
+    dependencyGroup: 'olx-official-http',
+    health: 'unavailable',
+    qualificationScope: 'disabled',
+  });
+  registry.register({
+    id: 'mobile-companion-relay',
+    sdkVersion: '0.2.1',
+    operations: ['readInbox', 'sendMessage'],
+    modes: ['observe'],
+    dependencyGroup: 'mobile-companion',
+    health: 'healthy',
+    qualificationScope: 'lab',
+  });
+  registry.register({
+    id: 'email-notification-intake',
+    sdkVersion: '0.2.1',
+    operations: ['readInbox', 'verify'],
+    modes: ['observe', 'verify'],
+    dependencyGroup: 'email-intake',
+    health: 'healthy',
+    qualificationScope: 'lab',
   });
   const optionalStatus = typeof optionalObservers?.status === 'function' ? optionalObservers.status() : {};
   for (const id of ['stagehand', 'midscene', 'browseruse', 'skyvern']) {

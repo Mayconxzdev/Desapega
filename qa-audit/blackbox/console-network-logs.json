@@ -1,0 +1,40 @@
+{
+  "target": "http://127.0.0.1:4197",
+  "environment": "Windows 11 x64, Node v22.23.2, Playwright Chromium (headless), isolated DESAPEGA_DATA_DIR (temporary, deleted after QA)",
+  "viewportEmulationNote": "All responsive checks (320px, 390px, 768px, 1280px, 1440px) were executed via Chromium viewport emulation, not physical devices.",
+  "pageErrors": [],
+  "consoleErrors": [
+    {
+      "phase": "Fase 3 (Explorador - Configurações -> Ativar postagem e atendimento real)",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "relatedHttp": "POST /api/sales/live-mode -> 400 Bad Request",
+      "uiBehavior": "Banner vermelho em PT-BR exibido: 'Nenhuma conta conectada com sessão verificada em disco. Conecte e clique em \"Verificar sessão\" na OLX ou Facebook primeiro.'"
+    },
+    {
+      "phase": "Fase 4 (Adversarial - Produtos com mínimo 2000 > preço pedido 1000)",
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+      "relatedHttp": "POST /api/products -> 400 Bad Request ({\"error\":\"Limite de negociação inválido.\"})",
+      "uiBehavior": "Banner de erro em PT-BR exibido: 'Limite de negociação inválido.'"
+    }
+  ],
+  "httpErrors": [
+    {
+      "phase": "Fase 3",
+      "method": "POST",
+      "url": "http://127.0.0.1:4197/api/sales/live-mode",
+      "status": 400,
+      "expectedValidation": true
+    },
+    {
+      "phase": "Fase 4",
+      "method": "POST",
+      "url": "http://127.0.0.1:4197/api/products",
+      "status": 400,
+      "body": "{\"error\":\"Limite de negociação inválido.\"}",
+      "expectedValidation": true
+    }
+  ],
+  "unexpected5xxOrUnhandledExceptions": []
+}

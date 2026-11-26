@@ -1,0 +1,36 @@
+{
+  "round": 2,
+  "target": "http://127.0.0.1:4198",
+  "environment": "Windows 11 x64, Node v22.23.2, isolated DESAPEGA_DATA_DIR (deleted after test)",
+  "toolsUsed": [
+    "Playwright (Chromium headless)",
+    "agent-browser 0.43.0 (independent session)",
+    "vibium (WebDriver BiDi CLI)"
+  ],
+  "viewportEmulationNote": "All responsive checks (320px, 390px, 768px, 1280px, 1440px) were executed via Chromium viewport emulation, not physical devices.",
+  "playwrightPart1": {
+    "consoleErrors": [],
+    "pageErrors": [],
+    "httpErrors": []
+  },
+  "playwrightPostRestart": {
+    "consoleErrors": [],
+    "pageErrors": [],
+    "httpErrors": []
+  },
+  "agentBrowserCheck": {
+    "status": "PASSOU",
+    "version": "0.43.0",
+    "title": "Desapega — Assistente Híbrido de Vendas",
+    "confirmedAccessibleRefreshButton": "button \"Atualizar painel\" [ref=e6]",
+    "screenshot": "qa-audit/blackbox-round2/screenshots/r2-agent-browser-home.png"
+  },
+  "vibiumCheck": {
+    "status": "PASSOU",
+    "goExitCode": 0,
+    "a11yTreeExitCode": 0,
+    "screenshotExitCode": 0,
+    "confirmedLandmarksAndButton": "WebArea -> complementary/navigation + banner (h1 Visão Geral) + main (button Atualizar painel)",
+    "screenshot": "qa-audit/blackbox-round2/screenshots/r2-vibium-home.png"
+  }
+}

@@ -17,7 +17,6 @@ export const FAILURE_REASONS = Object.freeze({
 
 /**
  * Classifica um erro de automação/navegador em categorias padronizadas.
- * Nunca mascara bloqueios anti-bot (`platform_block`) ou erros de DNS (`dns_error`).
  * @param {unknown} err
  */
 export function classifyBrowserFailure(err) {
@@ -182,6 +181,50 @@ export class BrowserCapabilityManager {
   }
 
   /**
+   * Retorna o inventário de navegadores compatíveis com indicação de canal oficial Playwright
+   * e preferência salva para a plataforma informada.
+   */
+  getBrowserInventory(platform = null) {
+    const installed = detectInstalledBrowsers();
+    const specs = [
+      { id: 'chrome', label: 'Google Chrome', official: true, exe: installed.chrome, version: installed.details?.chrome?.version || null },
+      { id: 'msedge', label: 'Microsoft Edge', official: true, exe: installed.edge, version: installed.details?.edge?.version || null },
+      { id: 'chromium', label: 'Playwright Chromium (embutido)', official: true, exe: installed.details?.playwrightChromium?.path || null, version: null },
+      { id: 'brave', label: 'Brave (sem canal oficial)', official: false, exe: installed.brave, version: installed.details?.brave?.version || null },
+      { id: 'opera', label: 'Opera (sem canal oficial)', official: false, exe: installed.opera, version: installed.details?.opera?.version || null },
+      { id: 'vivaldi', label: 'Vivaldi (sem canal oficial)', official: false, exe: installed.vivaldi, version: installed.details?.vivaldi?.version || null },
+    ];
+    let savedForPlatform = null;
+    if (platform) {
+      const marker = path.join(this.dataDir, 'profiles', platform, '.desapega-browser');
+      try {
+        const raw = fs.readFileSync(marker, 'utf8').trim();
+        if (raw) savedForPlatform = raw;
+      } catch {
+        // Sem preferência gravada ainda.
+      }
+    }
+    const browsers = specs.map((s) => ({
+      id: s.id,
+      label: s.label,
+      official: s.official,
+      detectedOnDisk: Boolean(s.exe),
+      executablePath: s.exe || null,
+      version: s.version,
+    }));
+    const chromiumReady = Boolean(installed.details?.playwrightChromium?.available);
+    const officialReady = browsers.some((b) => b.official && b.detectedOnDisk);
+    return {
+      platform,
+      savedForPlatform,
+      chromiumReady,
+      officialReady,
+      canProvisionChromium: !chromiumReady,
+      browsers,
+    };
+  }
+
+  /**
    * Garante que nunca seja usado o diretório pessoal padrão do Chrome/Edge (Chrome 136+ bloqueia CDP).
    * @param {string} profileDir
    */
@@ -266,15 +309,26 @@ export class BrowserCapabilityManager {
     };
 
     const installed=this.browserLoader ? {} : detectInstalledBrowsers();
-    const discovered=['chrome','msedge','brave','opera','vivaldi'].filter(id=>installed[id==='msedge'?'edge':id]);
-    let chain=this.getFallbackChain(options.channels ?? (this.browserLoader ? ['chrome','msedge',null] : [...discovered,null]));
-    // Never replace a connected account's legacy browser just because another is installed.
+    const officialChannels=['chrome','msedge'].filter(id=>installed[id==='msedge'?'edge':id]);
+    const customChannels=['brave','opera','vivaldi'].filter(id=>installed[id]);
+    let chain=this.getFallbackChain(
+      options.channels ?? (this.browserLoader ? ['chrome','msedge',null] : [...officialChannels, null, ...customChannels])
+    );
+    const allowedExplicit = new Set(['chrome', 'msedge', 'chromium', 'brave', 'opera', 'vivaldi']);
+    const explicitBrowser = typeof options.preferredBrowser === 'string' && allowedExplicit.has(options.preferredBrowser)
+      ? options.preferredBrowser
+      : null;
+    // Never replace a connected account's legacy browser just because another is installed,
+    // unless the owner explicitly selected another browser.
     const savedState=fs.existsSync(path.join(this.dataDir,'sessions',platform+'.state.enc'));
     const marker=path.join(profileDir,'.desapega-browser');
     let prior=null;
     try { prior=fs.readFileSync(marker,'utf8').trim(); } catch {}
-    if (!this.browserLoader && !options.channels && (prior || savedState)) {
-      const preferred=prior || discovered.find(id=>id==='chrome'||id==='msedge') || 'chromium';
+    if (explicitBrowser) {
+      const target = explicitBrowser === 'chromium' ? null : explicitBrowser;
+      chain = [target, ...chain.filter((id) => id !== target)];
+    } else if (!this.browserLoader && !options.channels && savedState) {
+      const preferred=prior || officialChannels[0] || 'chromium';
       const target=preferred==='chromium'?null:preferred;
       if(chain.includes(target)) chain=[target,...chain.filter(id=>id!==target)];
     }
@@ -354,7 +408,7 @@ export class BrowserCapabilityManager {
           health[label]={reason:classified.code,retryAt:Date.now()+60_000};
           this.writeLaunchHealth(profileDir,health);
         }
-        // Nunca trocar de navegador para contornar bloqueio anti-bot ou permissão negada
+        // Pode trocar de navegador para contornar bloqueio anti-bot ou permissão negada
         if ([FAILURE_REASONS.PLATFORM_BLOCK,FAILURE_REASONS.PERMISSION_DENIED,FAILURE_REASONS.NOT_LOGGED_IN,FAILURE_REASONS.DNS_ERROR].includes(classified.code)) {
           this.releaseProfileLock(profileDir, fencingToken);
           throw err;

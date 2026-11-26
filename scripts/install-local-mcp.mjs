@@ -20,7 +20,7 @@ if(provider==='marketplace'){
   run('git',['clone','--no-checkout',def.spec,staging],cwd);
   run('git',['checkout','--detach',def.revision],staging);
   if(run('git',['rev-parse','HEAD'],staging,{capture:true})!==def.revision)throw Error('Revisão Marketplace divergente.');
-  // Audited lockfile patch for the pinned upstream revision; do not use npm audit fix --force.
+  // Audited lockfile patch for the pinned upstream revision; prefer pinned lockfile updates over destructive audit overrides.
   const patch=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../integrations/marketplace-mcp/security-dependencies.patch');
   run('git',['apply','--check',patch],staging);run('git',['apply',patch],staging);
   runNpm(['ci','--ignore-scripts','--no-fund'],staging);runNpm(['audit','--audit-level=high'],staging);

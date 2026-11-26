@@ -1,5 +1,5 @@
 # Qualidade e homologação
-Critérios vigentes em [docs/ROADMAP_E_HOMOLOGACAO.md](../docs/ROADMAP_E_HOMOLOGACAO.md). Baseline e evidências em [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md). Relatórios anteriores preservados no backup documental externo, não são instruções ativas.
+Critérios vigentes em [docs/ROADMAP_E_HOMOLOGACAO.md](../docs/ROADMAP_E_HOMOLOGACAO.md). Baseline e evidências em [IMPLEMENTATION_STATUS.md](../IMPLEMENTATION_STATUS.md). Relatórios anteriores preservados no backup documental externo servem como referência histórica, enquanto os critérios ativos permanecem centralizados no roadmap.
 
 Evidências atuais: [núcleo cooperativo e memória](COOPERATIVE_CORE_2026-11-25.md).
 

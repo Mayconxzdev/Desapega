@@ -146,10 +146,11 @@ export function App() {
               <button
                 key={item.id}
                 type="button"
+                aria-current={activeTab === item.id ? 'page' : undefined}
                 className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
                 onClick={() => setActiveTab(item.id)}
               >
-                <Icon size={17} />
+                <Icon size={17} aria-hidden="true" />
                 <span>{item.label}</span>
                 {item.id === 'conversas' && pendingApprovals > 0 && (
                   <span className="nav-badge">{pendingApprovals}</span>
@@ -161,7 +162,7 @@ export function App() {
 
         <div className="sidebar-footer">
           <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-            <span style={{ color: '#94a3b8' }}>Publicação real</span>
+            <span style={{ color: '#cbd5e1' }}>Publicação real</span>
             <StatusBadge
               status={overview?.livePublishingEnabled ? 'pronto' : 'draft'}
               label={overview?.livePublishingEnabled ? 'Ativa' : 'Rascunho'}
@@ -177,7 +178,7 @@ export function App() {
             {error && <span className="badge badge-danger">{error}</span>}
             <StatusBadge
               status={whatsapp?.status || 'disconnected'}
-              label={`WhatsApp: ${whatsapp?.status === 'connected' ? 'Conectado' : 'Off'}`}
+              label={`WhatsApp: ${whatsapp?.status === 'connected' ? 'Conectado' : 'Desconectado'}`}
             />
           </div>
         </header>

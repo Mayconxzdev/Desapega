@@ -1,0 +1,204 @@
+const api = globalThis.browser || globalThis.chrome;
+const NATIVE_HOST_NAME = 'br.com.desapega.companion';
+const DEFAULT_LOCAL_URL = 'http://127.0.0.1:4177';
+const ALARM_HEARTBEAT = 'desapega-companion-heartbeat';
+
+let nativePort = null;
+let bridgeState = {
+  connected: false,
+  transport: 'disconnected',
+  lastHeartbeatAt: null,
+  lastEventAt: null,
+  lastError: null,
+  extensionVersion: '0.2.1',
+};
+
+async function getConfig() {
+  try {
+    const stored = await api.storage.local.get(['localBaseUrl', 'bridgeToken', 'clientId']);
+    let clientId = stored.clientId;
+    if (!clientId) {
+      clientId = `ext-${crypto.randomUUID()}`;
+      await api.storage.local.set({ clientId });
+    }
+    return {
+      localBaseUrl: stored.localBaseUrl || DEFAULT_LOCAL_URL,
+      bridgeToken: stored.bridgeToken || '',
+      clientId,
+    };
+  } catch {
+    return {
+      localBaseUrl: DEFAULT_LOCAL_URL,
+      bridgeToken: '',
+      clientId: 'ext-ephemeral',
+    };
+  }
+}
+
+function connectNativeHost() {
+  if (nativePort) return nativePort;
+  if (!api?.runtime?.connectNative) return null;
+  try {
+    const port = api.runtime.connectNative(NATIVE_HOST_NAME);
+    port.onMessage.addListener((message) => {
+      handleHostMessage(message).catch(() => {});
+    });
+    port.onDisconnect.addListener(() => {
+      nativePort = null;
+      if (bridgeState.transport === 'native_messaging') {
+        bridgeState.connected = false;
+        bridgeState.transport = 'loopback_fallback';
+      }
+    });
+    nativePort = port;
+    bridgeState.connected = true;
+    bridgeState.transport = 'native_messaging';
+    return port;
+  } catch (err) {
+    bridgeState.lastError = String(err?.message || err);
+    return null;
+  }
+}
+
+async function sendViaLoopback(endpoint, payload) {
+  const cfg = await getConfig();
+  const headers = { 'content-type': 'application/json' };
+  if (cfg.bridgeToken) headers['x-desapega-extension-token'] = cfg.bridgeToken;
+  const response = await fetch(`${cfg.localBaseUrl}${endpoint}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, clientId: cfg.clientId }),
+  });
+  if (!response.ok) {
+    throw new Error(`Loopback HTTP ${response.status}`);
+  }
+  bridgeState.connected = true;
+  if (bridgeState.transport !== 'native_messaging') {
+    bridgeState.transport = 'loopback_http';
+  }
+  bridgeState.lastError = null;
+  return response.json();
+}
+
+async function dispatchToLocalCore(type, payload) {
+  const cfg = await getConfig();
+  const envelope = {
+    type,
+    clientId: cfg.clientId,
+    extensionVersion: bridgeState.extensionVersion,
+    sentAt: new Date().toISOString(),
+    payload,
+  };
+
+  const port = connectNativeHost();
+  if (port) {
+    try {
+      port.postMessage(envelope);
+      bridgeState.lastEventAt = envelope.sentAt;
+      return { ok: true, transport: 'native_messaging' };
+    } catch {
+      nativePort = null;
+    }
+  }
+
+  const endpoint = type === 'heartbeat' ? '/api/extension/heartbeat' : '/api/extension/event';
+  const result = await sendViaLoopback(endpoint, envelope);
+  bridgeState.lastEventAt = envelope.sentAt;
+  return { ok: true, transport: 'loopback_http', result };
+}
+
+async function findTargetTab(platform) {
+  const allTabs = await api.tabs.query({});
+  const domainHint =
+    platform === 'olx'
+      ? 'olx.com.br'
+      : platform === 'facebook'
+        ? 'facebook.com/marketplace'
+        : platform === 'lab'
+          ? '127.0.0.1'
+          : null;
+  if (domainHint) {
+    const match = allTabs.find((t) => typeof t.url === 'string' && t.url.includes(domainHint));
+    if (match?.id) return match;
+  }
+  const activeTabs = await api.tabs.query({ active: true, currentWindow: true });
+  return activeTabs[0] || null;
+}
+
+async function handleHostMessage(message) {
+  if (!message || typeof message !== 'object') return;
+  if (message.type === 'execute_tab_command' && message.command) {
+    const targetTab = await findTargetTab(message.command.platform);
+    if (!targetTab?.id) {
+      await dispatchToLocalCore('command_result', {
+        commandId: message.command.id,
+        response: { ok: false, reason: 'no_matching_tab' },
+      });
+      return;
+    }
+    const response = await api.tabs.sendMessage(targetTab.id, {
+      type: 'desapega_execute_command',
+      command: message.command,
+    });
+    await dispatchToLocalCore('command_result', {
+      commandId: message.command.id,
+      response,
+    });
+  }
+}
+
+async function processPendingServerCommands(result) {
+  const list = result?.pendingCommands;
+  if (!Array.isArray(list) || list.length === 0) return;
+  for (const command of list) {
+    await handleHostMessage({ type: 'execute_tab_command', command }).catch(() => {});
+  }
+}
+
+async function sendHeartbeat() {
+  try {
+    const tabs = await api.tabs.query({});
+    const marketplaceTabs = tabs
+      .filter((t) => typeof t.url === 'string' && /olx\.com\.br|facebook\.com\/marketplace|127\.0\.0\.1|localhost/i.test(t.url))
+      .map((t) => ({
+        tabId: t.id,
+        url: t.url.split('?')[0],
+        active: Boolean(t.active),
+      }));
+    const dispatched = await dispatchToLocalCore('heartbeat', { marketplaceTabs });
+    await processPendingServerCommands(dispatched?.result);
+    bridgeState.lastHeartbeatAt = new Date().toISOString();
+  } catch (err) {
+    bridgeState.connected = false;
+    bridgeState.lastError = String(err?.message || err);
+  }
+}
+
+api.runtime.onInstalled.addListener(() => {
+  api.alarms.create(ALARM_HEARTBEAT, { periodInMinutes: 1 });
+  sendHeartbeat().catch(() => {});
+});
+
+api.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM_HEARTBEAT) {
+    sendHeartbeat().catch(() => {});
+  }
+});
+
+api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message !== 'object') return false;
+  if (message.type === 'desapega_get_status') {
+    sendResponse({ ok: true, state: bridgeState });
+    return false;
+  }
+  if (message.type === 'desapega_page_event') {
+    dispatchToLocalCore('page_event', {
+      ...message.payload,
+      tabId: sender?.tab?.id ?? null,
+    })
+      .then((res) => sendResponse({ ok: true, ...res }))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+  return false;
+});

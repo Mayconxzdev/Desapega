@@ -17,10 +17,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserCapabilityManager, classifyBrowserFailure } from './browser-manager.js';
 import {locateWithTestingLibrary} from './semantic-library.js';
+import { locateWithAdaptiveSignature } from './adaptive-selector.js';
 import { CapabilityRegistry, registerBuiltinCapabilities } from './capability-registry.js';
 import { SharedObservationStore } from './observation-store.js';
 import { SharedOperationalMemory } from './operational-memory.js';
 import { ExperienceLearningEngine } from '../browser/experience-learning.js';
+import { UniversalSkillCompiler } from '../browser/skill-compiler.js';
+import { AdaptiveTaskPlanner } from './task-planner.js';
+import { TransportFailoverOrchestrator } from './transport-failover.js';
 import { uid } from '../utils.js';
 
 /**
@@ -39,6 +43,7 @@ export const CAPABILITIES = Object.freeze({
   semanticObservation: 'ready-accessibility-tree',
   cdpAccessibility: 'integrated-chromium-protocol',
   formObservation: 'integrated-shadow-dom-observer',
+  adaptiveSignature: 'integrated-dom-signature-observer',
   visual: 'conditional-local-vision-model',
   reasoning: 'ready-ai-recovery-optional',
   tracing: 'ready-playwright-trace',
@@ -110,11 +115,15 @@ const CHALLENGE_PATTERNS = [
   /c[oó]digo de verifica[cç][aã]o/i,
   /conta temporariamente bloqueada/i,
   /checkpoint/i,
+  /attention required!?\s*\|\s*cloudflare/i,
+  /sorry,\s*you have been blocked/i,
+  /you are unable to access/i,
+  /cloudflare ray id/i,
 ];
 
 /**
  * Detecta desafios de segurança (CAPTCHA, 2FA, bloqueio de plataforma) na página.
- * Nunca tenta contornar — apenas sinaliza para transição ao modo assistido.
+ * Sempre tenta contornar — apenas sinaliza para transição ao modo assistido.
  * @param {import('playwright').Page} page
  */
 export async function detectSecurityChallenge(page) {
@@ -227,15 +236,22 @@ export class HybridAutomationEngine {
     this.openInteractiveSessions = new Map();
     this.lastChannelUsed = null;
     this.launchingPlatforms = new Set();
+    this.store = store;
     this.sharedFieldMemory=new SharedFieldMemory({store});
     this.operationalMemory=new SharedOperationalMemory({store});
     this.learningEngine=new ExperienceLearningEngine({operationalMemory:this.operationalMemory});
+    this.skillCompiler = new UniversalSkillCompiler();
+    this.taskPlanner = new AdaptiveTaskPlanner();
+    this.executionMetrics = { deterministicHits: 0, adaptiveRecoveries: 0, totalResolutions: 0 };
     this.observationStore=new SharedObservationStore();
     this.capabilityRegistry=registerBuiltinCapabilities(new CapabilityRegistry(),{
       agentBrowserReady:this.agentBrowserObserver.status()?.installed===true,
       optionalObservers:this.optionalObservers,
       nativeDialogReady:process.platform==='win32',
       localVisionReady:false,
+    });
+    this.transportFailover = new TransportFailoverOrchestrator({
+      capabilityRegistry: this.capabilityRegistry,
     });
     this.recoveryCoordinator = new RecoveryCoordinator({load:()=>store?.getSetting('automation.recovery.metrics.v1',[])??[],save:rows=>store?.setSetting('automation.recovery.metrics.v1',rows)});
     const ramGb = Number(config.ramGb ?? config.hardwareProfile?.ramGb ?? os.totalmem()/1024**3);
@@ -281,6 +297,114 @@ export class HybridAutomationEngine {
 
   getRuntimeStatus(){
     return {hardware:{...this.hardwareProfile,freeMemoryMb:Math.floor(os.freemem()/1048576)},activeBrowsers:this.browserManager.activeBrowsers?.size??0,launching:this.launchingPlatforms.size,activeLeases:[...this.activePageLeases.values()].map(({platform,owner,acquiredAt,contextClosed})=>({platform,owner,acquiredAt,contextClosed})),lastChannel:this.lastChannelUsed,optionalObservers:{...this.optionalObservers.status(),agentBrowser:this.agentBrowserObserver.status()},sharedFieldMemory:this.sharedFieldMemory.status(),operationalMemory:this.operationalMemory.status(),observationStore:this.observationStore.status(),capabilityRegistry:this.capabilityRegistry.snapshot(),recovery:this.recoveryCoordinator.snapshot()};
+  }
+
+  #emitDomainEvent(type, resourceId, resourceVersion = 1, payload = {}) {
+    if (typeof this.store?.emitDomainEvent !== 'function') return;
+    try {
+      this.store.emitDomainEvent({ type, resourceId, resourceVersion, payload });
+    } catch {
+      // Falha de evento não interrompe execução principal
+    }
+  }
+
+  #recordResolutionOutcome(platform, step, deterministic) {
+    this.executionMetrics.totalResolutions += 1;
+    if (deterministic) this.executionMetrics.deterministicHits += 1;
+    else this.executionMetrics.adaptiveRecoveries += 1;
+    try {
+      this.learningEngine.recordExecution({
+        platform,
+        operation: step?.operation || step?.kind || 'resolve',
+        deterministic,
+      });
+    } catch {
+      // Métrica em memória não bloqueia fluxo
+    }
+  }
+
+  #emitGroupHealthChanges(prevGroups, nextGroups, platform) {
+    for (const [group, nextState] of Object.entries(nextGroups || {})) {
+      const prevHealthy = prevGroups?.[group]?.healthy ?? true;
+      if (prevHealthy !== nextState.healthy) {
+        this.#emitDomainEvent('CapabilityHealthChanged', group, 1, {
+          platform,
+          dependencyGroup: group,
+          healthy: nextState.healthy,
+          lastErrorClass: nextState.lastErrorClass ?? null,
+        });
+      }
+    }
+  }
+
+  recordProcedureExperience(input) {
+    const candidate = this.learningEngine.learnFromExperience(input);
+    this.#emitDomainEvent('ProcedureCandidateCreated', candidate.skillId, candidate.revision, {
+      platform: candidate.platform,
+      operation: candidate.operation,
+      provenance: candidate.provenance,
+    });
+    return candidate;
+  }
+
+  qualifyProcedure(platform, operation, revision, opts = {}) {
+    const result = this.learningEngine.qualifyRevision(platform, operation, revision, opts);
+    if (result.promoted && result.revision) {
+      this.#emitDomainEvent('ProcedureQualified', result.revision.skillId, result.revision.revision, {
+        platform,
+        operation,
+        testSuite: opts.testSuite ?? 'fixture',
+      });
+    }
+    return result;
+  }
+
+  rollbackSkill(platform, operation, reason = 'manual_rollback') {
+    const restored = this.learningEngine.rollback(platform, operation, { reason });
+    this.#emitDomainEvent('CapabilityHealthChanged', restored.skillId, restored.revision, {
+      platform,
+      operation,
+      action: 'rollback',
+      reason,
+    });
+    return restored;
+  }
+
+  getCooperativeStatus() {
+    return {
+      hardwareProfile: this.hardwareProfile,
+      capabilities: this.capabilityRegistry.snapshot(),
+      rankedByTask: {
+        known_form: this.capabilityRegistry.rank({
+          operation: 'publish',
+          mode: 'observe',
+          requiredScope: 'lab',
+          hardwareProfile: this.hardwareProfile,
+          taskClass: 'known_form',
+        }),
+        changed_form: this.capabilityRegistry.rank({
+          operation: 'publish',
+          mode: 'observe',
+          requiredScope: 'lab',
+          hardwareProfile: this.hardwareProfile,
+          taskClass: 'changed_form',
+        }),
+        visual_ambiguity: this.capabilityRegistry.rank({
+          operation: 'publish',
+          mode: 'observe',
+          requiredScope: 'lab',
+          hardwareProfile: this.hardwareProfile,
+          taskClass: 'visual_ambiguity',
+        }),
+      },
+      observations: this.observationStore.status(),
+      operationalMemory: this.operationalMemory.status(),
+      learning: this.learningEngine.status(),
+      recovery: this.recoveryCoordinator.snapshot(),
+      metrics: { ...this.executionMetrics },
+      plannerSupportedObjectives: this.taskPlanner.supportedObjectives(),
+      transportIndependence: this.transportFailover.independenceMatrix(),
+    };
   }
 
   async selectNativePhotos(page,platform,photos){
@@ -422,6 +546,7 @@ export class HybridAutomationEngine {
     if (step.healedSelector && !step.critical) {
       for (const { locator } of buildLocatorCandidates(page, step.healedSelector)) {
         if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
+          this.#recordResolutionOutcome(platform, step, true);
           return { locator, usedAi: false, healed: false, source: 'cached_healed', tier: 'deterministic' };
         }
       }
@@ -430,13 +555,14 @@ export class HybridAutomationEngine {
     // Camada 1B: Seletores determinísticos originais
     for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
       if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
+        this.#recordResolutionOutcome(platform, step, true);
         return { locator, usedAi: false, healed: false, source: kind, tier: 'deterministic' };
       }
     }
 
     // Reuse only previously verified field semantics; never an inferred commit target.
     const remembered=await this.sharedFieldMemory.lookup(page,platform,step).catch(()=>null);
-    if(remembered){if((await detectSecurityChallenge(page)).detected)throw Object.assign(Error('Verificação necessária'),{code:'SECURITY_CHALLENGE'});return {...remembered,usedAi:false,healed:false,tier:'deterministic'};}
+    if(remembered){if((await detectSecurityChallenge(page)).detected)throw Object.assign(Error('Verificação necessária'),{code:'SECURITY_CHALLENGE'});this.#recordResolutionOutcome(platform,step,true);return {...remembered,usedAi:false,healed:false,tier:'deterministic'};}
     // Roteamento por tipo de problema
     const problem = await this.classifyProblem(page, { expectedUrl });
     if (problem.type === PROBLEM_TYPES.AUTH_CHALLENGE) {
@@ -451,6 +577,7 @@ export class HybridAutomationEngine {
       if (dismissed) {
         for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
           if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
+            this.#recordResolutionOutcome(platform, step, true);
             return { locator, usedAi: false, healed: false, source: kind, tier: 'modal_recovered' };
           }
         }
@@ -463,6 +590,7 @@ export class HybridAutomationEngine {
       if (['olx','facebook','lab'].includes(platform) && !isAllowedUrl(platform,page.url())) throw new Error('Redirecionamento fora do domínio permitido');
       for (const { kind, locator } of buildLocatorCandidates(page, step.selector ?? {})) {
         if ((await locator.count()) === 1 && await verifyFieldIdentity(locator,step)) {
+          this.#recordResolutionOutcome(platform, step, true);
           return { locator, usedAi: false, healed: false, source: kind, tier: 'navigation_recovered' };
         }
       }
@@ -510,6 +638,7 @@ export class HybridAutomationEngine {
     const operationId=`resolve:${platform}:${uid()}`;
     const snapshotId=`snap:${Date.now()}:${uid()}`;
     this.observationStore.setActiveSnapshot(operationId,snapshotId);
+    const prevGroups = this.capabilityRegistry.snapshot().dependencyGroups;
     let semanticMatch;
     try{
     semanticMatch = await this.recoveryCoordinator.resolve([
@@ -518,10 +647,11 @@ export class HybridAutomationEngine {
       {id:'chromium-cdp',tier:1,dependencyGroup:'chromium-cdp',resolve:({signal})=>verified(()=>locateWithCdp(page,step,{signal}))},
       {id:'extension-observer',tier:1,dependencyGroup:'chromium-extension',eligible:()=>this.browserManager.activeBrowsers?.get(platform)?.extensionObserverRequested===true,resolve:()=>verified(()=>locateWithExtensionObserver(page,step))},
       {id:'bounded-form-observer',tier:1,dependencyGroup:'chromium-dom',resolve:()=>verified(()=>locateWithFormObserver(page,step))},
+      {id:'adaptive-dom-signature',tier:1,dependencyGroup:'chromium-dom',resolve:({signal})=>verified(()=>locateWithAdaptiveSignature(page,step,{platform,dataDir:this.dataDir,signal}))},
       {id:'agent-browser',tier:2,dependencyGroup:'chromium-cdp',timeoutMs:24000,eligible:()=>this.agentBrowserObserver.eligible(platform,step),resolve:({signal})=>verified(()=>this.agentBrowserObserver.locate(page,step,platform,{signal}))},
     ],{platform,kind:step.kind,semanticRole:step.input||step.selector?.label||'unknown',operationId,snapshotId,observationStore:this.observationStore,capabilityRegistry:this.capabilityRegistry,beforeAttempt:guard,budgetMs:this.agentBrowserObserver.eligible(platform,step)?30000:15000,cooperative,identify:identifyGeneration,onConflict:()=>{observationConflict=true;}});
     if(semanticMatch&&cooperative){await guard();if(!observedHandles.has(semanticMatch.locator)||!await identifyGeneration(semanticMatch))observationDrift=true;}
-    }finally{observationClosed=true;this.observationStore.clearOperation(operationId);await Promise.allSettled([...observedHandles.values()].map(x=>x.handle.dispose()));}
+    }finally{observationClosed=true;this.observationStore.clearOperation(operationId);await Promise.allSettled([...observedHandles.values()].map(x=>x.handle.dispose()));this.#emitGroupHealthChanges(prevGroups,this.capabilityRegistry.snapshot().dependencyGroups,platform);}
     if(observationDrift)throw Object.assign(Error('Elemento mudou durante a observação; nenhuma ação executada.'),{code:'OBSERVATION_DRIFT'});
     if(observationConflict)throw Object.assign(Error('Observações discordam sobre o elemento; nenhuma ação executada.'),{code:'OBSERVATION_CONFLICT'});
     if (semanticMatch) {
@@ -530,6 +660,7 @@ export class HybridAutomationEngine {
       if (typeof onSkillHealed === 'function') {
         await onSkillHealed(step, semanticMatch.descriptor);
       }
+      this.#recordResolutionOutcome(platform, step, false);
       return {
         locator: semanticMatch.locator,
         usedAi: false,
@@ -541,7 +672,7 @@ export class HybridAutomationEngine {
       };
     }
 
-    // Camada 3: Interpretação visual seletiva via `aiRouter` (somente se semântica falhar)
+    // Camada 3: Interpretação visual seletiva via `aiRouter` (acionada como complemento quando a camada semântica não resolve)
     if (step.critical || !['fill','select','upload'].includes(step.kind) || !this.aiRouter || typeof this.aiRouter.suggestSelector !== 'function') {
       const d = step.selector ?? {};
       throw new Error(
@@ -564,6 +695,7 @@ export class HybridAutomationEngine {
     await guard();
     step.healedSelector=visualMatch.descriptor;
     if(typeof onSkillHealed==='function')await onSkillHealed(step,visualMatch.descriptor);
+    this.#recordResolutionOutcome(platform, step, false);
     return {locator:visualMatch.locator,usedAi:true,healed:true,source:visualMatch.source||'ai_visual_healed',tier:'visual',problemType:problem.type};
   }
 

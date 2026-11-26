@@ -1,8 +1,43 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Square, CheckCircle, RotateCcw, Wrench, Cpu } from 'lucide-react';
+import { Play, Square, CheckCircle, RotateCcw, Wrench, Cpu, Activity, RefreshCw } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { LabIntegrationsPanel } from '../components/LabIntegrationsPanel.jsx';
+
+const MEMORY_DOMAIN_LABELS = {
+  semantic: 'Semântica',
+  procedural: 'Procedural (Skills)',
+  episodic: 'Episódica',
+  visual: 'Visual',
+  recovery: 'Recuperação',
+  performance: 'Desempenho',
+  commercial: 'Comercial',
+  configuration: 'Configuração',
+};
+
+const TASK_CLASS_LABELS = {
+  known_form: 'Formulário conhecido',
+  changed_form: 'Formulário alterado',
+  visual_ambiguity: 'Ambiguidade visual',
+};
+
+function formatHardwareLabel(hw) {
+  if (!hw) return 'Não informado';
+  if (typeof hw === 'string') return hw;
+  if (hw.label) return hw.label;
+  const parts = [];
+  if (hw.tier) parts.push(`Perfil ${hw.tier}`);
+  else if (typeof hw.lowMemoryProfile === 'boolean') {
+    parts.push(hw.lowMemoryProfile ? 'Perfil econômico (≤8 GB)' : 'Perfil padrão');
+  }
+  if (hw.ramGb != null) parts.push(`${Math.round(Number(hw.ramGb) * 10) / 10} GB RAM`);
+  else if (hw.totalRamGb != null) parts.push(`${hw.totalRamGb} GB RAM`);
+  else if (hw.totalMemoryMb != null) parts.push(`${Math.round((hw.totalMemoryMb / 1024) * 10) / 10} GB RAM`);
+  if (hw.maxConcurrentBrowsers != null) parts.push(`máx. ${hw.maxConcurrentBrowsers} navegador(es)`);
+  if (hw.freeRamGb != null) parts.push(`${hw.freeRamGb} GB livre`);
+  else if (hw.freeMemoryMb != null) parts.push(`${hw.freeMemoryMb} MB livre`);
+  return parts.join(' • ') || 'Detectado';
+}
 
 export function AdvancedToolsView({ data, onRefresh }) {
   const [platform, setPlatform] = useState('lab');
@@ -11,13 +46,21 @@ export function AdvancedToolsView({ data, onRefresh }) {
   const [aiModels, setAiModels] = useState(null);
   const [evalResult, setEvalResult] = useState(null);
   const [capabilities, setCapabilities] = useState(null);
+  const [coopStatus, setCoopStatus] = useState(null);
+  const [skillTestResult, setSkillTestResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
+  async function refreshCooperativeStatus() {
+    const res = await api.getCooperativeStatus();
+    if (res) setCoopStatus(res);
+  }
+
   useEffect(() => {
     api.aiModels().then((res) => { if (res) setAiModels(res); }).catch(() => {});
     api.capabilities().then((res) => { if (res) setCapabilities(res); }).catch(() => {});
+    refreshCooperativeStatus().catch(() => {});
   }, []);
 
   const skills = data?.skills || [];
@@ -52,12 +95,103 @@ export function AdvancedToolsView({ data, onRefresh }) {
     }
   }
 
+  async function handleReviewSkill(skillId) {
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      await api.reviewSkill(skillId);
+      setMsg('Procedimento aprovado para uso.');
+      await onRefresh();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestSkill(skillId) {
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await api.testSkill(skillId);
+      setSkillTestResult({ skillId, ...(res || {}) });
+      if (res?.ok === false) {
+        setErr(`Teste do procedimento falhou: ${(res.errors || []).join('; ') || 'verifique os seletores'}`);
+      } else {
+        setMsg(res?.realBrowserTested ? 'Teste validado no navegador.' : 'Dry-run estrutural concluído.');
+      }
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRollbackSkill(skillId) {
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      await api.rollbackSkill(skillId);
+      setMsg('Versão do procedimento revertida.');
+      await onRefresh();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRunDiag() {
     setBusy(true);
     setErr('');
     try {
       const res = await api.runDiagnostics();
       setDiag(res);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRegisterExtensionManifests() {
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await api.registerExtensionManifests();
+      setMsg(
+        res?.chromiumManifestPath
+          ? `Manifestos Native Messaging gerados em ${res.chromiumManifestPath}`
+          : 'Manifestos Native Messaging preparados.',
+      );
+      await refreshCooperativeStatus();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCooperativeRollback(skPlatform, skOperation) {
+    setBusy(true);
+    setErr('');
+    setMsg('');
+    try {
+      const res = await api.rollbackCooperativeSkill({
+        platform: skPlatform,
+        operation: skOperation,
+        reason: 'ui_manual_rollback',
+      });
+      setMsg(
+        res?.ok
+          ? `Rollback executado para ${skPlatform.toUpperCase()} / ${skOperation}.`
+          : `Nenhuma revisão anterior disponível para rollback em ${skPlatform.toUpperCase()} / ${skOperation}.`,
+      );
+      await refreshCooperativeStatus();
     } catch (e) {
       setErr(e.message);
     } finally {
@@ -79,12 +213,24 @@ export function AdvancedToolsView({ data, onRefresh }) {
             </div>
           </div>
           <div className="row">
-            <select className="select" style={{ width: 140 }} value={platform} onChange={(e) => setPlatform(e.target.value)}>
+            <select
+              className="select"
+              aria-label="Plataforma para gravação"
+              style={{ width: 140 }}
+              value={platform}
+              onChange={(e) => setPlatform(e.target.value)}
+            >
               <option value="lab">Lab Local</option>
               <option value="olx">OLX</option>
               <option value="facebook">Facebook</option>
             </select>
-            <select className="select" style={{ width: 160 }} value={operation} onChange={(e) => setOperation(e.target.value)}>
+            <select
+              className="select"
+              aria-label="Operação para gravação"
+              style={{ width: 160 }}
+              value={operation}
+              onChange={(e) => setOperation(e.target.value)}
+            >
               <option value="publish">Publicar anúncio</option>
               <option value="edit">Editar anúncio</option>
               <option value="reply">Responder chat</option>
@@ -109,7 +255,7 @@ export function AdvancedToolsView({ data, onRefresh }) {
 
       <div className="card stack">
         <h3 className="card-title">Procedimentos Aprendidos ({skills.length})</h3>
-        <div className="table-wrap">
+        <div className="table-scroll table-wrap">
           <table>
             <thead>
               <tr>
@@ -131,16 +277,16 @@ export function AdvancedToolsView({ data, onRefresh }) {
                     <td>{sk.operation}</td>
                     <td>v{sk.version || 1}</td>
                     <td><StatusBadge status={sk.status} /></td>
-                    <td className="muted">{formatDateTime(sk.created_at)}</td>
+                    <td className="muted">{formatDateTime(sk.createdAt ?? sk.created_at)}</td>
                     <td>
                       <div className="row">
-                        <button className="btn btn-sm" disabled={busy} onClick={async () => { await api.reviewSkill(sk.id); await onRefresh(); }}>
+                        <button className="btn btn-sm" disabled={busy} onClick={() => handleReviewSkill(sk.id)}>
                           <CheckCircle size={13} /> Aprovar
                         </button>
-                        <button className="btn btn-sm" disabled={busy} onClick={async () => { await api.testSkill(sk.id); setMsg('Dry-run concluído.'); }}>
+                        <button className="btn btn-sm" disabled={busy} onClick={() => handleTestSkill(sk.id)}>
                           Testar
                         </button>
-                        <button className="btn btn-sm" disabled={busy} onClick={async () => { await api.rollbackSkill(sk.id); await onRefresh(); }}>
+                        <button className="btn btn-sm" disabled={busy} onClick={() => handleRollbackSkill(sk.id)}>
                           <RotateCcw size={13} /> Rollback
                         </button>
                       </div>
@@ -151,6 +297,16 @@ export function AdvancedToolsView({ data, onRefresh }) {
             </tbody>
           </table>
         </div>
+        {skillTestResult && (
+          <div className={`alert ${skillTestResult.ok === false ? 'alert-danger' : 'alert-info'}`} style={{ fontSize: 12 }}>
+            <strong>Resultado do teste ({skillTestResult.skillId}):</strong>{' '}
+            {skillTestResult.ok === false ? 'Falhou' : 'OK'} • Modo: {skillTestResult.mode || 'dry-run'} • Passos:{' '}
+            {skillTestResult.stepCount ?? 0} • Navegador real: {skillTestResult.realBrowserTested ? 'Sim' : 'Não'}
+            {Array.isArray(skillTestResult.errors) && skillTestResult.errors.length > 0 && (
+              <div>Erros: {skillTestResult.errors.join(' | ')}</div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="card stack">
@@ -179,7 +335,7 @@ export function AdvancedToolsView({ data, onRefresh }) {
               <strong>Modelo ativo:</strong> {aiModels.activeModelId || 'Determinístico'}
             </div>
             {Array.isArray(aiModels.models) && aiModels.models.length > 0 && (
-              <div className="table-wrap">
+              <div className="table-scroll table-wrap">
                 <table>
                   <thead>
                     <tr>
@@ -226,7 +382,7 @@ export function AdvancedToolsView({ data, onRefresh }) {
           <button className="btn btn-sm" onClick={async()=>setCapabilities(await api.capabilities())}>Atualizar</button>
         </div>
         <div className="muted" style={{fontSize:12}}>Navegadores ativos: {capabilities.runtime.activeBrowsers} • RAM livre: {capabilities.runtime.hardware?.freeMemoryMb ?? '—'} MB • Último navegador: {capabilities.runtime.lastChannel || '—'}</div>
-        {capabilities.runtime.recovery?.length>0 ? <div className="table-wrap"><table>
+        {capabilities.runtime.recovery?.length>0 ? <div className="table-scroll table-wrap"><table>
           <thead><tr><th>Estratégia / operação</th><th>Tentativas</th><th>Acertos</th><th>Falhas</th><th>Tempo médio</th><th>Estado</th></tr></thead>
           <tbody>{capabilities.runtime.recovery.map(r=><tr key={r.id}><td>{r.id}</td><td>{r.attempts}</td><td>{r.successes}</td><td>{r.failures}</td><td>{Math.round(r.meanMs)} ms</td><td>{r.retryAt>Date.now()?'Pausa temporária':'Disponível'}</td></tr>)}</tbody>
         </table></div>:<div className="muted">Nenhuma recuperação medida ainda. O histórico será preservado após o uso real.</div>}
@@ -254,7 +410,7 @@ export function AdvancedToolsView({ data, onRefresh }) {
         return (
           <div className="card stack">
             <h3 className="card-title">Capacidades por Plataforma e Operação</h3>
-            <div className="table-wrap">
+            <div className="table-scroll table-wrap">
               <table>
                 <thead>
                   <tr>
@@ -283,6 +439,202 @@ export function AdvancedToolsView({ data, onRefresh }) {
           </div>
         );
       })()}
+
+      <div className="card stack">
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <h3 className="card-title row"><Activity size={16} /> Núcleo Cooperativo &amp; Aprendizado (Tempo Real)</h3>
+          <button
+            className="btn btn-sm"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await refreshCooperativeStatus();
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <RefreshCw size={13} /> Atualizar
+          </button>
+        </div>
+
+        {coopStatus ? (
+          <div className="stack" style={{ fontSize: 13 }}>
+            <div className="row" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <strong>Hardware detectado:</strong> {formatHardwareLabel(coopStatus.hardwareProfile)}
+              </div>
+              <div className="muted" style={{ fontSize: 12 }}>
+                Outbox pendente: {coopStatus.outboxCount ?? 0} • Eventos recentes:{' '}
+                {Array.isArray(coopStatus.recentEvents) ? coopStatus.recentEvents.length : 0}
+              </div>
+            </div>
+
+            {coopStatus.rankedByTask && typeof coopStatus.rankedByTask === 'object' ? (
+              <div className="stack" style={{ gap: 8 }}>
+                <strong>Ranking do Capability Router por classe de tarefa</strong>
+                <div className="grid-3">
+                  {Object.entries(TASK_CLASS_LABELS).map(([taskKey, taskLabel]) => {
+                    const items = Array.isArray(coopStatus.rankedByTask[taskKey])
+                      ? coopStatus.rankedByTask[taskKey]
+                      : [];
+                    return (
+                      <div key={taskKey} className="card" style={{ padding: 12 }}>
+                        <div style={{ fontWeight: 700, marginBottom: 6 }}>{taskLabel}</div>
+                        {items.length === 0 ? (
+                          <div className="muted" style={{ fontSize: 12 }}>Nenhum especialista elegível.</div>
+                        ) : (
+                          <div className="stack" style={{ gap: 6 }}>
+                            {items.slice(0, 4).map((item) => (
+                              <div key={item.id} className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+                                <span>
+                                  <strong>{item.id}</strong>{' '}
+                                  <span className="muted">({item.qualificationScope || '—'})</span>
+                                </span>
+                                <span className="muted">
+                                  {typeof item.score === 'number' ? item.score.toFixed(2) : '—'} • {item.health || '—'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="muted" style={{ fontSize: 12 }}>
+                Ranking por classe de tarefa indisponível no momento.
+              </div>
+            )}
+
+            <div className="stack" style={{ gap: 8 }}>
+              <strong>Memória Operacional (8 domínios segregados)</strong>
+              <div className="grid-4">
+                {Object.entries(MEMORY_DOMAIN_LABELS).map(([domainKey, domainLabel]) => (
+                  <div key={domainKey} className="card" style={{ padding: 10 }}>
+                    <div className="kpi-label">{domainLabel}</div>
+                    <div style={{ fontWeight: 700, fontSize: 16 }}>
+                      {coopStatus.operationalMemory?.domains?.[domainKey] ?? 0}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="stack" style={{ gap: 8 }}>
+              <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <strong>Central de Eventos, Extensão Companion &amp; Redundância Independente</strong>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  Fontes: {coopStatus.eventHub?.authorizedSources?.length ?? 0} • Eventos:{' '}
+                  {coopStatus.eventHub?.totalEvents ?? 0} • Grupos independentes:{' '}
+                  {coopStatus.transportIndependence?.independentGroupCount ?? 0}
+                </span>
+              </div>
+              <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <span className="badge">
+                  Extensão MV3 (Chrome/Edge/Firefox):{' '}
+                  {coopStatus.extensionBridge?.connected
+                    ? `Conectada (${coopStatus.extensionBridge.activeClients?.length ?? 0})`
+                    : coopStatus.extensionBridge?.extensionFilesPresent
+                      ? 'Pronta para pareamento local'
+                      : 'Indisponível'}
+                </span>
+                {(coopStatus.transportIndependence?.groups ?? []).map((grp) => (
+                  <span key={grp.dependencyGroup} className="badge">
+                    {grp.dependencyGroup}: {grp.groupHealthy ? 'saudável' : 'isolado'}
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={handleRegisterExtensionManifests}
+                >
+                  Gerar manifestos Native Messaging
+                </button>
+              </div>
+            </div>
+
+            <div className="stack" style={{ gap: 8 }}>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <strong>Skills / Procedimentos IR Aprendidos</strong>
+                {coopStatus.learning && (
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    Total: {coopStatus.learning.totalSkills ?? 0} • Qualificadas:{' '}
+                    {coopStatus.learning.qualifiedCount ?? 0} • Candidatas:{' '}
+                    {coopStatus.learning.candidateCount ?? 0} • Quarentena:{' '}
+                    {coopStatus.learning.quarantinedCount ?? 0} • Reuso determinístico:{' '}
+                    {typeof coopStatus.learning.deterministicReuseRate === 'number'
+                      ? `${Math.round(coopStatus.learning.deterministicReuseRate * 100)}%`
+                      : '—'}
+                  </span>
+                )}
+              </div>
+              {Array.isArray(coopStatus.learning?.skills) && coopStatus.learning.skills.length > 0 ? (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Plataforma</th>
+                        <th>Operação</th>
+                        <th>Revisão</th>
+                        <th>Status</th>
+                        <th>Origem / Assinatura</th>
+                        <th>Ações</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {coopStatus.learning.skills.map((sk, idx) => {
+                        const level = sk.status ?? sk.level ?? 'candidate';
+                        const rev = sk.activeRevision ?? sk.latestRevision ?? sk.revision ?? 1;
+                        const canRollback =
+                          ['olx', 'facebook', 'lab'].includes(sk.platform) &&
+                          sk.canRollback !== false &&
+                          (Number(sk.revisionCount) > 1 || Number(rev) > 1 || sk.rollbackRevision != null);
+                        return (
+                          <tr key={`${sk.skillId || sk.platform}-${sk.operation}-${rev || idx}`}>
+                            <td style={{ textTransform: 'uppercase', fontWeight: 600 }}>{sk.platform}</td>
+                            <td>{sk.operation}</td>
+                            <td>r{rev} ({sk.revisionCount ?? 1})</td>
+                            <td><StatusBadge status={level} /></td>
+                            <td className="muted" style={{ fontSize: 12 }}>
+                              {sk.provenance || sk.formSignature || '—'}
+                            </td>
+                            <td>
+                              {canRollback ? (
+                                <button
+                                  className="btn btn-sm"
+                                  disabled={busy}
+                                  onClick={() => handleCooperativeRollback(sk.platform, sk.operation)}
+                                >
+                                  <RotateCcw size={13} /> Rollback
+                                </button>
+                              ) : (
+                                <span className="muted" style={{ fontSize: 12 }}>—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Nenhuma Skill IR registrada na memória procedural ainda.
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="muted" style={{ fontSize: 12 }}>
+            Estado do núcleo cooperativo indisponível no momento.
+          </div>
+        )}
+      </div>
 
       <div className="card stack">
         <div className="row" style={{ justifyContent: 'space-between' }}>

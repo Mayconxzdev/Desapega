@@ -16,7 +16,7 @@ const conflictingTerms=/\b(?:aceito\s+trocas?|parcel(?:o|amos)|aceito\s+cart[aã
 const hasConflict=s=>conflictingTerms.test(String(s).replace(/\bn[ãa]o\s+(?:aceito\s+trocas?|aceito\s+cart[aã]o|parcel(?:o|amos))\b/gi,''));
 const safeFact=s=>typeof s==='string'&&!privateData.test(s)&&!hasConflict(s)?s.trim().slice(0,450):'';
 export function validateOutboundText(text){const s=String(text??'').trim();if(!s||s.length>2500||/https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:cpf|imei|senha|rua|avenida|chave\s+pix|telefone|whatsapp)\b|\b\d{11,}\b/i.test(s)||hasConflict(s))throw Error('Mensagem contém conteúdo pessoal ou condições fora das regras comerciais.');return s;}
-export function renderBuyerReply(kind,product){
+ export function renderBuyerReply(kind,product){
  const title=safeFact(product.title)||'aparelho',price=formatBRL(product.priceCents);
  const description=safeFact(product.description),condition=safeFact(product.condition);
  if(kind==='payment')return 'Aceito somente Pix ou dinheiro na entrega em local público. Não aceito trocas.';
@@ -30,6 +30,55 @@ export function renderBuyerReply(kind,product){
  if(kind==='availability')return 'Olá! O '+title+' está anunciado por '+price+'. Aceito Pix ou dinheiro na entrega em local público.';
  return 'Posso te ajudar com as informações do '+title+'. Preciso confirmar esse detalhe antes de responder com certeza.';
 }
+
+/**
+ * Gera resposta conversacional natural em primeira pessoa do vendedor,
+ * variando a formulação conforme o histórico recente para evitar respostas repetitivas
+ * e aplicando validação estrita de política comercial (`validateOutboundText`).
+ */
+export function renderNaturalBuyerReply(kind, product, { buyerName = '', previousReplies = [], confirmedFacts = {} } = {}) {
+ const title = safeFact(product?.title) || 'aparelho';
+ const price = formatBRL(product?.priceCents);
+ const cleanFirstName = safeFact(String(buyerName || '').split(/\s+/)[0] || '').replace(/[^\p{L}0-9_-]/gu, '');
+ const greeting = cleanFirstName && !/^(comprador|usuário|cliente)$/i.test(cleanFirstName) && (!Array.isArray(previousReplies) || previousReplies.length === 0)
+  ? `Oi, ${cleanFirstName}! `
+  : '';
+ const priorSet = new Set((Array.isArray(previousReplies) ? previousReplies : []).map((t) => String(t || '').trim()));
+ const pickVariant = (variants) => variants.find((v) => !priorSet.has(v)) || variants[0];
+
+ const mergedProduct = {
+  ...product,
+  ...(safeFact(confirmedFacts?.storage) ? { storage: safeFact(confirmedFacts.storage) } : {}),
+  ...(Number.isInteger(confirmedFacts?.batteryHealth) ? { batteryHealth: confirmedFacts.batteryHealth } : {}),
+  ...(safeFact(confirmedFacts?.condition) ? { condition: safeFact(confirmedFacts.condition) } : {}),
+ };
+
+ const base = renderBuyerReply(kind, mergedProduct);
+ if (kind === 'availability') {
+  const candidate = pickVariant([
+   `${greeting}Está disponível sim! O ${title} está por ${price}, pagamento via Pix ou dinheiro na entrega em local público.`,
+   `Sim, ainda está disponível por ${price}. Se quiser combinar de ver o ${title}, fazemos em local público com pagamento no Pix ou dinheiro.`,
+   base,
+  ]);
+  return validateOutboundText(candidate);
+ }
+ if (kind === 'payment') {
+  const candidate = pickVariant([
+   `${greeting}Faço no Pix ou em dinheiro na hora da entrega em local público. Não aceito trocas.`,
+   base,
+  ]);
+  return validateOutboundText(candidate);
+ }
+ if (kind === 'meeting') {
+  const candidate = pickVariant([
+   `${greeting}Podemos combinar em um shopping ou local público movimentado que fique bom para nós dois. Não informo endereço residencial.`,
+   base,
+  ]);
+  return validateOutboundText(candidate);
+ }
+ return validateOutboundText(`${greeting}${base}`.trim());
+}
+
 export function missingBuyerFact(text,product){
  const s=String(text??'').toLowerCase();
  if(privateData.test(s)||/\b(?:golpe|link|c[oó]digo|comprovante|dep[oó]sito)\b/i.test(s))return null;
@@ -41,10 +90,10 @@ export function missingBuyerFact(text,product){
  if(/estado|conserva/.test(s)&&!safeFact(product.condition))return {key:'condition',label:'o estado de conservação'};
  return null;
 }
-export async function safeBuyerReply({product,buyerText,aiRouter}){
+export async function safeBuyerReply({product,buyerText,aiRouter,buyerName='',previousReplies=null,confirmedFacts=null}){
  const missing=missingBuyerFact(buyerText,product);
  if(missing)return 'Vou confirmar '+missing.label+' antes de te responder com certeza.';
- if(/^(?:oi[,! ]+)?(?:ainda\s+(?:est[áa]\s+)?dispon[ií]vel|ainda\s+tem)[?!. ]*$/i.test(String(buyerText).trim()))return 'Está disponível sim! O preço é '+formatBRL(product.priceCents)+'.';
+ if(!previousReplies&&!buyerName&&/^(?:oi[,! ]+)?(?:ainda\s+(?:est[áa]\s+)?dispon[ií]vel|ainda\s+tem)[?!. ]*$/i.test(String(buyerText).trim()))return 'Está disponível sim! O preço é '+formatBRL(product.priceCents)+'.';
  let kind=classifyBuyerQuestion(buyerText);
  if(!kind&&aiRouter&&!privateData.test(String(buyerText))){
   try{
@@ -52,6 +101,9 @@ export async function safeBuyerReply({product,buyerText,aiRouter}){
    const value=String(typeof result==='string'?result:result?.text??'').trim().toLowerCase();
    if(choices.has(value))kind=value;
   }catch{}
+ }
+ if(buyerName||Array.isArray(previousReplies)||(confirmedFacts&&Object.keys(confirmedFacts).length>0)){
+  return renderNaturalBuyerReply(kind??'unknown',product,{buyerName,previousReplies:previousReplies||[],confirmedFacts:confirmedFacts||{}});
  }
  return renderBuyerReply(kind??'unknown',product);
 }

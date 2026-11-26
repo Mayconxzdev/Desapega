@@ -166,6 +166,13 @@ export class NegotiationEngine {
       return `Recebi sua proposta de ${formatBRL(offeredCents)} no ${product.title}. Vou confirmar com o responsável e já te retorno por aqui.`;
     }
 
+    if (this.store && product?.id) {
+      const factName = questionFact(buyerText);
+      const knownFact = factName ? confirmedFacts(this.store, product.id)[factName] : null;
+      const confirmedReply = knownFact ? renderConfirmedFact(factName, knownFact.value) : null;
+      if (confirmedReply) return confirmedReply;
+    }
+
     return safeBuyerReply({product,buyerText,aiRouter:this.aiRouter});
   }
 

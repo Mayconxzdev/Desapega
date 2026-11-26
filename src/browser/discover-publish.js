@@ -68,3 +68,50 @@ export async function hasUnknownRequiredFields(page,selectors){
   return !selectors.some(css=>{try{return el.matches(css);}catch{return false;}});
  }),selectors);
 }
+
+/**
+ * Aguarda brevemente a hidratação de formulários SPA (ex.: Facebook Marketplace React)
+ * e diagnostica exatamente quais campos/botões foram encontrados ou faltaram.
+ */
+export async function waitAndDiagnosePublishForm(page, platform, params = {}) {
+ if (typeof page?.locator === 'function') {
+  try {
+   await page.locator('input,textarea,select,[role="combobox"],[contenteditable="true"]').first().waitFor({ state: 'attached', timeout: 8000 });
+  } catch {
+   // Prossegue para diagnóstico mesmo se nenhum campo aparecer dentro do tempo.
+  }
+ }
+ const found = [];
+ const missing = [];
+ const seen = new Set();
+ for (const [input, kind] of PUBLISH_FIELD_SPECS) {
+  const step = { kind, input, url: page?.url?.() || '' };
+  const obs = await observePublicationField(page, platform, step).catch(() => null);
+  if (obs && !seen.has(obs.descriptor.css) && await verifyFieldIdentity(obs.locator, step).catch(() => false)) {
+   seen.add(obs.descriptor.css);
+   found.push(input);
+  } else {
+   missing.push(input);
+  }
+ }
+ let commitButton = null;
+ for (const name of PUBLISH_COMMIT_LABELS) {
+  const count = await page.getByRole('button', { name, exact: true }).count().catch(() => 0);
+  if (count === 1) { commitButton = name; break; }
+ }
+ let nextButton = null;
+ for (const name of PUBLISH_NEXT_LABELS) {
+  const count = await page.getByRole('button', { name, exact: true }).count().catch(() => 0);
+  if (count === 1) { nextButton = name; break; }
+ }
+ const unknownRequired = await hasUnknownRequiredFields(page, [...seen]).catch(() => false);
+ return {
+  url: page?.url?.() || '',
+  found,
+  missing,
+  commitButton,
+  nextButton,
+  unknownRequired,
+  providedSelects: ADDITIONAL_SELECTS.filter((k) => Boolean(params?.[k])),
+ };
+}

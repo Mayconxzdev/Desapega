@@ -310,6 +310,156 @@ export class ExperienceLearningEngine {
   }
 
   /**
+   * Registra execução medida (determinística vs recuperação adaptativa) no domínio `performance`.
+   */
+  recordExecution({ platform = 'unknown', operation = 'publish', deterministic = true } = {}) {
+    const key = `exec:${platform}:${operation}`;
+    const existing = this.memory.get('performance', key)?.data ?? {
+      deterministicHits: 0,
+      adaptiveFallbacks: 0,
+      totalExecutions: 0,
+    };
+    const next = {
+      deterministicHits: Number(existing.deterministicHits || 0) + (deterministic ? 1 : 0),
+      adaptiveFallbacks: Number(existing.adaptiveFallbacks || 0) + (deterministic ? 0 : 1),
+      totalExecutions: Number(existing.totalExecutions || 0) + 1,
+      lastAt: now(),
+    };
+    this.memory.put('performance', key, next, { platform, tags: ['execution-metric', operation] });
+    return next;
+  }
+
+  /**
+   * Restaura a revisão saudável anterior para `(platform, operation)`, colocando a revisão atual em quarentena.
+   */
+  rollback(platform, operation, { reason = 'manual_rollback', targetRevision = null } = {}) {
+    const history = this._loadHistory(platform, operation);
+    if (!history.length) {
+      throw new Error(`Nenhuma revisão encontrada para rollback (${platform}/${operation}).`);
+    }
+
+    const active =
+      history.filter((r) => r.qualification?.level === 'qualified').sort((a, b) => b.revision - a.revision)[0] ??
+      history[history.length - 1];
+
+    const prior =
+      targetRevision !== null && targetRevision !== undefined
+        ? history.find((r) => r.revision === Number(targetRevision) && r.qualification?.level !== 'quarantined')
+        : history
+            .filter((r) => r.revision < active.revision && r.qualification?.level !== 'quarantined')
+            .sort((a, b) => b.revision - a.revision)[0] ?? null;
+
+    if (!prior) {
+      throw new Error(`Nenhuma revisão anterior saudável disponível para rollback (${platform}/${operation}).`);
+    }
+
+    const updated = history.map((r) => {
+      if (r.revision === active.revision && r.revision !== prior.revision) {
+        return {
+          ...r,
+          qualification: {
+            ...r.qualification,
+            level: 'quarantined',
+            quarantineReason: reason,
+            quarantinedAt: now(),
+          },
+        };
+      }
+      if (r.revision === prior.revision) {
+        return {
+          ...r,
+          qualification: {
+            ...r.qualification,
+            level: 'qualified',
+            restoredByRollbackAt: now(),
+            rollbackReason: reason,
+          },
+        };
+      }
+      return r;
+    });
+
+    this._saveHistory(platform, operation, updated);
+    this.memory.put(
+      'recovery',
+      `drift:${platform}:${operation}:rev${active.revision}`,
+      {
+        platform,
+        operation,
+        quarantinedRevision: active.revision,
+        rolledBackTo: prior.revision,
+        reason,
+      },
+      { platform, tags: ['drift', 'rollback'] }
+    );
+
+    return updated.find((r) => r.revision === prior.revision);
+  }
+
+  /**
+   * Retorna resumo seguro (sem dados sensíveis) das skills aprendidas e taxa medida de reuso determinístico.
+   */
+  status() {
+    const entries = this.memory.list('procedural').filter((e) => e.key.startsWith('skill:'));
+    const perfEntries = this.memory.list('performance').filter((e) => e.key.startsWith('exec:'));
+    const perfByOp = new Map(perfEntries.map((e) => [e.key.replace(/^exec:/, ''), e.data]));
+
+    let qualifiedCount = 0;
+    let candidateCount = 0;
+    let quarantinedCount = 0;
+    let totalDet = 0;
+    let totalExec = 0;
+
+    for (const p of perfEntries) {
+      totalDet += Number(p.data?.deterministicHits || 0);
+      totalExec += Number(p.data?.totalExecutions || 0);
+    }
+
+    const skills = entries.map((entry) => {
+      const revisions = Array.isArray(entry.data?.revisions) ? entry.data.revisions : [];
+      const activeQualified =
+        revisions.filter((r) => r.qualification?.level === 'qualified').sort((a, b) => b.revision - a.revision)[0] ??
+        null;
+      const latest = revisions[revisions.length - 1] ?? null;
+      const effective = activeQualified ?? latest;
+      const status = effective?.qualification?.level ?? 'unknown';
+
+      if (status === 'qualified') qualifiedCount += 1;
+      else if (status === 'candidate' || status === 'cross_platform_candidate') candidateCount += 1;
+      else if (status === 'quarantined') quarantinedCount += 1;
+
+      const platform = effective?.platform || entry.platform || 'unknown';
+      const operation = effective?.operation || entry.key.split(':')[2] || 'unknown';
+      const perf = perfByOp.get(`${platform}:${operation}`) ?? {};
+
+      return {
+        skillId: effective?.skillId ?? entry.key,
+        platform,
+        operation,
+        status,
+        activeRevision: activeQualified?.revision ?? null,
+        latestRevision: latest?.revision ?? null,
+        revisionCount: revisions.length,
+        stepCount: Array.isArray(effective?.steps) ? effective.steps.length : 0,
+        provenance: effective?.provenance ?? null,
+        rollbackRevision: effective?.rollbackRevision ?? null,
+        updatedAt: entry.updatedAt,
+        deterministicHits: Number(perf.deterministicHits || 0),
+        adaptiveFallbacks: Number(perf.adaptiveFallbacks || 0),
+      };
+    });
+
+    return {
+      totalSkills: skills.length,
+      qualifiedCount,
+      candidateCount,
+      quarantinedCount,
+      deterministicReuseRate: totalExec > 0 ? Number((totalDet / totalExec).toFixed(4)) : 0,
+      skills,
+    };
+  }
+
+  /**
    * Aprendizado cruzado (Gate A07 / ilustracoes/14-aprendizado-cruzado.svg):
    * Transfere conceitos semânticos universais de `sourcePlatform` para `targetPlatform`,
    * gerando um candidato `cross_platform_candidate` que EXIGE revalidação independente

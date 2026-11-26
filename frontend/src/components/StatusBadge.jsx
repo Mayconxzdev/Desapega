@@ -24,6 +24,7 @@ const STATUS_MAP = {
   aguardando_usuario: { label: 'Aguardando usuário', cls: 'badge-warning' },
   verificando_sessao: { label: 'Verificando sessão', cls: 'badge-info' },
   draft: { label: 'Rascunho', cls: 'badge-info' },
+  prepared: { label: 'Preparado', cls: 'badge-info' },
   paused: { label: 'Pausado', cls: 'badge-warning' },
   assisted: { label: 'Modo assistido', cls: 'badge-warning' },
   qr_ready: { label: 'Aguardando QR/Código', cls: 'badge-warning' },

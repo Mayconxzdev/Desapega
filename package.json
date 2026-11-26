@@ -32,8 +32,10 @@
     "@primno/dpapi": "^2.0.1",
     "@testing-library/dom": "10.4.1",
     "@whiskeysockets/baileys": "^6.7.24",
+    "p-queue": "10.0.0",
     "playwright": "^1.65.1",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "xstate": "5.33.4"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.6",

@@ -22,6 +22,20 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
     canary: false,
   },
   {
+    id: 'qwen3-1.7b',
+    runtimeTags: ['qwen3:1.7b-q4_K_M','qwen3:1.7b'],
+    family: 'qwen3',
+    revision: '2026.04-r1',
+    license: 'Apache-2.0',
+    runtime: 'ollama-headless',
+    modality: 'text',
+    supportsVision: false,
+    minFreeMemoryMb: 2000,
+    sizeB: 1.7,
+    tier: 'edge',
+    canary: false,
+  },
+  {
     id: 'lfm3-1.7b',
     minOllamaVersion: '0.40.13', // First upstream Windows/Linux support.
     runtimeTags: ['lfm3:1.7b-q4_K_M','lfm3:1.7b'],
@@ -37,6 +51,20 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
     canary: false,
   },
   {
+    id: 'qwen3-vl-2b',
+    runtimeTags: ['qwen3-vl:2b-q4_K_M','qwen3-vl:2b'],
+    family: 'qwen3-vl',
+    revision: '2026.04-r1',
+    license: 'Apache-2.0',
+    runtime: 'ollama-headless',
+    modality: 'vision-language',
+    supportsVision: true,
+    minFreeMemoryMb: 2800,
+    sizeB: 2.0,
+    tier: 'compact',
+    canary: false,
+  },
+  {
     id: 'qwen3.5-2b',
     runtimeTags: ['qwen3.5:2b-q4_K_M','qwen3.5:2b'],
     family: 'qwen3.5',
@@ -48,6 +76,20 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
     minFreeMemoryMb: 3000,
     sizeB: 2.0,
     tier: 'compact',
+    canary: false,
+  },
+  {
+    id: 'phi4-mini',
+    runtimeTags: ['phi4-mini:latest','phi4-mini:3.8b','phi4-mini'],
+    family: 'phi-4',
+    revision: '2026.04-r1',
+    license: 'MIT',
+    runtime: 'ollama-headless',
+    modality: 'text',
+    supportsVision: false,
+    minFreeMemoryMb: 3800,
+    sizeB: 3.8,
+    tier: 'balanced',
     canary: false,
   },
   {
@@ -114,7 +156,7 @@ export const DEFAULT_MODEL_CATALOG = Object.freeze([
     runtime: 'ollama-headless',
     modality: 'vision-language',
     supportsVision: true,
-    minFreeMemoryMb: 24576, // >24 GB RAM obrigatório
+    minFreeMemoryMb: 24576, // Referência recomendada: >24 GB RAM livre
     sizeB: 9.0,
     tier: 'heavy',
     canary: false,
@@ -192,25 +234,32 @@ export class ModelRegistry {
 
   /**
    * Seleciona o melhor modelo compatível com a memória livre e requisito de visão.
+   * Quando `requireVision` não é explicitamente `false`, prioriza modelos multimodais elegíveis.
    */
   selectCandidate({
     freeMemoryMb = Math.floor(os.freemem() / (1024 * 1024)),
     totalMemoryMb = Math.floor(os.totalmem() / (1024 * 1024)),
-    requireVision = false,
+    requireVision = undefined,
     allowCanary = false,
     preferredRuntime = null,
   } = {}) {
     const budgetMb = Math.min(freeMemoryMb, totalMemoryMb);
     const eligible = this.getCatalog().filter((m) => {
       if (m.minFreeMemoryMb > budgetMb) return false;
-      if (requireVision && !m.supportsVision) return false;
+      if (requireVision === true && !m.supportsVision) return false;
       if (!allowCanary && m.canary) return false;
       if (preferredRuntime && m.runtime !== preferredRuntime) return false;
       return true;
     });
 
     if (eligible.length === 0) return null;
-    eligible.sort((a, b) => b.minFreeMemoryMb - a.minFreeMemoryMb);
+    eligible.sort((a, b) => {
+      if (requireVision === undefined) {
+        const visionDiff = Number(Boolean(b.supportsVision)) - Number(Boolean(a.supportsVision));
+        if (visionDiff !== 0) return visionDiff;
+      }
+      return b.minFreeMemoryMb - a.minFreeMemoryMb;
+    });
     return eligible[0];
   }
 

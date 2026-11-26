@@ -29,3 +29,4 @@ test-results/
 .DS_Store
 hybrid-smoke-*/
 setup-smoke-*/
+qa-audit/**/screenshots/

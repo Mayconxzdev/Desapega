@@ -96,6 +96,11 @@ async function main() {
 
   fs.copyFileSync(path.join(rootDir, 'src', 'automation', 'optional-observer-worker.mjs'), path.join(sidecarDir, 'optional-observer-worker.mjs'));
   fs.copyFileSync(path.join(rootDir, 'src', 'automation', 'optional-observer-worker.py'), path.join(sidecarDir, 'optional-observer-worker.py'));
+  fs.copyFileSync(path.join(rootDir, 'src', 'integrations', 'native-messaging-host.mjs'), path.join(sidecarDir, 'native-messaging-host.mjs'));
+  copyDirIfExists(
+    path.join(rootDir, 'extensions', 'desapega-companion'),
+    path.join(sidecarDir, 'extensions', 'desapega-companion'),
+  );
 
   // 2. Copia frontend/dist e src/ui (fallback) para que o sidecar sirva a UI
   const distCopied = copyDirIfExists(
