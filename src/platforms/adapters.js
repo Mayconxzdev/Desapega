@@ -9,6 +9,7 @@ import {validatePublishProcedure,validatePublishInputs} from '../browser/publish
 import {advanceCategoryPrelude} from '../browser/publish-wizard.js';
 import {discoverPublishProcedure,isDiscoveredProcedure,verifyDiscoveredValues,waitAndDiagnosePublishForm,PUBLISH_COMMIT_LABELS} from '../browser/discover-publish.js';
 import {PublishProcedureMemory} from '../browser/publish-procedure-memory.js';
+import { runFacebookMarketplacePublishFlow } from './facebook-marketplace-flow.js';
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
 import {updateVerifiedEdit,inspectVerifiedEdit} from './edit-runtime.js';
@@ -826,6 +827,39 @@ export class MarketplaceAdapter {
       }
       discovered=isDiscoveredProcedure(skill);
       if(!discovered){
+        if(this.platform.id==='facebook'&&typeof beforeCommit==='function'&&approved&&validatedAdapter&&complianceApproved&&livePublishingEnabled&&Array.isArray(homologatedOperations)&&['publish','uploadPhotos'].every(o=>homologatedOperations.includes(o))){
+          const spaRes=await runFacebookMarketplacePublishFlow(page,{
+            params,
+            authorizedPublish:true,
+            beforeCommit,
+            uploadsDir:path.join(this.dataDir,'uploads'),
+          }).catch(err=>({status:'assisted_required',reason:String(err?.message||err)}));
+          if(spaRes?.status==='replayed'){
+            procedureSource=spaRes.procedureSource||'facebook-marketplace-spa-v1';
+            const evidence=await this.#verifyPublishedEvidence(page,resolvedDraft);
+            if(!evidence.verified){
+              return {
+                status:'awaiting_verification',
+                reconciliationRequired:true,
+                platform:this.platform.id,
+                listingId:evidence.listingId??null,
+                listingUrl:evidence.listingUrl??page.url(),
+                evidence,
+                reason:'Publicação submetida no Facebook, mas URL/ID ainda não confirmados no DOM; aguardando reconciliação antes de qualquer retentativa.',
+              };
+            }
+            return {
+              status:'published',
+              procedureSource,
+              platform:this.platform.id,
+              listingId:evidence.listingId,
+              listingUrl:evidence.listingUrl,
+              evidence,
+            };
+          }
+          if(spaRes?.blocked)return spaRes;
+          if(spaRes?.status==='assisted_required'&&spaRes?.reason)return spaRes;
+        }
         const diag=await waitAndDiagnosePublishForm(page,this.platform.id,params).catch(()=>null);
         this.store?.audit?.('publish.form.unrecognized',{platform:this.platform.id,...(diag||{})});
         const detail=diag?` [encontrados: ${diag.found.join(', ')||'nenhum'} | faltando: ${diag.missing.join(', ')||'nenhum'} | publicar: ${diag.commitButton||'ausente'} | avancar: ${diag.nextButton||'ausente'}${diag.unknownRequired?' | campos obrigatorios extras':''}]`:'';
@@ -901,7 +935,34 @@ export class MarketplaceAdapter {
       const status=card.getAttribute('data-status') || card.querySelector('[data-testid="listing-status"],[data-testid="ad-status"]')?.innerText || '';
       return {links:links.map(a=>a.href),title,text:card.innerText||'',status:status.trim(),active:/^(ativo|active|disponível|disponivel)$/i.test(status.trim())};
     }));
-    return rows.map(({links,...row})=>{const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];return {...row,url:identities.length===1?identities[0]:null};});
+    const mapped = rows.map(({links,...row})=>{const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];return {...row,url:identities.length===1?identities[0]:null};});
+    const hasMeaningfulCards = mapped.some((r) => Boolean(r.url || r.status));
+    if (hasMeaningfulCards || this.platform.id !== 'facebook') return mapped;
+
+    // Fallback read-only para cartões React do Facebook (/marketplace/you/selling)
+    return page.evaluate(() => {
+      const cards = [...document.querySelectorAll('[aria-label*="Anunciado no Marketplace"], [aria-label*="Em estoque"], [aria-label*="Vendido"]')];
+      const out = [];
+      const seen = new Set();
+      for (const card of cards) {
+        const aria = String(card.getAttribute('aria-label') || '');
+        const text = String(card.innerText || aria || '').trim();
+        const title = aria ? aria.split(',')[0].trim() : text.split('\n')[0].trim();
+        if (!title || seen.has(title.toLowerCase())) continue;
+        seen.add(title.toLowerCase());
+        const isSold = /\bvendido\b/i.test(aria || text);
+        const isActive = !isSold && /\bem estoque\b/i.test(aria || text);
+        const link = card.querySelector('a[href*="/marketplace/item/"]')?.href || null;
+        out.push({
+          title,
+          text,
+          status: isSold ? 'Vendido' : isActive ? 'Em estoque' : '',
+          active: isActive,
+          url: link,
+        });
+      }
+      return out;
+    });
   }
 
   async listListings({ page = null } = {}) {
@@ -1367,24 +1428,56 @@ export class MarketplaceAdapter {
     return JSON.parse(plain);
   }
 
+  async #extractFacebookItemUrlFromMenu(page, title) {
+    if (!title) return null;
+    try {
+      const moreBtn = page.locator(`[aria-label="Mais opções para ${String(title).replace(/"/g, '\\"')}"]`).first();
+      if ((await moreBtn.count()) === 0) return null;
+      await moreBtn.scrollIntoViewIfNeeded().catch(() => {});
+      await moreBtn.click({ timeout: 5000 });
+      await page.waitForSelector('[role="menu"] a[href*="/marketplace/item/"], a[href*="/marketplace/item/"]', { timeout: 5000 }).catch(() => {});
+      const href = await page.evaluate(() => {
+        const link = document.querySelector('[role="menu"] a[href*="/marketplace/item/"], a[href*="/marketplace/item/"]');
+        return link ? link.getAttribute('href') : null;
+      });
+      await page.keyboard?.press?.('Escape').catch(() => {});
+      if (!href) return null;
+      return href.startsWith('http') ? href : `https://www.facebook.com${href.startsWith('/') ? '' : '/'}${href}`;
+    } catch {
+      return null;
+    }
+  }
+
   async #verifyPublishedEvidence(page, draft) {
     const url = page.url();
     if (this.platform.id !== 'lab') {
-      const expected=listingIdentity(this.platform.id,url);
+      let expected=listingIdentity(this.platform.id,url);
       const screenshotPath=await this.engine.captureScreenshot(page,`${this.platform.id}-submitted`).catch(()=>null);
-      if (!expected || !draft) return {verified:false,listingId:null,listingUrl:null,screenshotPath};
+      if (!draft) return {verified:false,listingId:null,listingUrl:null,screenshotPath};
       let verifier;
       try {
         verifier=await page.context().newPage();
         await verifier.goto(this.platform.sellingUrl,{waitUntil:'domcontentloaded',timeout:30000});
+        await verifier.waitForTimeout(2500);
         if ((await detectSecurityChallenge(verifier)).detected || !await this.#hasAuthIndicator(verifier)) {
-          return {verified:false,listingId:expected.id,listingUrl:expected.url,screenshotPath};
+          return {verified:false,listingId:expected?.id??null,listingUrl:expected?.url??null,screenshotPath};
         }
         const cards=await this.collectListingEvidence(verifier);
+        if (!expected && this.platform.id === 'facebook') {
+          const titleNorm = String(draft.title || '').trim().toLowerCase();
+          const matchedCard = cards.find((c) => c.title && c.title.trim().toLowerCase().includes(titleNorm));
+          let resolvedUrl = matchedCard?.url || null;
+          if (!resolvedUrl && matchedCard) {
+            resolvedUrl = await this.#extractFacebookItemUrlFromMenu(verifier, matchedCard.title);
+            if (resolvedUrl) matchedCard.url = resolvedUrl;
+          }
+          if (resolvedUrl) expected = listingIdentity(this.platform.id, resolvedUrl);
+        }
+        if (!expected) return {verified:false,listingId:null,listingUrl:null,screenshotPath};
         const confirmed=verifyListingCard({platform:this.platform.id,expectedUrl:expected.url,title:draft.title,priceCents:draft.priceCents,cards});
         return {verified:!!confirmed,listingId:expected.id,listingUrl:expected.url,screenshotPath};
       } catch {
-        return {verified:false,listingId:expected.id,listingUrl:expected.url,screenshotPath};
+        return {verified:false,listingId:expected?.id??null,listingUrl:expected?.url??null,screenshotPath};
       } finally { await verifier?.close().catch(()=>{}); }
     }
     const match = url.match(this.selectors.publishedUrlPattern);

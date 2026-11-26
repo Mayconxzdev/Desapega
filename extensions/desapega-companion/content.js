@@ -96,10 +96,12 @@
     const candidates = [...document.querySelectorAll('input,textarea,select,[contenteditable="true"]')];
     for (const el of candidates) {
       const type = String(el.getAttribute('type') || '').toLowerCase();
-      if (type === 'password' || type === 'hidden') continue;
+      if (type === 'password' || type === 'hidden' || type === 'file') continue;
       const lbl = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : '';
+      const parentLbl = el.closest('label')?.textContent || '';
       const haystack = [
         lbl,
+        parentLbl,
         el.getAttribute('aria-label'),
         el.getAttribute('placeholder'),
         el.getAttribute('name'),
@@ -111,6 +113,17 @@
       if (haystack.includes(token)) return el;
     }
     return null;
+  }
+
+  function tryExpandDetailsAccordion() {
+    const btn = [...document.querySelectorAll('div[role="button"],button')].find((el) =>
+      /mais\s+detalhes/i.test(String(el.innerText || el.textContent || '')),
+    );
+    if (btn) {
+      btn.click();
+      return true;
+    }
+    return false;
   }
 
   function writeElementWithReadback(el, rawValue) {
@@ -164,6 +177,13 @@
         for (const hint of item.hints) {
           el = findFieldByHint(hint);
           if (el) break;
+        }
+        if (!el && item.key === 'description') {
+          tryExpandDetailsAccordion();
+          for (const hint of item.hints) {
+            el = findFieldByHint(hint);
+            if (el) break;
+          }
         }
         if (!el) {
           results[item.key] = { ok: false, reason: 'field_not_found' };

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isAllowedUrl} from '../platforms/registry.js';
 
-const commitLabel=/^(publicar(?: anúncio)?|anunciar(?: grátis)?|enviar anúncio|publish(?: listing)?|post(?: listing)?)$/iu;
+const commitLabel=/^(publicar(?: anúncio)?|postar|anunciar(?: grátis)?|enviar anúncio|publish(?: listing)?|post(?: listing)?)$/iu;
 const forbidden=/(impulsion|turbin|destac|plano pago|checkout|pagamento|payment|senha|password|excluir|delete|comprar)/iu;
 export function validatePublishProcedure({platform,skill,params,authorization,uploadsDir,discovered=false}){
  if(!['olx','facebook'].includes(platform)||skill?.platform!==platform||skill?.operation!=='publish'||!(skill?.status==='reviewed'||discovered===true&&skill?.status==='discovered')) return false;
@@ -38,7 +38,7 @@ export async function verifyCommitTarget(locator){
  if(await locator.count()!==1) return false;
  return locator.evaluate(el=>{
    const label=(el.getAttribute('aria-label')||el.innerText||el.value||'').trim();
-   return /^(publicar(?: anúncio)?|anunciar(?: grátis)?|enviar anúncio|publish(?: listing)?|post(?: listing)?)$/iu.test(label)
+   return /^(publicar(?: anúncio)?|postar|anunciar(?: grátis)?|enviar anúncio|publish(?: listing)?|post(?: listing)?)$/iu.test(label)
      && (el.tagName==='BUTTON'||el.getAttribute('role')==='button'||el.type==='submit')
      && !el.disabled && el.getAttribute('aria-disabled')!=='true';
  });

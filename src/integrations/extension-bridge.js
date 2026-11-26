@@ -29,12 +29,12 @@ export const NATIVE_HOST_SCRIPT = resolveExistingPath([
  * e dos manifestos de Native Messaging integrados ao serviço local.
  */
 export class ExtensionBridgeManager {
-  constructor({ dataDir, eventHub = null, capabilityRegistry = null, clock = Date.now } = {}) {
+  constructor({ dataDir, eventHub = null, capabilityRegistry = null, clock = Date.now, bridgeToken = null } = {}) {
     this.dataDir = dataDir ? path.resolve(dataDir) : null;
     this.eventHub = eventHub;
     this.capabilityRegistry = capabilityRegistry;
     this.clock = clock;
-    this.bridgeToken = randomBytes(24).toString('hex');
+    this.bridgeToken = bridgeToken || randomBytes(24).toString('hex');
     this.clients = new Map();
     this.pendingCommands = new Map();
     this.pendingResolvers = new Map();
@@ -79,6 +79,7 @@ export class ExtensionBridgeManager {
       chromiumManifest,
       firefoxManifest,
       windowsRegistryKeys: {
+        brave: `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${NATIVE_HOST_NAME}`,
         chrome: `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${NATIVE_HOST_NAME}`,
         edge: `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${NATIVE_HOST_NAME}`,
         firefox: `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${NATIVE_HOST_NAME}`,

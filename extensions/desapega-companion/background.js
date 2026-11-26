@@ -185,11 +185,43 @@ api.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+// Polling leve enquanto o service worker estiver ativo (complemento ao alarme de 1 min)
+setInterval(() => {
+  sendHeartbeat().catch(() => {});
+}, 5000);
+
 api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false;
   if (message.type === 'desapega_get_status') {
     sendResponse({ ok: true, state: bridgeState });
     return false;
+  }
+  if (message.type === 'desapega_sync_now') {
+    (async () => {
+      await sendHeartbeat();
+      const targetTab = await findTargetTab(message.platform || null);
+      if (!targetTab?.id) return { ok: true, state: bridgeState, observed: null };
+      const obs = await api.tabs
+        .sendMessage(targetTab.id, { type: 'desapega_execute_command', command: { kind: 'observe_fields' } })
+        .catch(() => null);
+      if (obs?.ok && obs?.observation) {
+        await dispatchToLocalCore('page_event', {
+          eventType: 'MarketplaceDomLearned',
+          platform: targetTab.url?.includes('olx.com.br')
+            ? 'olx'
+            : targetTab.url?.includes('facebook.com/marketplace')
+              ? 'facebook'
+              : 'lab',
+          url: String(targetTab.url || '').split('?')[0],
+          fieldCount: obs.observation.count,
+          fields: obs.observation.fields?.slice(0, 40) || [],
+        });
+      }
+      return { ok: true, state: bridgeState, observed: obs };
+    })()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
   }
   if (message.type === 'desapega_page_event') {
     dispatchToLocalCore('page_event', {

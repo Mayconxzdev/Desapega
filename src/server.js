@@ -293,12 +293,18 @@ export function createApplication(config = appConfig(), deps = {}) {
   if (engine.transportFailover) {
     engine.transportFailover.eventHub = eventHub;
   }
+  let persistedExtToken = store.getSetting('extension.bridge_token', null);
+  if (!persistedExtToken) {
+    persistedExtToken = randomBytes(24).toString('hex');
+    store.setSetting('extension.bridge_token', persistedExtToken);
+  }
   const extensionBridge =
     deps.extensionBridge ??
     new ExtensionBridgeManager({
       dataDir: config.dataDir,
       eventHub,
       capabilityRegistry: engine.capabilityRegistry ?? null,
+      bridgeToken: persistedExtToken,
     });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
   const localMcp = new LocalMcpIntegrations({dataDir:config.dataDir,enabled:config.localMcpEnabled===true});
@@ -583,17 +589,51 @@ export function createApplication(config = appConfig(), deps = {}) {
     );
 
     try {
-      ensureLocal(req, config);
       const u = new URL(req.url, `http://${config.host}:${config.port}`);
       const route = u.pathname;
+      const reqOrigin = String(req.headers.origin || '');
+      const isExtensionOrigin = /^(?:chrome-extension|moz-extension):\/\/[a-z0-9-]+$/i.test(reqOrigin);
+      const isExtensionBridgeRoute = route === '/api/extension/heartbeat' || route === '/api/extension/event';
+      const remote = req.socket?.remoteAddress;
+      const validLoopbackHost = [`127.0.0.1:${config.port}`, `localhost:${config.port}`].includes(req.headers.host);
+      const isLocalExtensionBridge =
+        isExtensionBridgeRoute &&
+        isExtensionOrigin &&
+        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote) &&
+        validLoopbackHost;
+
+      if (!isLocalExtensionBridge) {
+        ensureLocal(req, config);
+      }
       if (handleBootRequest(req, res, u, bootSecret, config.port)) return;
+
+      if (isExtensionBridgeRoute && isExtensionOrigin) {
+        res.setHeader('access-control-allow-origin', reqOrigin);
+        res.setHeader('access-control-allow-methods', 'POST, OPTIONS');
+        res.setHeader('access-control-allow-headers', 'content-type, x-desapega-extension-token');
+        res.setHeader('vary', 'origin');
+      }
+      if (req.method === 'OPTIONS' && isExtensionBridgeRoute) {
+        if (!isExtensionOrigin) {
+          throw new HttpError('Origem não autorizada para ponte da extensão.', 403);
+        }
+        res.writeHead(204);
+        res.end();
+        return;
+      }
 
       if (route.startsWith('/api/')) {
         const cookies = String(req.headers.cookie || '')
           .split(';')
           .map((x) => x.trim());
-        const headerToken = req.headers['x-desapega-session'];
-        if (!cookies.includes(`desapega_session=${sessionToken}`) && headerToken !== sessionToken) {
+        const headerToken = req.headers['x-desapega-extension-token'];
+        const sessionHeader = req.headers['x-desapega-session'];
+        const hasWebSession = cookies.includes(`desapega_session=${sessionToken}`) || sessionHeader === sessionToken;
+        const allowedExtensionCall =
+          isExtensionBridgeRoute &&
+          (isExtensionOrigin || !reqOrigin) &&
+          (!headerToken || extensionBridge.validateToken(headerToken));
+        if (!hasWebSession && !allowedExtensionCall) {
           throw new HttpError('Sessão local não autorizada', 401);
         }
       }

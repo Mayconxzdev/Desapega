@@ -4,7 +4,7 @@ import {observePublicationField} from '../automation/publication-observer.js';
 import {verifyCommitTarget} from './publish-procedure.js';
 import {verifyReplayResult,verifyReplayTarget,resolveExplicitOptionLabel} from './target-verifier.js';
 
-export const PUBLISH_COMMIT_LABELS=Object.freeze(['Publicar','Publicar anúncio','Anunciar grátis','Enviar anúncio','Publish','Publish listing','Post listing']);
+export const PUBLISH_COMMIT_LABELS=Object.freeze(['Publicar','Publicar anúncio','Postar','Anunciar grátis','Enviar anúncio','Publish','Publish listing','Post listing']);
 export const PUBLISH_NEXT_LABELS=Object.freeze(['Avançar','Continuar','Próximo','Next','Continue']);
 export const PUBLISH_FIELD_SPECS=Object.freeze([['title','fill'],['price','fill'],['description','fill'],['photos','upload']].map(pair=>Object.freeze(pair)));
 const ADDITIONAL_SELECTS=Object.freeze(['condition','brand','category']);

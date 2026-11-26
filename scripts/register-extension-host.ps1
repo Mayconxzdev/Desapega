@@ -25,6 +25,7 @@ if ($LASTEXITCODE -ne 0) {
 $Info = $ManifestJson | ConvertFrom-Json
 
 $Targets = @(
+  @{ Path = "HKCU:\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\$($Info.hostName)"; Value = $Info.chromiumManifestPath },
   @{ Path = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$($Info.hostName)"; Value = $Info.chromiumManifestPath },
   @{ Path = "HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\$($Info.hostName)"; Value = $Info.chromiumManifestPath },
   @{ Path = "HKCU:\Software\Mozilla\NativeMessagingHosts\$($Info.hostName)"; Value = $Info.firefoxManifestPath }
