@@ -128,7 +128,7 @@
 
   function writeElementWithReadback(el, rawValue) {
     const type = String(el.getAttribute('type') || '').toLowerCase();
-    if (type === 'password') return { ok: false, reason: 'sensitive_field_blocked' };
+    if (['password', 'hidden', 'file'].includes(type) || el.disabled || el.readOnly) return { ok: false, reason: 'sensitive_or_unwritable_field' };
     const value = String(rawValue ?? '');
     el.focus();
     if (el.getAttribute('contenteditable') === 'true') {
@@ -166,6 +166,7 @@
       ];
       const results = {};
       let filledCount = 0;
+      let requestedCount = 0;
       for (const item of mapping) {
         const val =
           command.fields[item.key] ??
@@ -173,6 +174,7 @@
             ? String(Math.round(Number(command.fields.priceCents) / 100))
             : null);
         if (val === null || val === undefined || val === '') continue;
+        requestedCount += 1;
         let el = null;
         for (const hint of item.hints) {
           el = findFieldByHint(hint);
@@ -194,8 +196,9 @@
         if (written.verified) filledCount += 1;
       }
       return {
-        ok: filledCount > 0,
-        verified: filledCount > 0,
+        ok: requestedCount > 0 && filledCount === requestedCount,
+        verified: requestedCount > 0 && filledCount === requestedCount,
+        requestedCount,
         filledCount,
         results,
       };
@@ -220,6 +223,8 @@
       return { ok: true, verified: true, count: threads.length, threads };
     }
     if (command.kind === 'send_message') {
+      // A generic composer is not proof of the buyer/thread identity.
+      if (detectPlatform(location.href) !== 'lab') return { ok: false, reason: 'thread_identity_unverified' };
       const text = String(command.text || '').trim();
       if (!text || /https?:\/\/|\b(?:cpf|imei|senha)\b/i.test(text)) {
         return { ok: false, reason: 'invalid_or_blocked_message_text' };
@@ -283,7 +288,12 @@
       return;
     }
     if (!req?.nonce) return;
-    const result = executeSafeCommand(req.command || { kind: 'observe_fields' });
+    // Page-owned DOM events are untrusted; only the local fixture may mutate.
+    const command = req.command || { kind: 'observe_fields' };
+    const currentPlatform = detectPlatform(location.href);
+    const result = currentPlatform === 'lab' || command.kind === 'observe_fields'
+      ? executeSafeCommand(command)
+      : { ok: false, reason: 'untrusted_page_command' };
     document.dispatchEvent(new CustomEvent(RESPONSE_EVENT, {
       detail: JSON.stringify({ nonce: req.nonce, platform, ...result }),
     }));
@@ -292,6 +302,11 @@
   if (api?.runtime?.onMessage) {
     api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'desapega_execute_command') {
+        const currentPlatform = detectPlatform(location.href);
+        if (!currentPlatform || (message.command?.platform && message.command.platform !== currentPlatform)) {
+          sendResponse({ ok: false, reason: 'platform_mismatch' });
+          return false;
+        }
         sendResponse(executeSafeCommand(message.command));
         return false;
       }

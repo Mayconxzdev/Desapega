@@ -419,7 +419,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           }
           return browserRes;
         } catch (err) {
-          if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','captcha_or_waf','permission_denied'].includes(err?.errorClass)) {
+          if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','auth_required','captcha_or_waf','permission_denied','external_restriction','rate_limited','commit_uncertain','awaiting_verification'].includes(err?.errorClass || err?.code)) {
             return await extensionBridge.executeTransportOperation('publish', {
               platform: job.platform,
               context: { draft: draft.data, beforeCommit },
@@ -428,18 +428,12 @@ export function createApplication(config = appConfig(), deps = {}) {
           throw err;
         }
       }
-      if (extensionBridge.activeClients().length > 0 && config.livePublishingEnabled) {
-        return extensionBridge.executeTransportOperation('publish', {
-          platform: job.platform,
-          context: { draft: draft.data, beforeCommit },
-        });
-      }
       return {status:'assisted_required',reason:'Nenhum transporte de publicação configurado para este aparelho.',handoff:buildAssistedHandoff(product,draft,job.platform)};
     },
     async syncInbox(job) {
       if(!inboxJobCurrent(store,config,job))return {status:'assisted_required',reason:'Escopo ou inventário da leitura mudou.'};
       let result = await runOperation(job,'readInbox');
-      if ((!result || result.status === 'assisted_required' || result.verified !== true) && extensionBridge.activeClients().length > 0 && job.platform !== 'lab') {
+      if ((!result || result.verified !== true) && !result?.blocked && !['needs_attention','blocked','assisted_required'].includes(result?.status) && browserPolicy(job.platform,'readInbox').allowed && extensionBridge.activeClients().length > 0 && job.platform !== 'lab') {
         try {
           const extInbox = await extensionBridge.executeTransportOperation('readInbox', { platform: job.platform });
           if (extInbox?.verified === true) result = extInbox;
@@ -497,7 +491,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
         return res;
       } catch (err) {
-        if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','captcha_or_waf','permission_denied'].includes(err?.errorClass)) {
+        if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','auth_required','captcha_or_waf','permission_denied','external_restriction','rate_limited','commit_uncertain','awaiting_verification'].includes(err?.errorClass || err?.code)) {
           return await extensionBridge.executeTransportOperation('sendMessage', {
             platform: job.platform,
             context: { threadId: conv?.externalId || job.payload?.conversationExternalId, text: replyText, commitApproved: true, beforeCommit: replyBeforeCommit },

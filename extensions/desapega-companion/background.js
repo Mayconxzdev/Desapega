@@ -107,22 +107,26 @@ async function dispatchToLocalCore(type, payload) {
   return { ok: true, transport: 'loopback_http', result };
 }
 
+function platformForUrl(address) {
+  try {
+    const u = new URL(address);
+    if (u.username || u.password) return null;
+    if (u.protocol === 'https:' && !u.port) {
+      if (u.hostname === 'www.olx.com.br') return 'olx';
+      if (u.hostname === 'www.facebook.com' && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'facebook';
+    }
+    if (u.protocol === 'http:' && ['localhost','127.0.0.1'].includes(u.hostname)) return 'lab';
+  } catch {}
+  return null;
+}
+
 async function findTargetTab(platform) {
   const allTabs = await api.tabs.query({});
-  const domainHint =
-    platform === 'olx'
-      ? 'olx.com.br'
-      : platform === 'facebook'
-        ? 'facebook.com/marketplace'
-        : platform === 'lab'
-          ? '127.0.0.1'
-          : null;
-  if (domainHint) {
-    const match = allTabs.find((t) => typeof t.url === 'string' && t.url.includes(domainHint));
-    if (match?.id) return match;
-  }
-  const activeTabs = await api.tabs.query({ active: true, currentWindow: true });
-  return activeTabs[0] || null;
+  const candidates = allTabs.filter(t => t.id != null && platformForUrl(t.url) &&
+    (!platform || platformForUrl(t.url) === platform));
+  // Never guess between multiple tabs when executing a platform-scoped command.
+  if (platform) return candidates.length === 1 ? candidates[0] : null;
+  return candidates.find(t => t.active) || (candidates.length === 1 ? candidates[0] : null);
 }
 
 async function handleHostMessage(message) {
@@ -132,6 +136,7 @@ async function handleHostMessage(message) {
     if (!targetTab?.id) {
       await dispatchToLocalCore('command_result', {
         commandId: message.command.id,
+        platform: message.command.platform,
         response: { ok: false, reason: 'no_matching_tab' },
       });
       return;
@@ -142,6 +147,7 @@ async function handleHostMessage(message) {
     });
     await dispatchToLocalCore('command_result', {
       commandId: message.command.id,
+      platform: message.command.platform,
       response,
     });
   }
@@ -159,7 +165,7 @@ async function sendHeartbeat() {
   try {
     const tabs = await api.tabs.query({});
     const marketplaceTabs = tabs
-      .filter((t) => typeof t.url === 'string' && /olx\.com\.br|facebook\.com\/marketplace|127\.0\.0\.1|localhost/i.test(t.url))
+      .filter((t) => platformForUrl(t.url))
       .map((t) => ({
         tabId: t.id,
         url: t.url.split('?')[0],

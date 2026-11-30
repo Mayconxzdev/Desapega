@@ -8,6 +8,19 @@ import { redactSecrets } from '../security.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const NATIVE_HOST_NAME = 'br.com.desapega.companion';
 
+function platformForUrl(address) {
+  try {
+    const u = new URL(address);
+    if (u.username || u.password) return null;
+    if (u.protocol === 'https:' && !u.port) {
+      if (u.hostname === 'www.olx.com.br') return 'olx';
+      if (u.hostname === 'www.facebook.com' && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'facebook';
+    }
+    if (u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname)) return 'lab';
+  } catch {}
+  return null;
+}
+
 function resolveExistingPath(candidates) {
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
@@ -164,19 +177,9 @@ export class ExtensionBridgeManager {
   _selectActiveClient({ platform = null, clientId = null } = {}) {
     const active = this.activeClients();
     if (active.length === 0) return null;
-    if (clientId) {
-      return active.find((c) => c.clientId === clientId) || null;
-    }
-    if (platform) {
-      const domainHint = platform === 'olx' ? 'olx.com.br' : platform === 'facebook' ? 'facebook.com/marketplace' : null;
-      if (domainHint) {
-        const matched = active.find((c) =>
-          Array.isArray(c.marketplaceTabs) && c.marketplaceTabs.some((t) => String(t.url || '').includes(domainHint)),
-        );
-        if (matched) return matched;
-      }
-    }
-    return active[0];
+    const matching = active.filter(c => (!clientId || c.clientId === clientId) &&
+      (!platform || c.marketplaceTabs?.some(t => platformForUrl(t.url) === platform)));
+    return matching.length === 1 ? matching[0] : null;
   }
 
   executeCommandAndWait(command, { platform = null, clientId = null, timeoutMs = 8000 } = {}) {
@@ -193,6 +196,8 @@ export class ExtensionBridgeManager {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingResolvers.delete(cmd.id);
+        const queued = this.pendingCommands.get(targetClient.clientId) || [];
+        this.pendingCommands.set(targetClient.clientId, queued.filter(item => item.id !== cmd.id));
         reject(
           Object.assign(new Error(`Timeout aguardando resposta da extensão para comando '${cmd.kind}'.`), {
             errorClass: 'dependency_unhealthy',
@@ -201,7 +206,7 @@ export class ExtensionBridgeManager {
       }, Math.max(100, timeoutMs));
       timer.unref?.();
 
-      this.pendingResolvers.set(cmd.id, { resolve, reject, timer });
+      this.pendingResolvers.set(cmd.id, { resolve, reject, timer, clientId: targetClient.clientId, platform: cmd.platform });
     });
   }
 
@@ -220,12 +225,11 @@ export class ExtensionBridgeManager {
           errorClass: 'dependency_unhealthy',
         });
       }
-      if (typeof context.beforeCommit === 'function') {
-        await context.beforeCommit();
-      }
-      return prep;
+      // Filling a form is not an externally committed publication.
+      return { ...prep, status: 'assisted_required', reason: 'Formulário preparado; publicação externa ainda não comprovada.' };
     }
     if (operation === 'sendMessage') {
+      if (platform !== 'lab') return { status: 'assisted_required', reason: 'Identidade da conversa e eco externo ainda não qualificados na extensão.' };
       if (typeof context.beforeCommit === 'function') {
         await context.beforeCommit();
       }
@@ -240,7 +244,10 @@ export class ExtensionBridgeManager {
         { platform, timeoutMs },
       );
     }
-    if (operation === 'editListing' || operation === 'updateAvailability' || operation === 'verify') {
+    if (operation === 'editListing' || operation === 'updateAvailability') {
+      return { status: 'assisted_required', reason: 'Mutação externa ainda não implementada neste transporte.' };
+    }
+    if (operation === 'verify') {
       return this.executeCommandAndWait(
         { kind: 'verify_listing', platform, listingUrl: context.listingUrl ?? null },
         { platform, timeoutMs },
@@ -267,6 +274,9 @@ export class ExtensionBridgeManager {
 
     if (eventType === 'command_result' && sanitized.commandId && this.pendingResolvers.has(sanitized.commandId)) {
       const entry = this.pendingResolvers.get(sanitized.commandId);
+      if (entry.clientId !== String(envelope.clientId || '') || (entry.platform && entry.platform !== sanitized.platform)) {
+        return { ok: false, reason: 'command_result_scope_mismatch' };
+      }
       this.pendingResolvers.delete(sanitized.commandId);
       clearTimeout(entry.timer);
       const response = sanitized.response ?? null;
@@ -276,9 +286,9 @@ export class ExtensionBridgeManager {
             errorClass: 'external_restriction',
           }),
         );
-      } else if (response && response.ok === false) {
+      } else if (!response || response.ok !== true) {
         entry.reject(
-          Object.assign(new Error(`Extensão recusou comando '${sanitized.commandId}': ${response.reason || 'falha'}`), {
+          Object.assign(new Error(`Extensão recusou comando '${sanitized.commandId}': ${response?.reason || 'falha'}`), {
             errorClass: 'dependency_unhealthy',
           }),
         );
