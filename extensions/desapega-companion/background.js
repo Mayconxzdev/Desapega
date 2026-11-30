@@ -131,7 +131,36 @@ async function findTargetTab(platform) {
 
 async function handleHostMessage(message) {
   if (!message || typeof message !== 'object') return;
+  // The native host returns the server's heartbeat body inside an ACK.
+  // Without consuming it, the server dequeues commands that never reach a tab.
+  if (message.type === 'heartbeat_ack') {
+    if (message.ok === true) {
+      bridgeState.connected = true;
+      bridgeState.lastError = null;
+      await processPendingServerCommands(message.server);
+    } else {
+      const port = nativePort;
+      nativePort = null;
+      try { port?.disconnect(); } catch {}
+      bridgeState.transport = 'loopback_fallback';
+      const tabs = await api.tabs.query({});
+      const marketplaceTabs = tabs.filter(t => platformForUrl(t.url))
+        .map(t => ({ tabId: t.id, url: t.url.split('?')[0], active: Boolean(t.active) }));
+      const result = await sendViaLoopback('/api/extension/heartbeat', {
+        type: 'heartbeat', extensionVersion: bridgeState.extensionVersion, payload: { marketplaceTabs },
+      });
+      await processPendingServerCommands(result);
+    }
+    return;
+  }
   if (message.type === 'execute_tab_command' && message.command) {
+    if (Number.isFinite(message.command.expiresAtMs) && message.command.expiresAtMs <= Date.now()) {
+      await dispatchToLocalCore('command_result', {
+        commandId: message.command.id, platform: message.command.platform,
+        response: { ok: false, reason: 'command_expired' },
+      });
+      return;
+    }
     const targetTab = await findTargetTab(message.command.platform);
     if (!targetTab?.id) {
       await dispatchToLocalCore('command_result', {
@@ -141,10 +170,15 @@ async function handleHostMessage(message) {
       });
       return;
     }
-    const response = await api.tabs.sendMessage(targetTab.id, {
-      type: 'desapega_execute_command',
-      command: message.command,
-    });
+    let response;
+    try {
+      response = await api.tabs.sendMessage(targetTab.id, {
+        type: 'desapega_execute_command',
+        command: message.command,
+      });
+    } catch {
+      response = { ok: false, reason: 'target_tab_unavailable' };
+    }
     await dispatchToLocalCore('command_result', {
       commandId: message.command.id,
       platform: message.command.platform,
