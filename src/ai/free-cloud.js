@@ -1,4 +1,5 @@
 import { encryptSecret, decryptSecret } from '../security.js';
+import {cloudClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
 
 export const FREE_CLOUD_MODEL = 'openrouter/free';
 const KEY = 'ai.freeCloud.openrouter.key';
@@ -94,12 +95,8 @@ export class FreeCloudGateway {
     this.store.setSetting(LEDGER,{...raw,cooldownUntil:Math.max(Number(raw.cooldownUntil)||0,this.clock()+ms)});
   }
   async chat(messages,{signal,timeoutMs=12000}={}) {
-    // Deliberately text-only classification. No screenshots, photos, tools or arbitrary prompts.
-    if(!Array.isArray(messages)||messages.length!==2||messages[0]?.role!=='system'||messages[1]?.role!=='user'||
-      typeof messages[0].content!=='string'||typeof messages[1].content!=='string'||
-      messages[0].content.length>1000||messages[1].content.length>750) return null;
-    const buyer=messages[1].content;
-    if(/https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:cpf|imei|senha|token|cookie|chave\s+pix|telefone|whatsapp|rua|avenida)\b|\b\d{8,}\b/i.test(buyer))return null;
+    const request=cloudClassificationRequest(messages);
+    if(!request)return null;
     if(signal?.aborted)return null;
     const key=this.#key();
     if(typeof key!=='string'||!key||!this.#hasBudget())return null;
@@ -113,13 +110,13 @@ export class FreeCloudGateway {
       const res=await this.fetcher(URL,{method:'POST',redirect:'error',
         headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
         signal:requestSignal,
-        body:JSON.stringify({model:FREE_CLOUD_MODEL,messages,max_tokens:MAX_OUTPUT,
+        body:JSON.stringify({model:FREE_CLOUD_MODEL,messages:request,max_tokens:MAX_OUTPUT,
           temperature:0,provider:{max_price:{prompt:0,completion:0,request:0},data_collection:'deny'}})});
       if(!res.ok){ if(res.status===429)this.#cooldown(60000);else if([401,402,403].includes(res.status))this.#cooldown(3600000);return null; }
       const body=await res.json();
       if(body?.usage?.cost!==0){this.#cooldown(86400000);this.#health('cost_unverified');return null;}
-      const text=body?.choices?.[0]?.message?.content;
-      if(typeof text!=='string'||!text.trim()||text.length>1000)return null;
+      const text=parseBuyerCategory(body?.choices?.[0]?.message?.content);
+      if(!text){this.#health('invalid_response');return null;}
       if(this.#key()!==key)return null;
       this.#health('inference_ok',{remaining:Math.max(0,check.remaining-1)});
       return {provider:'free-cloud',model:FREE_CLOUD_MODEL,text:text.trim(),fallback:false};

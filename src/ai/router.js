@@ -11,6 +11,7 @@ import { EvalEngine } from './eval-engine.js';
 import { InferenceGate } from './inference-gate.js';
 import { FreeCloudGateway } from './free-cloud.js';
 import { OpenRouterOAuth } from './openrouter-oauth.js';
+import {buyerClassificationMessages} from './buyer-agent-contract.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 const DEFAULT_MANAGED_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/v1';
@@ -378,7 +379,7 @@ export class AiRouter {
   async testFreeCloud() {
     const cfg=this._loadConfig();
     if(cfg.cloudOptIn!==true||cfg.preferredMode!=='free-cloud')return {state:'consent_required'};
-    const result=await this.chat([{role:'system',content:'Responda somente availability.'},{role:'user',content:'Ainda está disponível?'}],{provider:'free-cloud',strictProvider:true,timeoutMs:12000});
+    const result=await this.chat(buyerClassificationMessages('Ainda está disponível?'),{provider:'free-cloud',strictProvider:true,timeoutMs:12000});
     return {state:result.provider==='free-cloud'&&result.text.trim().toLowerCase()==='availability'?'inference_ok':'not_verified',status:this.freeCloud.status()};
   }
 
