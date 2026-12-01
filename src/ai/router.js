@@ -273,7 +273,7 @@ export class AiRouter {
     const cfg=this._loadConfig();
     if(os.totalmem()>=LOW_RAM_BYTES && ['auto','ollama'].includes(cfg.preferredMode) && cfg.ollamaUrl===DEFAULT_MANAGED_OLLAMA_ENDPOINT)await this.managedRuntime?.restore();
   }
-  async closeManagedRuntime(){await this.managedRuntime?.close();}
+  async closeManagedRuntime(){this.freeCloudOAuth.cancel();await this.managedRuntime?.close();}
 
   getRegistry() {
     return this.registry;

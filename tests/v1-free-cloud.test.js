@@ -91,3 +91,21 @@ test('gateway rejeita prompt não canônico e não aceita comandos como classifi
  assert.equal(calls,0);
  assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,1);assert.equal(f.gateway.status().health.state,'invalid_response');
 });
+
+test('cache opt-in economiza chamadas sem persistir texto nem usar cache após desconectar',async t=>{
+ let calls=0;const f=fixture(t,async()=>{calls++;return {ok:true,json:async()=>({choices:[{message:{content:'availability'}}],usage:{cost:0}})}});
+ assert.equal((await f.gateway.chat(messages,{cacheClassification:true})).provider,'free-cloud');
+ assert.equal((await f.gateway.chat(messages,{cacheClassification:true})).provider,'free-cloud-cache');
+ assert.equal(calls,1);assert.equal(f.gateway.status().dailyRequests,1);
+ assert.ok(!JSON.stringify([...f.values]).includes('Ainda tem?'));
+ f.advance(300001);assert.equal((await f.gateway.chat(messages,{cacheClassification:true})).provider,'free-cloud');
+ assert.equal(calls,2);f.gateway.configure(null);
+ assert.equal(await f.gateway.chat(messages,{cacheClassification:true}),null);
+});
+test('indisponibilidade de verificação tem cooldown e não desperdiça requisições',async t=>{
+ const f=fixture(t,async()=>{throw Error('unexpected inference')});let calls=0;
+ f.gateway.fetcher=async()=>{calls++;return {ok:false,status:503}};
+ assert.equal(await f.gateway.chat(messages),null);assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,1);
+ f.advance(61000);assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,2);
+ assert.equal(f.gateway.status().dailyRequests,0);
+});
