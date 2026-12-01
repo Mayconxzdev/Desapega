@@ -9,12 +9,13 @@ import { encryptSecret, decryptSecret } from '../security.js';
 import { ModelRegistry } from './model-registry.js';
 import { EvalEngine } from './eval-engine.js';
 import { InferenceGate } from './inference-gate.js';
+import { FreeCloudGateway } from './free-cloud.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 const DEFAULT_MANAGED_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/v1';
 
 const LOCAL_PROVIDERS = ['ollama', 'lmstudio', 'llamacpp'];
-const PROVIDERS = ['ollama', 'lmstudio', 'llamacpp', 'openai', 'gemini', 'anthropic', 'cloud', 'deterministic'];
+const PROVIDERS = ['ollama', 'lmstudio', 'llamacpp', 'openai', 'gemini', 'anthropic', 'cloud', 'free-cloud', 'deterministic'];
 const normalizeDigest = value => String(value ?? '').toLowerCase().replace(/^sha256:/, '');
 const isSha256Digest = value => /^[a-f0-9]{64}$/.test(normalizeDigest(value));
 
@@ -241,6 +242,7 @@ export class AiRouter {
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
     this.inferenceGate = new InferenceGate();
+    this.freeCloud = new FreeCloudGateway({store, dataDir:this.dataDir});
     this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir,alternatePort:11435}) : null;
     this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._effectiveConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest,runtimeOwned:()=>this.isManagedRuntimeOwned(),managedFetcher:this.managedRuntime?.fetch||null});
   }
@@ -343,6 +345,7 @@ export class AiRouter {
     };
     this.store.setSetting('ai.config', next);
 
+    if (Object.hasOwn(apiKeys,'openrouter')) this.freeCloud.configure(apiKeys.openrouter);
     for (const [provider, rawKey] of Object.entries(apiKeys)) {
       if (!['openai', 'gemini', 'anthropic'].includes(provider)) continue;
       if (rawKey === null || rawKey === '') {
@@ -409,6 +412,7 @@ export class AiRouter {
       llamaCppModel: cfg.llamaCppModel || null,
       local: { ollama, lmstudio, llamacpp },
       configuredCloudProviders: Object.keys(cfg.keys),
+      freeCloud: this.freeCloud.status(),
     };
   }
 
@@ -448,6 +452,10 @@ export class AiRouter {
 
   async _chat(messages, opts = {}) {
     const cfg = this._effectiveConfig();
+    if (cfg.preferredMode === 'free-cloud' && opts.provider !== 'ollama') {
+      if (!cfg.cloudOptIn || opts.requireVerifiedModel === true) return deterministicChat(messages);
+      return (await this.freeCloud.chat(messages,opts)) || deterministicChat(messages);
+    }
     const totalRamBytes = opts.totalRamBytes ?? os.totalmem();
     const skipProbes = opts.skipProbes ?? false;
     let verifiedModelForRequest=null;
