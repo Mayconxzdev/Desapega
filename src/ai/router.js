@@ -377,7 +377,7 @@ export class AiRouter {
   async getStatus({ skipProbes = false, totalRamBytes = os.totalmem() } = {}) {
     const cfg = this._effectiveConfig();
     const canProbeOllama=!usesDefaultOllamaPort(cfg.ollamaUrl)||await this.isManagedRuntimeOwned();
-    const [ollama, lmstudio, llamacpp] = skipProbes
+    const [ollama, lmstudio, llamacpp] = (skipProbes || cfg.preferredMode === 'free-cloud')
       ? Array.from({length:3},()=>({available:false,models:[]}))
       : await Promise.all([
           canProbeOllama?probeLocalEndpoint(`${cfg.ollamaUrl}/models`,800):{available:false,models:[]},
@@ -385,7 +385,7 @@ export class AiRouter {
           cfg.llamaCppEnabled ? probeLocalEndpoint(`${cfg.llamaCppUrl}/models`,800) : {available:false,models:[]},
         ]);
 
-    const activeProvider = selectAdaptiveMode({
+    const activeProvider = cfg.preferredMode === 'free-cloud' && (!cfg.cloudOptIn || !this.freeCloud.status().configured) ? 'deterministic' : selectAdaptiveMode({
       totalRamBytes,
       preferredMode: cfg.preferredMode,
       ollamaAvailable: ollama.available,
@@ -452,8 +452,8 @@ export class AiRouter {
 
   async _chat(messages, opts = {}) {
     const cfg = this._effectiveConfig();
-    if (cfg.preferredMode === 'free-cloud' && opts.provider !== 'ollama') {
-      if (!cfg.cloudOptIn || opts.requireVerifiedModel === true) return deterministicChat(messages);
+    if (cfg.preferredMode === 'free-cloud') {
+      if (!cfg.cloudOptIn || opts.requireVerifiedModel === true || (opts.provider && opts.provider !== 'free-cloud') || (opts.model && opts.model !== 'openrouter/free')) return deterministicChat(messages);
       return (await this.freeCloud.chat(messages,opts)) || deterministicChat(messages);
     }
     const totalRamBytes = opts.totalRamBytes ?? os.totalmem();

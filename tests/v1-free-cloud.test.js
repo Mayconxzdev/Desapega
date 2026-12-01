@@ -21,3 +21,46 @@ test('não aceita chave malformada nem muda modelo por parâmetro',()=>{
  assert.throws(()=>gateway.configure('paid-key'),/inválida/);
  assert.equal(gateway.status().model,'openrouter/free');
 });
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+function fixture(t,fetcher){
+ const dataDir=mkdtempSync(join(tmpdir(),'desapega-free-'));
+ t.after(()=>rmSync(dataDir,{recursive:true,force:true}));
+ const values=new Map();
+ const store={dataDir,getSetting:(k,d)=>values.get(k)??d,setSetting:(k,v)=>values.set(k,v),deleteSetting:k=>values.delete(k),transaction:fn=>fn()};
+ let now=Date.UTC(2026,11,1,0,0,0);
+ const gateway=new FreeCloudGateway({store,clock:()=>now,fetcher});
+ gateway.configure('sk-or-v1-'+ 'a'.repeat(64));
+ return {gateway,store,values,advance:ms=>now+=ms};
+}
+test('rota fixa gratuita, teto de preço zero, chave protegida e ledger persistente',async t=>{
+ let calls=0;
+ const f=fixture(t,async(url,opts)=>{
+   calls++;assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+   const body=JSON.parse(opts.body);
+   assert.equal(body.model,'openrouter/free');assert.equal(body.provider.max_price.prompt,0);
+   assert.equal(body.provider.max_price.completion,0);assert.equal(body.provider.data_collection,'deny');
+   assert.equal(opts.redirect,'error');
+   return {ok:true,json:async()=>({choices:[{message:{content:'availability'}}],usage:{cost:0}})};
+ });
+ assert.ok(!JSON.stringify([...f.values]).includes('sk-or-v1-'));
+ for(let i=0;i<45;i++){f.advance(61000);assert.equal((await f.gateway.chat(messages)).text,'availability');}
+ assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,45);
+ assert.equal(f.gateway.status().dailyRequests,45);
+ f.advance(86400000);assert.equal((await f.gateway.chat(messages)).text,'availability');
+});
+test('429 aplica cooldown e não dispara outro modelo',async t=>{
+ let calls=0;const f=fixture(t,async()=>{calls++;return {ok:false,status:429}});
+ assert.equal(await f.gateway.chat(messages),null);assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,1);
+ f.advance(61000);assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,2);
+});
+test('limite por minuto e resposta com custo inesperado são bloqueados',async t=>{
+ let calls=0;const f=fixture(t,async()=>{calls++;return {ok:true,json:async()=>({choices:[{message:{content:'availability'}}],usage:{cost:calls===19?0.01:0}})}});
+ for(let i=0;i<18;i++)assert.ok(await f.gateway.chat(messages));
+ assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,18);
+ f.advance(61000);assert.equal(await f.gateway.chat(messages),null);
+ assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,19);
+});
