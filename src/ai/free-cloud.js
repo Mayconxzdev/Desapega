@@ -59,10 +59,13 @@ export class FreeCloudGateway {
       return {state:remaining===0?'quota_exhausted':'eligible',remaining};
     } catch {return {state:'unavailable'};}
   }
-  async connect(rawKey) {
+  async connect(rawKey,{signal=null}={}) {
     if(typeof rawKey!=='string'||!/^sk-or-v1-[A-Za-z0-9_-]{16,200}$/.test(rawKey.trim()))return {state:'invalid_key'};
     const key=rawKey.trim();
-    const check=await this.#inspect(key,AbortSignal.timeout(8000));
+    const timeout=AbortSignal.timeout(8000);
+    const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
+    const check=await this.#inspect(key,requestSignal);
+    if(requestSignal.aborted)return {state:'unavailable'};
     if(!['eligible','quota_exhausted'].includes(check.state))return check;
     this.configure(key);
     return this.#health(check.state,{remaining:check.remaining});

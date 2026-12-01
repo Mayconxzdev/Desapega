@@ -13,6 +13,11 @@ const messages={
   not_verified:'Resposta de teste não validada. As regras locais continuam disponíveis.',
   consent_required:'Ative primeiro a modalidade gratuita e autorize o uso da nuvem.',
   disconnected:'Conexão removida deste computador.',
+  awaiting:'Entre no OpenRouter pelo navegador e autorize a conexão.',
+  exchanging:'Validando a autorização.',
+  expired:'Autorização expirou. Inicie novamente.',
+  denied:'Autorização não concedida.',
+  cancelled:'Autorização cancelada.',
 };
 export function FreeCloudConnect({onChange}){
  const [key,setKey]=useState('');
@@ -20,7 +25,12 @@ export function FreeCloudConnect({onChange}){
  const [busy,setBusy]=useState(false);
  const [status,setStatus]=useState(null);
  const [notice,setNotice]=useState('');
+ const [oauthState,setOAuthState]=useState('idle');
+ const [authUrl,setAuthUrl]=useState('');
+ const authorizing=['starting','awaiting','exchanging'].includes(oauthState);
  useEffect(()=>{let alive=true;api.aiStatus().then(s=>{if(alive)setStatus(s.freeCloud||null)}).catch(()=>{});return()=>{alive=false}},[]);
+ useEffect(()=>{let alive=true;api.freeCloudOAuthStatus().then(s=>{if(alive)setOAuthState(s.state)}).catch(()=>{});return()=>{alive=false}},[]);
+ useEffect(()=>{if(!authorizing)return;let alive=true,timer;const check=async()=>{try{const s=await api.freeCloudOAuthStatus();if(!alive)return;setOAuthState(s.state);if(!['starting','awaiting','exchanging'].includes(s.state)){setAuthUrl('');setNotice(messages[s.state]||'Autorização concluída.');await refresh();return;}}catch{}if(alive)timer=setTimeout(check,1200)};timer=setTimeout(check,1200);return()=>{alive=false;clearTimeout(timer)};},[authorizing]);
  async function refresh(){const s=await api.aiStatus();setStatus(s.freeCloud||null);onChange?.(s);}
  async function run(action){
    if(busy)return;
@@ -31,6 +41,24 @@ export function FreeCloudConnect({onChange}){
      await refresh();
    }catch{setNotice('Não foi possível concluir. Confira a conexão e tente novamente.');}
    finally{setKey('');setBusy(false);}
+ }
+ async function startOAuth(){
+   if(busy||authorizing||!consent)return;
+   setBusy(true);setNotice('');
+   try{
+     const s=await api.startFreeCloudOAuth(consent);
+     setOAuthState(s.state);setNotice(messages[s.state]||'Verificando autorização.');
+     if(s.authorizationUrl){
+       setAuthUrl(s.authorizationUrl);
+       const invoke=window.__TAURI__?.core?.invoke;
+       if(invoke)await invoke('open_free_cloud_auth',{url:s.authorizationUrl});
+       else window.open(s.authorizationUrl,'_blank','noopener,noreferrer');
+     }
+   }catch{setNotice('Não foi possível abrir a autorização. Use o link abaixo ou a conexão manual.');}
+   finally{setBusy(false);}
+ }
+ async function cancelOAuth(){
+   try{const s=await api.cancelFreeCloudOAuth();setOAuthState(s.state);setAuthUrl('');setNotice(messages[s.state]||'Autorização cancelada.');}catch{setNotice('Não foi possível cancelar agora.');}
  }
  async function openPortal(){
    try{
@@ -53,9 +81,14 @@ export function FreeCloudConnect({onChange}){
    </label>
    <label className="row"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/> Autorizo enviar mensagens curtas de atendimento ao provedor externo, conforme suas condições de privacidade.</label>
    <div className="row">
-     <button type="button" className="btn btn-primary" disabled={busy||!consent||!key.trim()} onClick={()=>run(()=>api.connectFreeCloud(key.trim(),consent))}>Conectar gratuitamente</button>
-     <button type="button" className="btn" disabled={busy||!status?.configured} onClick={()=>run(()=>api.testFreeCloud())}>Testar resposta</button>
-     <button type="button" className="btn" disabled={busy||!status?.configured} onClick={()=>run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}>Desconectar</button>
+     <button type="button" className="btn btn-primary" disabled={busy||authorizing||!consent} onClick={startOAuth}>Entrar e conectar automaticamente</button>
+     {authorizing&&<button type="button" className="btn" onClick={cancelOAuth}>Cancelar autorização</button>}
+   </div>
+   {authUrl&&<div className="muted" style={{overflowWrap:'anywhere'}}>Se o navegador não abriu, copie o endereço: {authUrl}</div>}
+   <div className="row">
+     <button type="button" className="btn btn-primary" disabled={busy||authorizing||!consent||!key.trim()} onClick={()=>run(()=>api.connectFreeCloud(key.trim(),consent))}>Conectar gratuitamente</button>
+     <button type="button" className="btn" disabled={busy||authorizing||!status?.configured} onClick={()=>run(()=>api.testFreeCloud())}>Testar resposta</button>
+     <button type="button" className="btn" disabled={busy||authorizing||!status?.configured} onClick={()=>run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}>Desconectar</button>
    </div>
    {status&&<div className="muted" role="status">{status.configured?'Chave salva':'Sem conexão'} · {status.dailyRequests??0}/{status.dailyLimit??45} solicitações locais hoje{Number.isInteger(status.health?.remaining)?' · '+status.health.remaining+' restantes informadas pelo provedor':''}</div>}
    {notice&&<div role="status">{notice}</div>}

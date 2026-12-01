@@ -335,6 +335,24 @@ fn open_free_cloud_portal() -> Result<(), String> {
     { Err("Abra https://openrouter.ai/keys no navegador.".into()) }
 }
 
+#[tauri::command]
+fn open_free_cloud_auth(url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|_| "Endereço de autorização inválido.".to_string())?;
+    if url.len() > 4096 || parsed.scheme() != "https" || parsed.host_str() != Some("openrouter.ai")
+        || parsed.path() != "/auth" || parsed.port().is_some() || !parsed.username().is_empty()
+        || parsed.password().is_some() || parsed.fragment().is_some() {
+        return Err("Endereço de autorização inválido.".into());
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe").arg(parsed.as_str()).spawn()
+            .map_err(|_| "Não foi possível abrir o navegador.".to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { Err("Abra a autorização no navegador.".into()) }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -346,7 +364,7 @@ pub fn run() {
                 let _ = win.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![get_autostart, set_autostart, open_free_cloud_portal])
+        .invoke_handler(tauri::generate_handler![get_autostart, set_autostart, open_free_cloud_portal, open_free_cloud_auth])
         .setup(|app| {
             // Inicia sidecar Node.js
             match spawn_sidecar(app.handle()) {

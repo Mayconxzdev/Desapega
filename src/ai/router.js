@@ -10,6 +10,7 @@ import { ModelRegistry } from './model-registry.js';
 import { EvalEngine } from './eval-engine.js';
 import { InferenceGate } from './inference-gate.js';
 import { FreeCloudGateway } from './free-cloud.js';
+import { OpenRouterOAuth } from './openrouter-oauth.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 const DEFAULT_MANAGED_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/v1';
@@ -243,6 +244,7 @@ export class AiRouter {
     this.evalEngine = evalEngine || new EvalEngine();
     this.inferenceGate = new InferenceGate();
     this.freeCloud = new FreeCloudGateway({store, dataDir:this.dataDir});
+    this.freeCloudOAuth=new OpenRouterOAuth({connect:(key,options)=>this.connectFreeCloud(key,options)});
     this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir,alternatePort:11435}) : null;
     this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._effectiveConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest,runtimeOwned:()=>this.isManagedRuntimeOwned(),managedFetcher:this.managedRuntime?.fetch||null});
   }
@@ -356,9 +358,9 @@ export class AiRouter {
     return this.getStatus({ skipProbes: true });
   }
 
-  async connectFreeCloud(rawKey) {
+  async connectFreeCloud(rawKey,{signal=null}={}) {
     if (!this.store) throw new Error('Store necessário.');
-    const check=await this.freeCloud.connect(rawKey);
+    const check=await this.freeCloud.connect(rawKey,{signal});
     if (!['eligible','quota_exhausted'].includes(check.state)) return check;
     const previous=this.store.getSetting('ai.config',{})||{};
     this.store.setSetting('ai.config',{...previous,preferredMode:'free-cloud',cloudOptIn:true});
@@ -366,6 +368,7 @@ export class AiRouter {
   }
 
   async disconnectFreeCloud() {
+    this.freeCloudOAuth.cancel();
     this.freeCloud.configure(null);
     const previous=this.store.getSetting('ai.config',{})||{};
     if(previous.preferredMode==='free-cloud')this.store.setSetting('ai.config',{...previous,cloudOptIn:false});

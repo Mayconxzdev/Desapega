@@ -867,6 +867,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // IA e Backups
+        if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
         if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
@@ -1334,8 +1335,14 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
+        if (route === '/api/ai/free-cloud/oauth/start') {
+          if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          return json(res,200,await aiRouter.freeCloudOAuth.start());
+        }
+        if (route === '/api/ai/free-cloud/oauth/cancel') return json(res,200,aiRouter.freeCloudOAuth.cancel());
         if (route === '/api/ai/free-cloud/connect') {
           if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          aiRouter.freeCloudOAuth.cancel();
           return json(res,200,await aiRouter.connectFreeCloud(b.apiKey));
         }
         if (route === '/api/ai/free-cloud/test') return json(res,200,await aiRouter.testFreeCloud());
