@@ -14,10 +14,11 @@ export function inboxJobCurrent(store,config,job){
  const current=scope(store,config,job.platform);
  return Boolean(current&&current.accountId===job.payload.accountId&&current.sessionDigest===job.payload.sessionDigest&&hasActiveInventory(store,job.platform));
 }
-export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}){
+export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),platformHint=null}){
  if(!config.livePublishingEnabled||worker.isPaused()||!Number.isSafeInteger(at))return [];
  const created=[];
- for(const platform of PLATFORMS){
+ if(platformHint!==null&&!PLATFORMS.includes(platformHint))return [];
+ for(const platform of (platformHint?[platformHint]:PLATFORMS)){
   try{
    store.transaction(()=>{
     const current=scope(store,config,platform);
@@ -32,10 +33,12 @@ export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}
     // A missing/ambiguous inbox isn't evidence of success. Avoid a tight loop on
     // structural failures, while allowing the other platform to keep working.
     const interval=Math.max(1000,config.syncInboxIntervalMs||45000);
+    // A hint is not a message or read confirmation. Bound it to a single authorised poll.
+    if(platformHint&&previous&&at-Date.parse(previous.updatedAt)<Math.min(interval,15000))return;
     if(previous&&previous.status!=='completed'&&at-Date.parse(previous.updatedAt)<Math.max(60000,interval*4))return;
-    const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/interval);
+    const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/(platformHint?Math.min(interval,15000):interval))+(platformHint?':hint':'');
     if(store.getJobByIdempotencyKey(key))return;
-    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current}}));
+    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current,...(platformHint?{trigger:'extension_hint'}:{})}}));
    });
   }catch(error){
    // One platform's local failure must not prevent the other's schedule.

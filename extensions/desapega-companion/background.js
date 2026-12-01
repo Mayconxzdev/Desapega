@@ -224,6 +224,15 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'desapega_page_event') {
+    if(message.payload?.eventType==='InboxChangedHint'){
+      const p=message.payload;
+      let page;try{page=new URL(sender?.url||sender?.tab?.url||'');}catch{sendResponse({ok:false});return false;}
+      const expected=page.protocol==='https:'&&page.hostname==='chat.olx.com.br'&&page.pathname==='/'?'https://chat.olx.com.br/':page.protocol==='https:'&&page.hostname==='www.facebook.com'&&/^\/marketplace\/inbox\/?$/.test(page.pathname)?'https://www.facebook.com/marketplace/inbox':null;
+      if(sender?.frameId!==0||!expected||p.url!==expected||p.platform!==(page.hostname==='chat.olx.com.br'?'olx':'facebook')){sendResponse({ok:false});return false;}
+      // Use the configured authenticated loopback route; unconfigured installs keep polling.
+      getConfig().then(cfg=>{if(!cfg.bridgeToken)return {ok:false,reason:'hint_token_missing'};return sendViaLoopback('/api/extension/event',{type:'page_event',payload:{eventType:'InboxChangedHint',platform:p.platform,url:expected,restricted:false,tabId:sender.tab?.id??null}});}).then(sendResponse).catch(()=>sendResponse({ok:false}));
+      return true;
+    }
     dispatchToLocalCore('page_event', {
       ...message.payload,
       tabId: sender?.tab?.id ?? null,

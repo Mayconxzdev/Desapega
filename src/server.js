@@ -4,6 +4,7 @@ import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from 
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
 import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
+import {parseInboxHint} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -442,7 +443,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       if ((!result || result.status === 'assisted_required' || result.verified !== true) && extensionBridge.activeClients().length > 0 && job.platform !== 'lab') {
         try {
           const extInbox = await extensionBridge.executeTransportOperation('readInbox', { platform: job.platform });
-          if (extInbox?.verified === true) result = extInbox;
+          if (extInbox?.verified === true && extInbox?.identityVerified === true) result = extInbox;
         } catch {
           // Mantém o diagnóstico original se a extensão falhar ou detectar restrição.
         }
@@ -1457,6 +1458,12 @@ export function createApplication(config = appConfig(), deps = {}) {
           const headerToken = req.headers['x-desapega-extension-token'];
           if (headerToken && !extensionBridge.validateToken(headerToken)) {
             throw new HttpError('Token da extensão inválido.', 403);
+          }
+          if(b?.payload?.eventType==='InboxChangedHint'){
+            const platform=parseInboxHint(b);
+            if(!headerToken||!extensionBridge.validateToken(headerToken)||!platform)return json(res,403,{error:'Sinal de inbox não autorizado.'});
+            const scheduled=scheduleInboxPolls({store,config,worker,authorize:browserPolicy,platformHint:platform});
+            return json(res,200,{ok:true,scheduled:scheduled.length});
           }
           return json(res, 200, security.redactSecrets(extensionBridge.ingestExtensionEvent(b)));
         }

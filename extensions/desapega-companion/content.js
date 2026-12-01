@@ -22,7 +22,7 @@
   function detectPlatform(urlStr) {
     try {
       const u = new URL(urlStr);
-      if (u.hostname === 'www.olx.com.br') return 'olx';
+      if (u.hostname === 'www.olx.com.br' || u.hostname === 'chat.olx.com.br') return 'olx';
       if (u.hostname === 'www.facebook.com' && u.pathname.startsWith('/marketplace')) return 'facebook';
       if (['127.0.0.1', 'localhost'].includes(u.hostname)) return 'lab';
       return null;
@@ -217,7 +217,8 @@
           };
         })
         .filter(Boolean);
-      return { ok: true, verified: true, count: threads.length, threads };
+      // Previews cannot establish buyer-message identity, direction or listing binding.
+      return { ok: true, verified: false, identityVerified: false, count: threads.length, threads };
     }
     if (command.kind === 'send_message') {
       const text = String(command.text || '').trim();
@@ -274,7 +275,7 @@
     }).catch?.(() => {});
   }
 
-  // Isolated custom-event bridge for local verification and Playwright cooperative tests.
+  // A page can forge DOM events. Allow side effects only in the local fixture.
   document.addEventListener(REQUEST_EVENT, (event) => {
     let req;
     try {
@@ -283,11 +284,34 @@
       return;
     }
     if (!req?.nonce) return;
+    if(platform!=='lab'&&req.command?.kind!=='observe_fields')return;
     const result = executeSafeCommand(req.command || { kind: 'observe_fields' });
     document.dispatchEvent(new CustomEvent(RESPONSE_EVENT, {
       detail: JSON.stringify({ nonce: req.nonce, platform, ...result }),
     }));
   });
+
+  // A DOM mutation is only a wake-up hint. Never transmit message text or identity.
+  const inboxRoot=()=>location.protocol==='https:'&&location.hostname==='chat.olx.com.br'&&location.pathname==='/'?'https://chat.olx.com.br/':
+    location.protocol==='https:'&&location.hostname==='www.facebook.com'&&/^\/marketplace\/inbox\/?$/.test(location.pathname)?'https://www.facebook.com/marketplace/inbox':null;
+  if(api?.runtime?.sendMessage&&typeof MutationObserver==='function'&&inboxRoot()){
+    let timer=null,lastSent=0;
+    const selector='[data-thread-id],[data-conversation-id],[data-message-id],[data-testid*="thread"],[data-testid*="conversation"],[data-testid*="message"]';
+    const matches=node=>node?.nodeType===1&&(node.matches?.(selector)||node.closest?.(selector)||node.querySelector?.(selector));
+    const observer=new MutationObserver(records=>{
+      if(!inboxRoot()||!records.some(r=>matches(r.target?.nodeType===3?r.target.parentElement:r.target)||Array.from(r.addedNodes||[]).some(matches)))return;
+      if(timer!==null)return;
+      timer=setTimeout(()=>{
+        timer=null;
+        const url=inboxRoot();
+        if(!url||Date.now()-lastSent<10000||detectExternalRestriction().restricted)return;
+        lastSent=Date.now();
+        Promise.resolve(api.runtime.sendMessage({type:'desapega_page_event',payload:{eventType:'InboxChangedHint',platform,url,restricted:false}})).catch(()=>{});
+      },500);
+    });
+    observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+    window.addEventListener('pagehide',()=>{observer.disconnect();if(timer!==null)clearTimeout(timer);},{once:true});
+  }
 
   if (api?.runtime?.onMessage) {
     api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
