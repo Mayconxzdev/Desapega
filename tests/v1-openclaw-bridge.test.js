@@ -35,6 +35,6 @@ test('streaming relay and mismatch rejection',async t=>{
 });
 test('configuration pins loopback and forbids tools; external providers are rejected',async t=>{
  const f=await fixture(t,async()=> 'unknown');const cfg=buildOpenClawConfig({gatewayPort:f.port,gatewayToken:token,relay:f.relay,workspace:'/tmp/isolated'});
- assert.equal(cfg.gateway.bind,'loopback');assert.deepEqual(cfg.tools.deny,['*']);assert.equal(cfg.models.mode,'replace');assert.deepEqual(cfg.agents.defaults.model.fallbacks,[]);
+ assert.equal(cfg.gateway.bind,'loopback');assert.deepEqual(cfg.tools.deny,['*']);assert.equal(cfg.models.mode,'replace');assert.deepEqual(cfg.agents.defaults.model.fallbacks,[]);assert.equal(cfg.agents.list,undefined);assert.deepEqual(cfg.agents.entries,{'desapega-classifier':{default:true,workspace:'/tmp/isolated'}});
  assert.throws(()=>buildOpenClawConfig({gatewayPort:f.port,gatewayToken:token,relay:{...f.relay,baseUrl:'https://evil.example/v1'},workspace:'/tmp/isolated'}));
 });
