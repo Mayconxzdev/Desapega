@@ -323,6 +323,18 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn open_free_cloud_portal() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe").arg("https://openrouter.ai/keys")
+            .spawn().map_err(|_| "Não foi possível abrir o navegador.".to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { Err("Abra https://openrouter.ai/keys no navegador.".into()) }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -334,7 +346,7 @@ pub fn run() {
                 let _ = win.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![get_autostart, set_autostart])
+        .invoke_handler(tauri::generate_handler![get_autostart, set_autostart, open_free_cloud_portal])
         .setup(|app| {
             // Inicia sidecar Node.js
             match spawn_sidecar(app.handle()) {

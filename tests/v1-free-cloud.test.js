@@ -32,7 +32,10 @@ function fixture(t,fetcher){
  const values=new Map();
  const store={dataDir,getSetting:(k,d)=>values.get(k)??d,setSetting:(k,v)=>values.set(k,v),deleteSetting:k=>values.delete(k),transaction:fn=>fn()};
  let now=Date.UTC(2026,11,1,0,0,0);
- const gateway=new FreeCloudGateway({store,clock:()=>now,fetcher});
+ const gateway=new FreeCloudGateway({store,clock:()=>now,fetcher:async(url,opts)=>{
+   if(url.endsWith('/key'))return {ok:true,json:async()=>({data:{is_free_tier:true,is_management_key:false,is_provisioning_key:false,free_model_daily_requests:{remaining:50}}})};
+   return fetcher(url,opts);
+ }});
  gateway.configure('sk-or-v1-'+ 'a'.repeat(64));
  return {gateway,store,values,advance:ms=>now+=ms};
 }
@@ -63,4 +66,20 @@ test('limite por minuto e resposta com custo inesperado são bloqueados',async t
  assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,18);
  f.advance(61000);assert.equal(await f.gateway.chat(messages),null);
  assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,19);
+});
+
+test('conta paga ou administrativa nunca chega à inferência',async t=>{
+ const f=fixture(t,async()=>{throw Error('unexpected inference')});
+ let calls=0;
+ f.gateway.fetcher=async(url)=>{calls++;assert.ok(url.endsWith('/key'));return {ok:true,json:async()=>({data:{is_free_tier:false,free_model_daily_requests:{remaining:50}}})}};
+ assert.equal((await f.gateway.connect('sk-or-v1-'+'b'.repeat(64))).state,'ineligible_account');
+ assert.equal(await f.gateway.chat(messages),null);
+ assert.equal(calls,2);
+});
+test('cota externa zero bloqueia inferência antes de reservar',async t=>{
+ const f=fixture(t,async()=>{throw Error('unexpected inference')});
+ f.gateway.fetcher=async url=>{assert.ok(url.endsWith('/key'));return {ok:true,json:async()=>({data:{is_free_tier:true,free_model_daily_requests:{remaining:0}}})}};
+ assert.equal(await f.gateway.chat(messages),null);
+ assert.equal(f.gateway.status().dailyRequests,0);
+ assert.equal(f.gateway.status().health.state,'quota_exhausted');
 });

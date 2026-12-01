@@ -3,6 +3,7 @@ import { Download, RotateCcw, Save } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from '../components/AiProvisionProgress.jsx';
+import { FreeCloudConnect } from '../components/FreeCloudConnect.jsx';
 
 export function SettingsView({ data, onRefresh }) {
   const [aiMode, setAiMode] = useState(null);
@@ -281,11 +282,12 @@ export function SettingsView({ data, onRefresh }) {
           <div className="field">
             <label htmlFor="ai-mode-select">Modo de operação</label>
             {aiMode === null ? <span role="status">Carregando configuração...</span> : <select id="ai-mode-select" className="select" value={aiMode} onChange={(e) => setAiMode(e.target.value)}>
+              <option value="free-cloud">Nuvem gratuita (sem modelos locais)</option>
               <option value="auto">Automático (detecta runtimes locais e fallback)</option>
               <option value="ollama">Ollama local (localhost:11434)</option>
               <option value="lmstudio">LM Studio local (localhost:1234)</option>
               <option value="llamacpp">llama.cpp local (servidor existente)</option>
-              <option value="cloud">Nuvem (OpenAI / Gemini / Anthropic)</option>
+              <option value="cloud">Nuvem legada (pode gerar cobranças)</option>
               <option value="deterministic">Sem IA (Modo determinístico offline)</option>
             </select>}
           </div>
@@ -335,6 +337,7 @@ export function SettingsView({ data, onRefresh }) {
             </>
           )}
           <button className="btn btn-primary" type="submit"><Save size={14} /> Salvar IA</button>
+          <FreeCloudConnect onChange={s=>{setAiInfo(s);setAiMode(s.preferredMode||'auto');setCloudOptIn(s.cloudOptIn===true);}} />
           <div className="stack">
             <strong>Preparar IA local automaticamente</strong>
             <p className="muted" style={{fontSize:12,margin:0}}>Detecta o Ollama, seleciona um modelo leve compatível, verifica sua identidade e testa antes de ativar. O modo atual continua disponível.</p>

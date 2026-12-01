@@ -3,6 +3,8 @@ import { encryptSecret, decryptSecret } from '../security.js';
 export const FREE_CLOUD_MODEL = 'openrouter/free';
 const KEY = 'ai.freeCloud.openrouter.key';
 const LEDGER = 'ai.freeCloud.ledger';
+const HEALTH = 'ai.freeCloud.health';
+const KEY_INFO = 'https://openrouter.ai/api/v1/key';
 const URL = 'https://openrouter.ai/api/v1/chat/completions';
 const MAX_DAILY = 45;
 const MAX_MINUTE = 18;
@@ -21,19 +23,55 @@ export class FreeCloudGateway {
     if (!this.store) throw new Error('Store obrigatório');
     if (rawKey === null || rawKey === '') {
       this.store.deleteSetting(KEY);
+      this.store.deleteSetting(HEALTH);
       return;
     }
     if (typeof rawKey !== 'string' || !/^sk-or-v1-[A-Za-z0-9_-]{16,200}$/.test(rawKey.trim())) {
       throw new Error('Chave OpenRouter inválida');
     }
     this.store.setSetting(KEY, encryptSecret(rawKey.trim(), {dataDir:this.dataDir}));
+    this.store.deleteSetting(HEALTH);
   }
   status() {
     const raw = this.store?.getSetting(LEDGER,{}) || {};
     const now=this.clock();
     return {configured: Boolean(this.store?.getSetting(KEY,null)), model: FREE_CLOUD_MODEL,
       dailyRequests: raw.day===utcDay(now)?raw.count:0, dailyLimit:MAX_DAILY,
-      cooldownUntil: Number(raw.cooldownUntil)||0};
+      cooldownUntil: Number(raw.cooldownUntil)||0, health:this.store?.getSetting(HEALTH,null)??null};
+  }
+  #key() {
+    try { return decryptSecret(this.store?.getSetting(KEY,null),{dataDir:this.dataDir}); } catch { return null; }
+  }
+  #health(state, details={}) {
+    const result={state,checkedAt:this.clock(),...details};
+    this.store?.setSetting(HEALTH,result);
+    return result;
+  }
+  async #inspect(key,signal) {
+    if(typeof key!=='string'||!key)return {state:'not_configured'};
+    try {
+      const res=await this.fetcher(KEY_INFO,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+key},signal});
+      if(!res.ok)return {state:[401,403].includes(res.status)?'invalid_key':'unavailable'};
+      const {data}=await res.json();
+      if(data?.is_free_tier!==true||data.is_management_key===true||data.is_provisioning_key===true)return {state:'ineligible_account'};
+      const remaining=data?.free_model_daily_requests?.remaining;
+      if(!Number.isSafeInteger(remaining)||remaining<0)return {state:'quota_unknown'};
+      return {state:remaining===0?'quota_exhausted':'eligible',remaining};
+    } catch {return {state:'unavailable'};}
+  }
+  async connect(rawKey) {
+    if(typeof rawKey!=='string'||!/^sk-or-v1-[A-Za-z0-9_-]{16,200}$/.test(rawKey.trim()))return {state:'invalid_key'};
+    const key=rawKey.trim();
+    const check=await this.#inspect(key,AbortSignal.timeout(8000));
+    if(!['eligible','quota_exhausted'].includes(check.state))return check;
+    this.configure(key);
+    return this.#health(check.state,{remaining:check.remaining});
+  }
+  #hasBudget() {
+    const now=this.clock(),raw=this.store?.getSetting(LEDGER,{})||{};
+    return (raw.day!==utcDay(now)||(Number(raw.count)||0)<MAX_DAILY)&&
+      (Array.isArray(raw.recent)?raw.recent:[]).filter(t=>Number.isFinite(t)&&t>now-60000).length<MAX_MINUTE&&
+      !(Number(raw.cooldownUntil)>now);
   }
   #reserve() {
     if (!this.store) return false;
@@ -60,21 +98,27 @@ export class FreeCloudGateway {
     const buyer=messages[1].content;
     if(/https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b(?:cpf|imei|senha|token|cookie|chave\s+pix|telefone|whatsapp|rua|avenida)\b|\b\d{8,}\b/i.test(buyer))return null;
     if(signal?.aborted)return null;
-    let key;
-    try { key=decryptSecret(this.store?.getSetting(KEY,null),{dataDir:this.dataDir}); } catch { return null; }
-    if(typeof key!=='string'||!key||!this.#reserve())return null;
+    const key=this.#key();
+    if(typeof key!=='string'||!key||!this.#hasBudget())return null;
     try {
       const timeout=AbortSignal.timeout(Math.max(1,Math.min(15000,Number(timeoutMs)||12000)));
+      const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
+      const check=await this.#inspect(key,requestSignal);
+      if(this.#key()!==key)return null;
+      this.#health(check.state,check.remaining===undefined?{}:{remaining:check.remaining});
+      if(check.state!=='eligible'||requestSignal.aborted||!this.#reserve())return null;
       const res=await this.fetcher(URL,{method:'POST',redirect:'error',
         headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
-        signal:signal?AbortSignal.any([signal,timeout]):timeout,
+        signal:requestSignal,
         body:JSON.stringify({model:FREE_CLOUD_MODEL,messages,max_tokens:MAX_OUTPUT,
           temperature:0,provider:{max_price:{prompt:0,completion:0,request:0},data_collection:'deny'}})});
       if(!res.ok){ if(res.status===429)this.#cooldown(60000);else if([401,402,403].includes(res.status))this.#cooldown(3600000);return null; }
       const body=await res.json();
-      if(body?.usage?.cost!=null && Number(body.usage.cost)!==0){this.#cooldown(86400000);return null;}
+      if(body?.usage?.cost!==0){this.#cooldown(86400000);this.#health('cost_unverified');return null;}
       const text=body?.choices?.[0]?.message?.content;
       if(typeof text!=='string'||!text.trim()||text.length>1000)return null;
+      if(this.#key()!==key)return null;
+      this.#health('inference_ok',{remaining:Math.max(0,check.remaining-1)});
       return {provider:'free-cloud',model:FREE_CLOUD_MODEL,text:text.trim(),fallback:false};
     } catch { return null; }
   }

@@ -12,6 +12,7 @@ import {
 import { api } from '../api.js';
 import { StatusBadge } from './StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from './AiProvisionProgress.jsx';
+import { FreeCloudConnect } from './FreeCloudConnect.jsx';
 
 const STEPS = [
   { id: 'A', title: 'Diagnóstico', icon: Cpu },
@@ -173,7 +174,6 @@ export function SetupWizard({ onFinished, initialRules }) {
 
   const pollTimerRef = useRef(null);
   const autoPrepRef = useRef(false);
-  const autoAiRef=useRef(false);
   const preparationRef = useRef(false);
   const currentStep = STEPS[stepIndex];
 
@@ -342,7 +342,6 @@ export function SetupWizard({ onFinished, initialRules }) {
     try {
       const prov = await api.runProvision();
       setPrepDetail(prov);
-      if(!autoAiRef.current){autoAiRef.current=true;void handlePrepareAI({automatic:true});}
       const fresh = await api.runDiagnostics();
       setDiag(fresh);
 
@@ -778,7 +777,9 @@ export function SetupWizard({ onFinished, initialRules }) {
                 ))}
               </div>
 
-              <section className="card stack" aria-label="IA local opcional">
+              <FreeCloudConnect />
+              <details className="card stack" aria-label="IA local opcional">
+                <summary>Alternativa local (avançado e opcional)</summary>
                 <strong>Preparação inteligente do modelo local (opcional)</strong>
                 <p className="muted">O Desapega procura automaticamente um modelo local utilizável. Se for necessário baixar, autorize abaixo. O modelo só é ativado após os testes. Sem modelo, os comandos comerciais determinísticos continuam disponíveis.</p>
                 <label className="row"><input type="checkbox" checked={aiConsent} onChange={e=>setAiConsent(e.target.checked)} disabled={aiPreparing}/> Autorizo baixar o runtime e um modelo compatível, se necessário.</label>
@@ -786,7 +787,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                 <button className="btn" disabled={aiPreparing||prepState==='preparando'} onClick={()=>handlePrepareAI()}>{aiPreparing?'Verificando e preparando IA...':'Verificar e preparar IA local'}</button>
                 {aiPreparing&&<AiProvisionProgress status={aiStatus}/>}
                 {!aiPreparing&&aiResult&&<div className="muted" role="status">{aiResult.state==='ready'?'Modelo verificado: '+(aiResult.tag||aiResult.modelId||'local'):aiProvisionMessage(aiResult.reason)}</div>}
-              </section>
+              </details>
               {prepDetail && (
                 <details className="tech-details">
                   <summary>Detalhes técnicos do provisionamento</summary>

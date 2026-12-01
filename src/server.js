@@ -1334,6 +1334,12 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
+        if (route === '/api/ai/free-cloud/connect') {
+          if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          return json(res,200,await aiRouter.connectFreeCloud(b.apiKey));
+        }
+        if (route === '/api/ai/free-cloud/test') return json(res,200,await aiRouter.testFreeCloud());
+        if (route === '/api/ai/free-cloud/disconnect') return json(res,200,await aiRouter.disconnectFreeCloud());
         if (route === '/api/ai/config') {
           const aiPayload = {
             ...b,

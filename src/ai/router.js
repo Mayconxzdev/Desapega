@@ -343,9 +343,8 @@ export class AiRouter {
       ...(models.geminiModel ? { geminiModel: models.geminiModel } : {}),
       ...(models.anthropicModel ? { anthropicModel: models.anthropicModel } : {}),
     };
-    this.store.setSetting('ai.config', next);
-
     if (Object.hasOwn(apiKeys,'openrouter')) this.freeCloud.configure(apiKeys.openrouter);
+    this.store.setSetting('ai.config', next);
     for (const [provider, rawKey] of Object.entries(apiKeys)) {
       if (!['openai', 'gemini', 'anthropic'].includes(provider)) continue;
       if (rawKey === null || rawKey === '') {
@@ -355,6 +354,29 @@ export class AiRouter {
       }
     }
     return this.getStatus({ skipProbes: true });
+  }
+
+  async connectFreeCloud(rawKey) {
+    if (!this.store) throw new Error('Store necessário.');
+    const check=await this.freeCloud.connect(rawKey);
+    if (!['eligible','quota_exhausted'].includes(check.state)) return check;
+    const previous=this.store.getSetting('ai.config',{})||{};
+    this.store.setSetting('ai.config',{...previous,preferredMode:'free-cloud',cloudOptIn:true});
+    return check;
+  }
+
+  async disconnectFreeCloud() {
+    this.freeCloud.configure(null);
+    const previous=this.store.getSetting('ai.config',{})||{};
+    if(previous.preferredMode==='free-cloud')this.store.setSetting('ai.config',{...previous,cloudOptIn:false});
+    return this.freeCloud.status();
+  }
+
+  async testFreeCloud() {
+    const cfg=this._loadConfig();
+    if(cfg.cloudOptIn!==true||cfg.preferredMode!=='free-cloud')return {state:'consent_required'};
+    const result=await this.chat([{role:'system',content:'Responda somente availability.'},{role:'user',content:'Ainda está disponível?'}],{provider:'free-cloud',strictProvider:true,timeoutMs:12000});
+    return {state:result.provider==='free-cloud'&&result.text.trim().toLowerCase()==='availability'?'inference_ok':'not_verified',status:this.freeCloud.status()};
   }
 
   listModels({
@@ -571,7 +593,7 @@ export class AiRouter {
     const cfg=this._effectiveConfig();
     if(usesDefaultOllamaPort(cfg.ollamaUrl)&&await this.isManagedRuntimeOwned()!==true)return null;
     const saved=this.store?.getSetting('ai.config',{}) || {};
-    if (cfg.preferredMode==='deterministic') return null;
+    if (['deterministic','free-cloud'].includes(cfg.preferredMode)) return null;
     const candidates=[cfg.ollamaUrl,cfg.lmstudioUrl,...(cfg.llamaCppEnabled?[cfg.llamaCppUrl]:[])];
     for (const endpoint of candidates) {
       if(signal?.aborted)return null;
