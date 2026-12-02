@@ -277,7 +277,9 @@ test('Real Chromium + Desapega Companion MV3: fill_publish_form, read_inbox, ver
   assert.equal(await page.locator('#f-price').inputValue(), '2400');
 
   const inboxRes = await sendExt({ kind: 'read_inbox' });
-  assert.equal(inboxRes?.verified, true);
+  assert.equal(inboxRes?.ok, true);
+  assert.equal(inboxRes?.verified, false);
+  assert.equal(inboxRes?.identityVerified, false);
   assert.equal(inboxRes.threads[0].conversationExternalId, 'thr-99');
 
   const verifyRes = await sendExt({ kind: 'verify_listing' });
