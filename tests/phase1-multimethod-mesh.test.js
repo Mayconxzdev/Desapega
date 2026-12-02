@@ -71,8 +71,10 @@ test('Mobile Companion + Email Intake: seller command, buyer notification, email
   const notifData = await notifRes.json();
   assert.equal(notifData.ok, true);
   assert.equal(notifData.platform, 'olx');
-  assert.equal(notifData.negotiationOutcome?.offerAssessment?.decision, 'negotiate');
-  assert.doesNotMatch(String(notifData.negotiationOutcome?.reply || ''), /3\.?500/);
+  assert.equal(notifData.negotiationOutcome, null);
+  assert.equal(notifData.hintOnly, true);
+  assert.equal(notifData.scheduledSyncJob, null); // no authorized browser session
+  assert.equal(app.store.listJobs({kind:'reply-buyer'}).length,0);
 
   // Deduplicação de notificação repetida
   const notifDup = await fetch(`${base}/api/mobile/notification`, {

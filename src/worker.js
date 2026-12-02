@@ -65,6 +65,7 @@ export function workAll(store, limit = 30) {
 export class WorkerQueue {
   constructor({
     store,
+    agents = null,
     config = {},
     handlers = {},
     adapters = {},
@@ -82,6 +83,7 @@ export class WorkerQueue {
   }) {
     if (!store) throw new Error('Store é obrigatório para o WorkerQueue.');
     this.store = store;
+    this.agents = agents;
     this.config = config;
     this.handlers = handlers;
     this.adapters = adapters;
@@ -362,6 +364,7 @@ export class WorkerQueue {
         throw new Error(`Tipo de tarefa não suportado: ${job.kind}`);
       }
 
+      const dispatch = async () => {
       let outcome = null;
       if (job.kind === 'prepare-listing') {
         outcome = await this._handlePrepareListing(job);
@@ -378,6 +381,9 @@ export class WorkerQueue {
         else if(typeof this.handlers.editListing!=='function')outcome=this._finishExternal(job,{status:'assisted_required',reason:'Executor de edição indisponível.'},false);
         else {const result=await this.handlers.editListing(job);this.store.assertJobLease(job);const verified=result?.status==='listing_edited'&&result?.verified===true;if(verified)applyVerifiedEdit(this.store,job);outcome=this._finishExternal(job,result,verified);}
       }
+      return outcome;
+      };
+      const outcome = this.agents ? await this.agents.runJob(job,dispatch) : await dispatch();
       this.resetCircuit(job.platform, job.kind);
       return outcome;
     } catch (error) {

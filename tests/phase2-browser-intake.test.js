@@ -110,5 +110,10 @@ for(const {wizard,background} of [{wizard:false,background:false},{wizard:true,b
   }else await poll('inbox-after-sale');
   assert.deepEqual(counts,{olx:1,facebook:1});assert.deepEqual(edits,{olx:1,facebook:1});assert.deepEqual(updates,{olx:1,facebook:1});
   assert.equal(sent.olx.length,1);assert.equal(sent.facebook.length,1);
+  const team=app.agents.status();
+  const countsByRole=Object.fromEntries(team.roles.map(r=>[r.role,r.actions.reduce((n,a)=>n+a.returned,0)]));
+  for(const role of ['vendedor','produtor','publicador','negociador','vigia'])assert.ok(countsByRole[role]>0,JSON.stringify(countsByRole));
+  if(background){assert.ok(countsByRole.supervisor>0);assert.ok(countsByRole.auditor>0);}
+  assert.equal(team.commercialProof,false);
  }finally{if(app)await app.close();else store?.close();await browser?.close();fs.rmSync(dataDir,{recursive:true,force:true});}
 });

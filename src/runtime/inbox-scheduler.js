@@ -17,7 +17,7 @@ export function inboxJobCurrent(store,config,job){
 export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),onlyPlatform=null,trigger='poll',platformHint=null}){
  if(!config.livePublishingEnabled||worker.isPaused()||!Number.isSafeInteger(at))return [];
  if(platformHint!==null){if(!PLATFORMS.includes(platformHint)||onlyPlatform!==null&&onlyPlatform!==platformHint)return [];onlyPlatform=platformHint;trigger='extension_hint';}
- const wake=trigger==='extension_push'||trigger==='extension_hint';
+ const wake=['extension_push','extension_hint','mobile_notification','email_intake'].includes(trigger);
  const created=[];
  for(const platform of PLATFORMS){
   if(onlyPlatform!==null&&platform!==onlyPlatform)continue;

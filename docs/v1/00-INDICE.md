@@ -18,3 +18,5 @@ Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branc
 - [Action Hub](25-ACTION-HUB.md)
 - [Vigia de inbox](26-VIGIA-DE-INBOX.md)
 - [Consolidação de branches](38-CONSOLIDACAO-BRANCHES.md)
+
+- [Consolidação do runtime e equipe nativa](39-CONSOLIDACAO-RUNTIME.md)

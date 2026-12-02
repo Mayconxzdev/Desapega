@@ -109,3 +109,18 @@ test('indisponibilidade de verificação tem cooldown e não desperdiça requisi
  f.advance(61000);assert.equal(await f.gateway.chat(messages),null);assert.equal(calls,2);
  assert.equal(f.gateway.status().dailyRequests,0);
 });
+
+test('classificacoes identicas concorrentes compartilham uma unica inferencia gratuita',async t=>{
+ let calls=0;let release,entered;const gate=new Promise(r=>release=r),ready=new Promise(r=>entered=r);
+ const f=fixture(t,async()=>{calls++;entered();await gate;return {ok:true,json:async()=>({choices:[{message:{content:'availability'}}],usage:{cost:0}})}});
+ const jobs=Array.from({length:10},()=>f.gateway.chat(messages,{cacheClassification:true}));
+ await ready;release();const results=await Promise.all(jobs);
+ assert.equal(calls,1);assert.equal(f.gateway.status().dailyRequests,1);assert.ok(results.every(r=>r.text==='availability'));
+});
+test('reconfigurar a chave invalida inferencia antiga ainda em curso',async t=>{
+ let release,entered;const gate=new Promise(r=>release=r),ready=new Promise(r=>entered=r);
+ const f=fixture(t,async()=>{entered();await gate;return {ok:true,json:async()=>({choices:[{message:{content:'availability'}}],usage:{cost:0}})}});
+ const pending=f.gateway.chat(messages,{cacheClassification:true});await ready;
+ f.gateway.configure(null);f.gateway.configure('sk-or-v1-'+'a'.repeat(64));release();
+ assert.equal(await pending,null);assert.equal(f.gateway.status().health,null);
+});

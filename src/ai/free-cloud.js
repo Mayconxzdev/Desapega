@@ -21,12 +21,14 @@ export class FreeCloudGateway {
     this.fetcher = fetcher;
     this.clock = clock;
     this.cache=new Map();
+    this.inFlight=new Map();
+    this.generation=0;
     this.cacheSalt=randomBytes(32);
   }
   configure(rawKey) {
     if (!this.store) throw new Error('Store obrigatório');
     if (rawKey === null || rawKey === '') {
-      this.cache.clear();
+      this.generation++;this.cache.clear();this.inFlight.clear();
       this.store.deleteSetting(KEY);
       this.store.deleteSetting(HEALTH);
       return;
@@ -34,7 +36,7 @@ export class FreeCloudGateway {
     if (typeof rawKey !== 'string' || !/^sk-or-v1-[A-Za-z0-9_-]{16,200}$/.test(rawKey.trim())) {
       throw new Error('Chave OpenRouter inválida');
     }
-    this.cache.clear();
+    this.generation++;this.cache.clear();this.inFlight.clear();
     this.store.setSetting(KEY, encryptSecret(rawKey.trim(), {dataDir:this.dataDir}));
     this.store.deleteSetting(HEALTH);
   }
@@ -121,12 +123,21 @@ export class FreeCloudGateway {
     const cacheId=cacheClassification?this.#cacheKey(request[1].content,key):null;
     const cached=cacheId?this.#cacheGet(cacheId):null;
     if(cached)return {provider:'free-cloud-cache',model:FREE_CLOUD_MODEL,text:cached,fallback:false};
+    const generation=this.generation;
+    const flightId=cacheId&&!signal?cacheId+":"+String(timeoutMs):null;
+    if(flightId&&this.inFlight.has(flightId))return this.inFlight.get(flightId);
     if(!this.#hasBudget())return null;
+    const work=this.#infer(request,key,{signal,timeoutMs,cacheId,generation});
+    if(!flightId)return work;
+    this.inFlight.set(flightId,work);
+    try{return await work;}finally{if(this.inFlight.get(flightId)===work)this.inFlight.delete(flightId);}
+  }
+  async #infer(request,key,{signal,timeoutMs,cacheId,generation}){
     try {
       const timeout=AbortSignal.timeout(Math.max(1,Math.min(15000,Number(timeoutMs)||12000)));
       const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
       const check=await this.#inspect(key,requestSignal);
-      if(this.#key()!==key)return null;
+      if(this.generation!==generation||this.#key()!==key)return null;
       this.#health(check.state,check.remaining===undefined?{}:{remaining:check.remaining});
       if(check.state!=='eligible'){
         if(['invalid_key','ineligible_account'].includes(check.state))this.#cooldown(3600000);
@@ -139,12 +150,14 @@ export class FreeCloudGateway {
         signal:requestSignal,
         body:JSON.stringify({model:FREE_CLOUD_MODEL,messages:request,max_tokens:MAX_OUTPUT,
           temperature:0,provider:{max_price:{prompt:0,completion:0,request:0},data_collection:'deny'}})});
+      if(this.generation!==generation||this.#key()!==key)return null;
       if(!res.ok){ if(res.status===429)this.#cooldown(60000);else if([401,402,403].includes(res.status))this.#cooldown(3600000);else if(res.status>=500)this.#cooldown(15000);return null; }
       const body=await res.json();
+      if(this.generation!==generation||this.#key()!==key)return null;
       if(body?.usage?.cost!==0){this.#cooldown(86400000);this.#health('cost_unverified');return null;}
       const text=parseBuyerCategory(body?.choices?.[0]?.message?.content);
       if(!text){this.#health('invalid_response');return null;}
-      if(this.#key()!==key)return null;
+      if(this.generation!==generation||this.#key()!==key)return null;
       this.#health('inference_ok',{remaining:Math.max(0,check.remaining-1)});
       if(cacheId&&text!=='unknown')this.#cachePut(cacheId,text);
       return {provider:'free-cloud',model:FREE_CLOUD_MODEL,text:text.trim(),fallback:false};

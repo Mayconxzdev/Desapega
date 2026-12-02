@@ -164,8 +164,9 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
  * Processador de linguagem natural e mídia para comandos do vendedor via WhatsApp/Telegram.
  */
 export class SalesNlpProcessor {
-  constructor({ store, aiRouter = null, worker = null, notifications=null, photoTtlMs = 10 * 60_000 } = {}) {
+  constructor({ store, aiRouter = null, worker = null, notifications=null, agents=null, photoTtlMs = 10 * 60_000 } = {}) {
     this.store = store;
+    this.agents=agents;
     this.aiRouter = aiRouter;
     this.worker = worker;
     this.notifications=notifications;
@@ -247,6 +248,10 @@ export class SalesNlpProcessor {
    * ou fotos + comando explícito para não tratar anotações pessoais como comandos.
    */
   async handleSellerMessage(input={}) {
+    return this.agents ? this.agents.run('seller.command',()=>this._handleSellerReceipt(input)) : this._handleSellerReceipt(input);
+  }
+
+  _handleSellerReceipt(input={}) {
     const sender=input.senderKey??'seller';
     const ids=Array.isArray(input.messageIds)&&input.messageIds.length?input.messageIds:input.messageId?[String(input.messageId)]:[];
     return withSellerReceipt(this.store,sender,ids,()=>{

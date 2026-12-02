@@ -44,8 +44,9 @@ export function extractBuyerOfferCents(text) { return buyerOfferCents(text); }
  * - Atualização de disponibilidade pós-venda
  */
 export class NegotiationEngine {
-  constructor({ store, whatsapp = null, aiRouter = null, notifications = null } = {}) {
+  constructor({ store, whatsapp = null, aiRouter = null, notifications = null, agents=null } = {}) {
     this.store = store;
+    this.agents=agents;
     this.whatsapp = whatsapp;
     this.aiRouter = aiRouter;
     this.notifications = notifications;
@@ -180,7 +181,11 @@ export class NegotiationEngine {
   /**
    * Processa mensagem recebida de um comprador de forma idempotente e segura.
    */
-  async processIncomingBuyerMessage({
+  async processIncomingBuyerMessage(input) {
+    return this.agents ? this.agents.run('buyer.interpret',()=>this._processIncomingBuyerMessage(input),{platform:input.platform}) : this._processIncomingBuyerMessage(input);
+  }
+
+  async _processIncomingBuyerMessage({
     platform,
     conversationExternalId,
     messageExternalId,
