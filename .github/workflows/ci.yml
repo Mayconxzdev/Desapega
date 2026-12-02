@@ -210,6 +210,22 @@ jobs:
           set -o pipefail
           npx playwright install --with-deps chromium 2>&1 | tee qa-ci/chromium.log
         shell: bash
+      - name: Preparar ambiente gráfico e sandbox do Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xvfb-run
+          browser="$(realpath "$(node -p "require('playwright').chromium.executablePath()")")"
+          test -x "$browser"
+          # On Ubuntu with AppArmor user-namespace restrictions, grant userns to
+          # the exact Playwright Chromium executable on this ephemeral runner.
+          # Keep the browser sandbox enabled; do not change global kernel policy.
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == 1 ]]; then
+            profile="$RUNNER_TEMP/desapega-ci-chromium.apparmor"
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desapega-ci-chromium "%s" flags=(unconfined) {\n  userns,\n}\n' "$browser" > "$profile"
+            sudo apparmor_parser -r "$profile"
+          fi
+          DESAPEGA_CHROMIUM_PATH="$browser" xvfb-run -a node --input-type=module -e "import {chromium} from 'playwright'; for(const headless of [true,false]) { const b=await chromium.launch({executablePath:process.env.DESAPEGA_CHROMIUM_PATH,headless,chromiumSandbox:true}); try { const p=await b.newPage(); await p.setContent('<h1>Sandbox preflight</h1>'); if(await p.locator('h1').textContent()!=='Sandbox preflight') throw Error('browser preflight'); } finally { await b.close(); } }"
       - name: Testar integração de navegador e IA
         run: |
           set -euo pipefail
@@ -220,9 +236,9 @@ jobs:
           node --input-type=module -e "import fs from 'node:fs'; import {selectTests} from './scripts/test-phase1.mjs'; for (const file of selectTests(fs.readdirSync('tests'))) console.log('tests/'+file)" > qa-ci/linux-test-files.txt
           mapfile -t files < qa-ci/linux-test-files.txt
           test "${#files[@]}" -gt 0
-          timeout --signal=TERM --kill-after=10s 30m node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" 2>&1 | tee qa-ci/integration.log
+          timeout --signal=TERM --kill-after=10s 30m xvfb-run -a node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" 2>&1 | tee qa-ci/integration.log
           node --input-type=module -e "import fs from 'node:fs'; import {validateTapSummary} from './scripts/test-phase1.mjs'; const result=validateTapSummary(fs.readFileSync('qa-ci/integration.log','utf8'),0); console.log('PHASE1_TEST_GATE='+JSON.stringify(result)); if (!result.ok) process.exit(1)" | tee qa-ci/linux-gate.log
-          npm run test:phase2 2>&1 | tee qa-ci/phase2.log
+          xvfb-run -a npm run test:phase2 2>&1 | tee qa-ci/phase2.log
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()

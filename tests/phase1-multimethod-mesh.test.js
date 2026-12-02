@@ -227,17 +227,20 @@ test('Real Chromium + Desapega Companion MV3: fill_publish_form, read_inbox, ver
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  const context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: executable,
-    headless: false,
-    args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`, '--no-first-run'],
-  });
+  let context;
   t.after(async () => {
-    try { await context.close(); } catch {}
+    try { await context?.close(); } catch {}
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
     fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
   });
+  context = await playwright.chromium.launchPersistentContext(profileDir, {
+    executablePath: executable,
+    headless: false,
+    chromiumSandbox: true,
+    args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`, '--no-first-run'],
+  });
+
 
   const page = context.pages()[0] || (await context.newPage());
   await page.goto(`${origin}/anunciar`, { waitUntil: 'domcontentloaded' });
