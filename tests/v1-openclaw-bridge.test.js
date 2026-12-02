@@ -38,3 +38,17 @@ test('configuration pins loopback and forbids tools; external providers are reje
  assert.equal(cfg.gateway.bind,'loopback');assert.equal(cfg.agents.defaults.heartbeat,undefined);assert.equal(cfg.cron.enabled,false);assert.equal(cfg.cron.triggers.enabled,false);assert.deepEqual(cfg.tools.deny,['*']);assert.equal(cfg.models.mode,'replace');assert.deepEqual(cfg.agents.defaults.model.fallbacks,[]);assert.equal(cfg.agents.list,undefined);assert.equal(cfg.agents.ownership,'explicit');assert.deepEqual(cfg.agents.entries,{'desapega-classifier':{workspace:'/tmp/isolated'}});for(const key of ['systemAgent','authInheritance','sessionStore'])assert.deepEqual(cfg.agents.defaults[key],{agentId:'desapega-classifier'});
  assert.throws(()=>buildOpenClawConfig({gatewayPort:f.port,gatewayToken:token,relay:{...f.relay,baseUrl:'https://evil.example/v1'},workspace:'/tmp/isolated'}));
 });
+
+test('runtime context wrapper may carry one exact opaque marker but is never relayed',async t=>{
+ const f=await fixture(t,async({body,relay})=>{
+   const marker=body.messages[0].content;
+   const withText=value=>({...providerBody(body),messages:[{role:'user',content:value}]});
+   assert.equal((await request(relay,withText(marker+'suffix'))).status,400);
+   assert.equal((await request(relay,withText(marker+'\n'+marker))).status,400);
+   assert.equal((await request(relay,withText('wrong-marker'))).status,400);
+   const response=await request(relay,withText('[Wed 2026-12-02 08:00:00 BRT] '+marker+'\nRuntime context must not reach inference'));
+   assert.equal(response.status,200);
+   return (await response.json()).choices[0].message.content;
+ });
+ assert.equal((await f.bridge.classify(messages)).text,'accessories');assert.equal(f.calls(),1);
+});

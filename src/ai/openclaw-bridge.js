@@ -52,7 +52,16 @@ export class OpenClawBridge {
    const last=Array.isArray(body?.messages)?body.messages.filter(m=>m?.role==='user').at(-1):null;
    const text=contentText(last?.content);
    // The model-facing message is reconstructed from the trusted pending job, not the agent prompt.
-   if(body?.model!==MODEL||text.trim()!==markerPrefix+job.id||(Array.isArray(body.tools)&&body.tools.length)||body.messages.some(m=>m?.role==='tool'||m?.tool_calls?.length))return json(res,400,{error:'invalid_job'});
+   if(body?.model!==MODEL||!Array.isArray(body.messages))return json(res,400,{error:'invalid_job_model'});
+   if((Array.isArray(body.tools)&&body.tools.length)||body.messages.some(m=>m?.role==='tool'||m?.tool_calls?.length))return json(res,400,{error:'invalid_job_tools'});
+   // OpenClaw may wrap the user turn with runtime context. Authenticate the
+   // exact opaque, one-use marker and reconstruct the original request; never
+   // pass the wrapper or other caller-controlled content to inference.
+   const marker=markerPrefix+job.id;
+   const offset=text.indexOf(marker);
+   if(offset<0||text.indexOf(marker,offset+marker.length)>=0||
+      (offset>0&&/[A-Za-z0-9_:-]/.test(text[offset-1]))||
+      /[A-Za-z0-9_-]/.test(text[offset+marker.length]||''))return json(res,400,{error:'invalid_job_marker'});
    job.used=true;
    try{
      const result=await this.infer(job.messages,{signal:job.controller.signal,timeoutMs:12000});
