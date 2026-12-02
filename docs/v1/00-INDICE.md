@@ -6,3 +6,8 @@ Este índice registra as entregas verificáveis da evolução proposta no dossi�
 - [Fundação de quota e gateway](22-GATEWAY-CLOUD.md)
 
 OpenClaw, OmniRoute, Action Hub, vigia, publicação sem rascunho, negociação e homologação são escopo em andamento; não declarar implementados sem prova.
+
+- [Ponte experimental OpenClaw](02-OPENCLAW-BRIDGE.md)
+- [Preflight somente leitura OmniRoute](04-OMNIROUTE-PREFLIGHT.md)
+
+Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branch cloud-first, preservados sem habilitar efeitos comerciais ou compartilhar dados por padrão. Ainda requerem integração de runtime e teste físico.
