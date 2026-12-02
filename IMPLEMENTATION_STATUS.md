@@ -1,3 +1,11 @@
+# W1 — autonomia verificada em QA
+
+A máquina A0–A4 qualifica a revisão por evidências locais, expõe status e promoção em rotas autenticadas e registra rebaixamentos. A revisão independente reproduziu a contagem incompleta de efeitos incertos, o início prematuro da janela limpa e o rebaixamento na restauração de canais. A revisão atual registra transições incertas na mesma transação do job, conta tentativas únicas e inicia a janela na primeira observação limpa. As evidências comerciais foram vinculadas às referências das sessões verificadas.
+
+Em 02/12/2026, `npm run qualify:autonomy` aprovou **516/516** testes em 140 arquivos, com zero falhas, cancelamentos ou skips, incluindo Chromium interceptado e seletor físico Windows nos dois modos. Python e Rust/MSVC passaram 3/3 cada. A auditoria npm de produção encontrou zero vulnerabilidades nas duas árvores. O sidecar foi reconstruído e passou smoke de HTTP, UI e MCP local. O importador do sidecar conferiu a evidência técnica no banco isolado. Revisão SHA-256 `273bd04a43d0f8d09b0e2c8474f5fd3f8ac162d662690b4968c4e5c311ff93f4`. A primeira regressão da revisão fixa teve 514/516 por falhas no diálogo nativo e na contagem de marcadores de commit. O registro de incerteza passou a integrar a auditoria da transição e preservou a contagem de marcadores. As promoções A4 dos testes usam dados sintéticos. A instalação comercial segue sem promoção.
+
+Detalhes: [W1 — Autonomia](docs/v1/42-W1-AUTONOMIA.md).
+
 # Main consolidada — 02/12/2026
 
 [Resultado do merge e continuidade pré-envio](docs/v1/41-MAIN-E-CONTINUIDADE.md).

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import {sourceReleaseId} from '../src/autonomy/evidence.js';
 import {agentBrowserInstalled,agentBrowserBinary} from '../src/automation/agent-browser-observer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -70,6 +71,7 @@ async function main() {
     target: 'node22',
     format: 'esm',
     sourcemap: false,
+    define: {__DESAPEGA_RELEASE_ID__:JSON.stringify(sourceReleaseId(rootDir))},
     banner: {
       js: "import { createRequire as __desapegaCreateRequire } from 'node:module'; const require = __desapegaCreateRequire(import.meta.url);",
     },
@@ -85,6 +87,7 @@ async function main() {
     ],
   });
   console.log('[sidecar] Bundle server.mjs gerado.');
+  await build({entryPoints:[path.join(rootDir,'src','autonomy','admin.js')],outfile:path.join(sidecarDir,'autonomy-admin.mjs'),bundle:true,platform:'node',target:'node22',format:'esm',sourcemap:false,define:{__DESAPEGA_RELEASE_ID__:JSON.stringify(sourceReleaseId(rootDir))},banner:{js:"import { createRequire as __desapegaCreateRequire } from 'node:module'; const require = __desapegaCreateRequire(import.meta.url);"},external:['node:sqlite','@primno/dpapi','playwright','playwright-core','@whiskeysockets/baileys','qrcode','sharp','jimp']});
 
   // Ajusta o caminho de frontendDistRoot no bundle para apontar para ./frontend/dist dentro do sidecar
   const bundledPath = path.join(sidecarDir, 'server.mjs');

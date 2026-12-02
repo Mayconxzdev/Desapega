@@ -9,3 +9,6 @@
 - V1-08: equipe nativa de sete papéis integrada ao núcleo sem autoridade externa; OpenClaw permanece isolado enquanto o gate de segurança estiver bloqueado.
 - V1-09: notificações mobile/e-mail só sinalizam nova leitura autenticada; nenhuma ação comercial nasce de um preview.
 - V1-10: nenhum transporte alternativo de escrita é habilitado sem qualificação; o orquestrador exige prova externa e reconciliação pós-commit.
+
+- W1: autonomia ampliada depende de evidências vinculadas à revisão e janela limpa observada. O gate não substitui permissão externa, decisão comercial nem prova de efeito; fixture não é conta real.
+- W1: conforme DESAPEGA §2, a qualificação é da operação configurada. Por isso, as provas comerciais acompanham as sessões verificadas. Uma indisponibilidade de canal suspende o uso ampliado enquanto a prontidão volta a ser observada. Uma troca de sessão invalida a prova dessa operação.

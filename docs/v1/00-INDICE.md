@@ -24,3 +24,5 @@ Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branc
 - [Integração de leases MCP, IA híbrida e fallback OLX](40-INTEGRACAO-LEASE-E-FALLBACK.md)
 
 - [Main consolidada e recuperação pré-envio](41-MAIN-E-CONTINUIDADE.md)
+
+- [W1: níveis de autonomia e qualificação](42-W1-AUTONOMIA.md)

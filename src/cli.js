@@ -1,4 +1,5 @@
 import readline from 'node:readline/promises';
+import {applyAutonomyAdmin} from './autonomy/admin.js';
 import { stdin,stdout } from 'node:process';
 import { appConfig, acquireInstanceLock } from './config.js';
 import { Store } from './store.js';
@@ -22,7 +23,9 @@ if(command==='doctor') {
   let store;
   try {
     store=new Store(config.dataDir);const teach=new TeachService(store,config);
-    if(command==='demo') {
+    if(['autonomy-evidence','autonomy-account-refs','autonomy-incident','autonomy-review-incident'].includes(command)){
+      console.log(JSON.stringify(applyAutonomyAdmin(store,command,process.argv.slice(3))));
+    } else if(command==='demo') {
       const product=store.addProduct({title:'iPhone 13 128 GB',description:'Exemplo fictício para testar o fluxo local.',price:1900,photos:[],condition:'Usado'});
       const olx=store.addPrepareJob(product.id,'olx');
       const fb=store.addPrepareJob(product.id,'facebook');
@@ -42,6 +45,6 @@ if(command==='doctor') {
       if(!skill) throw new Error('Forneça o ID de uma habilidade existente.');
       if(skill.platform!=='lab') throw new Error('Somente o laboratório permite replay nesta etapa.');
       console.log(await teach.replayLab(skill,{title:'Teste',price:1000,description:'Exemplo'}));
-    } else throw new Error('Comando desconhecido. Use doctor, demo, teach ou replay.');
+    } else throw new Error('Comando desconhecido. Use doctor, demo, teach, replay, autonomy-evidence, autonomy-account-refs, autonomy-incident ou autonomy-review-incident.');
   } finally {try{store?.close();}finally{lease.release();}}
 }

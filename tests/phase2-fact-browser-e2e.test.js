@@ -66,7 +66,21 @@ const wizard=true,background=true;test('fact confirmation after external acknowl
   store.setSetting('homologation.platforms',{olx:{homologatedOperations:ops},facebook:{homologatedOperations:ops}});
   app=createApplication(config,{store,getAdapter:id=>adapters.get(id)});
   assert.equal(config.disableBackgroundWorker,!background);assert.equal(config.disableAutoRestore,true);
-  const wait=async (check,label)=>{const deadline=Date.now()+60000;while(!check()){if(Date.now()>deadline)assert.fail(label+': '+JSON.stringify(store.listJobs()));await new Promise(r=>setTimeout(r,50));}};
+  // Multiple independent browser operations share one QA machine. Measure
+  // elapsed time monotonically, track durable progress and keep an absolute
+  // deadline: a blocked/failed/uncertain job is not treated as success.
+  const wait=async(check,label)=>{
+   const started=performance.now();
+   let progressAt=started,last='';
+   while(!check()){
+    const jobs=store.listJobs().map(({id,kind,platform,status,attempts})=>({id,kind,platform,status,attempts}));
+    const signature=JSON.stringify(jobs.filter(j=>j.kind!=='sync-inbox'));
+    if(signature!==last){last=signature;progressAt=performance.now();}
+    const at=performance.now();
+    if(at-started>180000||at-progressAt>120000)assert.fail(label+': '+JSON.stringify(jobs));
+    await new Promise(r=>setTimeout(r,50));
+   }
+  };
   const drain=async(kind,status,count)=>{if(!background)await app.worker.processAll();else await wait(()=>store.listJobs({kind,status}).length>=count,kind+' '+status);};
   const poll=async label=>{const before=Object.fromEntries(['olx','facebook'].map(id=>[id,store.listJobs({platform:id,kind:'sync-inbox',status:'completed'}).length]));if(!background){for(const id of ['olx','facebook'])store.addJob({platform:id,kind:'sync-inbox',idempotencyKey:label+':'+id});await app.worker.processAll();}else await wait(()=>['olx','facebook'].every(id=>store.listJobs({platform:id,kind:'sync-inbox',status:'completed'}).length>before[id]),label);};
   if(background)await app.listen();

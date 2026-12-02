@@ -4,6 +4,8 @@ import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from 
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
 import { AgentTeam } from './runtime/agent-team.js';
+import {AutonomyLevel} from './autonomy/level.js';
+import {runtimeReleaseId} from './autonomy/evidence.js';
 import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
 import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
@@ -276,6 +278,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
   const agents = new AgentTeam({store});
+  const autonomy=new AutonomyLevel({store,releaseId:runtimeReleaseId()});
   const localAuthFile = path.join(config.dataDir, 'marketplace-authorizations.json');
   if (
     !config.marketplaceAuthorizationFile &&
@@ -532,6 +535,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     });
   }
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
+  const autonomyReady=()=>setupReadiness({store,config,provisioner,whatsapp,telegram,operationAuthorizationPolicy}).commercialReady;
 
   let lastDiagnostics = null;
   let workerTimer = null;
@@ -725,6 +729,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           const model=registry?.getVerifiedModel?.();
           return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:{...(engine.optionalObservers?.status?.()??{}),...(engine.agentBrowserObserver?{agentBrowser:engine.agentBrowserObserver.status()}: {})},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
         }
+        if(route==='/api/autonomy/status')return json(res,200,autonomy.status({ready:autonomyReady()}));
         if (route === '/api/agents/status') return json(res,200,agents.status());
         if (route === '/api/cooperative/status') {
           const baseStatus =
@@ -756,6 +761,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             security.redactSecrets({
               ...baseStatus,
               agentTeam:agents.status(),
+              autonomy:autonomy.status({ready:autonomyReady()}),
               eventHub: eventHub.status(),
               extensionBridge: extensionBridge.status(),
               outboxCount: outboxPending,
@@ -921,6 +927,11 @@ export function createApplication(config = appConfig(), deps = {}) {
       if (req.method === 'POST') {
         const b = await bodyOf(req);
 
+        if(route==='/api/autonomy/promote'){
+          if(!b||Object.keys(b).length!==1||!['A1','A2','A3','A4'].includes(b.target))return json(res,400,{error:'invalid_autonomy_request'});
+          const outcome=autonomy.promote(b.target,{ready:autonomyReady()});
+          return json(res,outcome.ok?200:409,outcome);
+        }
         // Existentes
         if (route === '/api/products') return json(res, 201, store.addProduct(normalizeProductPayload(b)));
         if (route === '/api/uploads') {
@@ -1608,6 +1619,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             agents.recover();
             agents.runSync('runtime.recover',()=>{worker.recoverOnStartup();notifications.recover();});
             agents.audit();
+            autonomy.tick({ready:autonomyReady()});
           } catch {
             // ignora erro de recuperação inicial
           }
@@ -1628,7 +1640,7 @@ export function createApplication(config = appConfig(), deps = {}) {
                     await agents.run('runtime.reconcile',()=>worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()}));
                   }
                 }
-                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();}
+                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();autonomy.tick({ready:autonomyReady()});}
                 });
               } catch {
                 // Supervisor registra a falha sem reexecutar mutações incertas.

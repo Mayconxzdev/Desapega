@@ -64,3 +64,22 @@ test('API blocks sale during a reply and offer decisions while their notificatio
     const after=await resolve();assert.equal(after.status,200);assert.equal(app.store.getApproval(approval.id).status,'rejected');assert.equal(app.store.getOutboxByIdempotencyKey('approval:'+approval.id).status,'failed');
   }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('autonomy API refuses client-supplied proof and cannot promote unqualified runtime',async()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'desapega-autonomy-http-'));
+ const app=createApplication(appConfig({port:0,dataDir:dir,disableBackgroundWorker:true,disableAutoRestore:true}));
+ try{
+  await app.listen();const base='http://127.0.0.1:'+app.server.address().port;
+  assert.equal((await fetch(base+'/api/autonomy/status')).status,401);
+  const init=await fetch(base+'/');const cookie=init.headers.get('set-cookie').split(';')[0];
+  const call=(route,body)=>fetch(base+route,body===undefined?{headers:{cookie}}:{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(body)});
+  const status=await (await call('/api/autonomy/status')).json();
+  assert.equal(status.level,'A0');assert.equal(status.expandedAutonomy,false);
+  assert.ok(status.nextGate.missing.includes('technical'));
+  assert.equal((await call('/api/autonomy/promote',{target:'A4',evidence:{ok:true}})).status,400);
+  assert.equal((await call('/api/autonomy/promote',{target:'A4'})).status,409);
+  const response=await call('/api/autonomy/promote',{target:'A1'});
+  assert.equal(response.status,409);assert.ok((await response.json()).gate.missing.includes('clean_72h'));
+  assert.equal(app.store.getSetting('autonomy.level','A0'),'A0');
+ }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
+});
