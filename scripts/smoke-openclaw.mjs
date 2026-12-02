@@ -20,7 +20,7 @@ const scrub=value=>[token,relaySecret].filter(Boolean).reduce((v,secret)=>v.spli
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const env={};
 for(const key of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','COMSPEC','PATHEXT','LANG','LC_ALL'])if(process.env[key])env[key]=process.env[key];
-Object.assign(env,{HOME:dir,USERPROFILE:dir,APPDATA:join(dir,'appdata'),LOCALAPPDATA:join(dir,'localappdata'),OPENCLAW_STATE_DIR:join(dir,'state'),OPENCLAW_CONFIG_PATH:join(dir,'config.json'),CI:'true'});
+Object.assign(env,{HOME:dir,USERPROFILE:dir,APPDATA:join(dir,'appdata'),LOCALAPPDATA:join(dir,'localappdata'),OPENCLAW_STATE_DIR:join(dir,'state'),OPENCLAW_CONFIG_PATH:join(dir,'config.json'),OPENCLAW_SKIP_CRON:'1',CI:'true'});
 function run(args,timeoutMs=20000){
  return new Promise((resolve,reject)=>{
   const p=spawn(nodePath,args,{cwd:dir,env,stdio:['ignore','pipe','pipe'],windowsHide:true});
