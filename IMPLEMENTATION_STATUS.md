@@ -1,3 +1,7 @@
+# Main consolidada — 02/12/2026
+
+[Resultado do merge e continuidade pré-envio](docs/v1/41-MAIN-E-CONTINUIDADE.md).
+
 # Continuação V1 — 02/12/2026
 
 [Relatório de integração de leases MCP, IA híbrida e fallback OLX](docs/v1/40-INTEGRACAO-LEASE-E-FALLBACK.md). Os estados históricos abaixo não substituem os gates desta rodada.

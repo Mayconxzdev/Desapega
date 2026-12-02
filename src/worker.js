@@ -459,7 +459,18 @@ export class WorkerQueue {
       if(this.store.getAccount(job.platform)?.status!=='connected')continue;
       if(!this.handlers.canPublishWithoutSkill?.(product,listing)&&!this.store.listSkills({platform:job.platform,operation:'publish'}).some(s=>s.status==='reviewed'))continue;
       const key='publish-intent:'+job.productId+':'+job.platform;
-      if(this.store.getJobByIdempotencyKey(key)||this.store.listJobs({kind:'publish-listing',platform:job.platform}).some(j=>j.productId===job.productId))continue;
+      const existing=this.store.getJobByIdempotencyKey(key);
+      if(existing){
+        // Only a recorded local preflight rejection may be automatically resumed.
+        // A browser restriction or uncertain external effect never qualifies.
+        if(existing.status==='needs_attention'&&existing.productId===product.id&&existing.platform===job.platform&&
+          this._isOperationAllowed(job.platform,'publish',existing.payload)&&this._isOperationAllowed(job.platform,'uploadPhotos',existing.payload)){
+          const resumed=this.store.resumePreflightBlockedPublication(existing.id);
+          if(resumed)promoted.push(resumed);
+        }
+        continue;
+      }
+      if(this.store.listJobs({kind:'publish-listing',platform:job.platform}).some(j=>j.productId===job.productId))continue;
       promoted.push(this.store.addJob({productId:job.productId,platform:job.platform,kind:'publish-listing',idempotencyKey:key,payload:{approved:true},dependencies:[{jobId:job.id,requiredStatus:'prepared'}]}));
     }
     return promoted;
@@ -530,13 +541,12 @@ export class WorkerQueue {
     const allowed = this._isOperationAllowed(job.platform, 'publish', job.payload);
     if (!allowed) {
       const reason = this.operationAuthorizationPolicy(job.platform,'publish').reason||'Publicação ao vivo bloqueada: aguardando habilitação e homologação.';
-      this.store.setClaimedJobStatus(job, 'needs_attention', reason);
-      this.store.recordEvidence({
-        entityType: 'job',
-        entityId: job.id,
-        action: 'publish-blocked',
-        status: 'needs_attention',
-        details: { platform: job.platform, reason },
+      this.store.transaction(()=>{
+        this.store.setClaimedJobStatus(job,'needs_attention',reason);
+        this.store.recordEvidence({
+          entityType:'job',entityId:job.id,action:'publish-blocked',status:'needs_attention',
+          details:{platform:job.platform,reason,attempt:job.attempts,preflight:true},
+        });
       });
       return { job: this.store.getJob(job.id), blocked: true, reason };
     }

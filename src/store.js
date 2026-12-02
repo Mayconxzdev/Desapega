@@ -1369,6 +1369,32 @@ export class Store {
 
   // ==================== EVIDÊNCIAS (EVIDENCE) ====================
 
+  // Resume only when all attempts ended in a local preflight rejection. No
+  // external commit, legacy ambiguity, manually overridden job or browser
+  // restriction can be turned into another publication by this recovery path.
+  resumePreflightBlockedPublication(id){
+    return this.transaction(()=>{
+      const job=this.getJob(id);
+      if(!job||job.kind!=='publish-listing'||job.status!=='needs_attention'||
+        !['olx','facebook'].includes(job.platform)||!job.productId||
+        job.idempotencyKey!=='publish-intent:'+job.productId+':'+job.platform||
+        job.payload?.approved!==true||!Number.isSafeInteger(job.attempts)||job.attempts<1)return null;
+      if(this.db.prepare("SELECT 1 AS found FROM jobs WHERE product_id=? AND platform=? AND kind='publish-listing' AND id<>? AND status<>'cancelled' LIMIT 1").get(job.productId,job.platform,id))return null;
+      const evidence=this.db.prepare("SELECT action,status,details_json FROM evidence WHERE entity_type='job' AND entity_id=?").all(id);
+      if(evidence.some(e=>e.action==='commit-started'||e.action==='publish-assisted-required'||e.action==='publish-listing'))return null;
+      const attempts=new Set();
+      for(const e of evidence){
+        if(e.action!=='publish-blocked'||e.status!=='needs_attention')continue;
+        let d;try{d=JSON.parse(e.details_json);}catch{return null;}
+        if(d?.preflight===true&&d.platform===job.platform&&Number.isSafeInteger(d.attempt)&&d.attempt>=1&&d.attempt<=job.attempts)attempts.add(d.attempt);
+      }
+      if(attempts.size!==job.attempts)return null;
+      const result=this.setJobStatus(id,'queued','Requisitos de publicação restabelecidos; intenção original retomada.');
+      this.recordEvidence({entityType:'job',entityId:id,action:'publish-preflight-resumed',status:'queued',details:{platform:job.platform,attempt:job.attempts}});
+      return result;
+    });
+  }
+
   // Both the current attempt and its unexpired lease gate external commit.
   getJobCommit(job){
     if(!job?.id||!Number.isSafeInteger(job.attempts)||job.attempts<1)return null;

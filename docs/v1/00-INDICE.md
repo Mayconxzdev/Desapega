@@ -22,3 +22,5 @@ Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branc
 - [Consolidação do runtime e equipe nativa](39-CONSOLIDACAO-RUNTIME.md)
 
 - [Integração de leases MCP, IA híbrida e fallback OLX](40-INTEGRACAO-LEASE-E-FALLBACK.md)
+
+- [Main consolidada e recuperação pré-envio](41-MAIN-E-CONTINUIDADE.md)

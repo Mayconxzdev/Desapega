@@ -77,3 +77,71 @@ test('proposta em modo pessoal fica na fila offline e venda confirmada impede no
  assert.equal(store.listApprovals({status:'pending'}).length,0);
  assert.equal(store.listApprovals({status:'expired'}).length,1);
 }));
+
+async function preflightFixture(store){
+ const product=store.addProduct({title:'Celular QA retomada',description:'Fixture',price:100,photos:['/api/media/fixture.jpg']});
+ let authorized=true,calls=0,restriction=false;
+ const worker=new WorkerQueue({store,config:{livePublishingEnabled:true},
+  operationAuthorizationPolicy:(platform,operation)=>({allowed:authorized&&platform==='olx'&&['publish','uploadPhotos'].includes(operation),reason:'autorização pendente'}),
+  handlers:{canPublishWithoutSkill:()=>true,publishListing:async(job)=>{
+    calls++;
+    if(restriction)return {status:'assisted_required',blocked:true,reason:'CAPTCHA required'};
+    store.beginJobCommit(job,{});
+    return {status:'published',listingUrl:'https://www.olx.com.br/item-123456789',evidence:{verified:true}};
+  }}});
+ store.upsertAccount({platform:'olx',status:'connected'});
+ store.setSetting('homologation.platforms',{olx:{homologatedOperations:['publish','uploadPhotos']}});
+ store.addPrepareJob(product.id,'olx',{publishRequested:true});
+ await worker.processNext();
+ const job=store.listJobs({kind:'publish-listing'})[0];assert.ok(job);
+ return {product,worker,job,setAuthorization:v=>authorized=v,setRestriction:v=>restriction=v,calls:()=>calls};
+}
+test('publication blocked before transport resumes same durable intent after authorization returns',()=>withStore(async store=>{
+ const f=await preflightFixture(store);
+ f.setAuthorization(false);
+ assert.equal((await f.worker.processNext()).job.status,'needs_attention');
+ assert.equal(f.calls(),0);assert.equal(f.worker.promotePendingPublications().length,0);
+ f.setAuthorization(true);
+ assert.equal(f.worker.promotePendingPublications()[0].id,f.job.id);
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ assert.equal((await f.worker.processNext()).job.status,'published');
+ assert.equal(f.calls(),1);assert.equal(store.listJobs({kind:'publish-listing'}).length,1);
+ assert.equal(store.getJob(f.job.id).attempts,2);
+}));
+test('an external restriction or earlier commit cannot use preflight recovery',()=>withStore(async store=>{
+ const f=await preflightFixture(store);f.setRestriction(true);
+ assert.equal((await f.worker.processNext()).job.status,'needs_attention');
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ assert.equal(f.calls(),1);
+ store.recordEvidence({entityType:'job',entityId:f.job.id,action:'publish-blocked',status:'needs_attention',details:{platform:'olx',preflight:true,attempt:1}});
+ assert.equal(store.resumePreflightBlockedPublication(f.job.id),null);
+}));
+test('preflight recovery rejects prior commit evidence',()=>withStore(async store=>{
+ const f=await preflightFixture(store);f.setAuthorization(false);
+ await f.worker.processNext();
+ store.recordEvidence({entityType:'job',entityId:f.job.id,action:'commit-started',status:'awaiting_verification',details:{platform:'olx',attempt:1}});
+ f.setAuthorization(true);
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ assert.equal(f.calls(),0);
+}));
+test('a seller pause or sale prevents restoring a preflight-blocked publication',()=>withStore(async store=>{
+ const f=await preflightFixture(store);f.setAuthorization(false);
+ await f.worker.processNext();f.setAuthorization(true);
+ store.updateListingStatus(store.getListingByProductAndPlatform(f.product.id,'olx').id,'paused');
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ store.updateListingStatus(store.getListingByProductAndPlatform(f.product.id,'olx').id,'prepared');
+ store.setSetting('sales.confirmed-sold.'+f.product.id,true);
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ assert.equal(f.calls(),0);
+}));
+
+test('legacy preflight records without an attempt and another publication job are not resumed',()=>withStore(async store=>{
+ const f=await preflightFixture(store);f.setAuthorization(false);await f.worker.processNext();f.setAuthorization(true);
+ store.db.prepare("UPDATE evidence SET details_json=? WHERE entity_type='job' AND entity_id=? AND action='publish-blocked'").run(JSON.stringify({platform:'olx'}),f.job.id);
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ store.recordEvidence({entityType:'job',entityId:f.job.id,action:'publish-blocked',status:'needs_attention',details:{platform:'olx',preflight:true,attempt:1}});
+ const another=store.addJob({productId:f.product.id,platform:'olx',kind:'publish-listing',idempotencyKey:'fixture-other-publication'});
+ assert.equal(f.worker.promotePendingPublications().length,0);
+ assert.equal(store.getJob(f.job.id).status,'needs_attention');
+ assert.equal(store.getJob(another.id).status,'queued');
+}));
