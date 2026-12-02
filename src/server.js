@@ -4,6 +4,7 @@ import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from 
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
 import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
+import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -436,7 +437,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       if ((!result || result.verified !== true) && !result?.blocked && !['needs_attention','blocked','assisted_required'].includes(result?.status) && browserPolicy(job.platform,'readInbox').allowed && extensionBridge.activeClients().length > 0 && job.platform !== 'lab') {
         try {
           const extInbox = await extensionBridge.executeTransportOperation('readInbox', { platform: job.platform });
-          if (extInbox?.verified === true) result = extInbox;
+          if (extInbox?.verified === true && extInbox?.identityVerified === true) result = extInbox;
         } catch {
           // Mantém o diagnóstico original se a extensão falhar ou detectar restrição.
         }
@@ -861,6 +862,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // IA e Backups
+        if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
         if (route === '/api/ai/gateway/status') return json(res,200,aiRouter.freeGateway?.status(store.getSetting('ai.config',{})?.cloudOptIn===true) ?? {configured:false});
         if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
@@ -1329,6 +1331,18 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
+        if (route === '/api/ai/free-cloud/oauth/start') {
+          if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          return json(res,200,await aiRouter.freeCloudOAuth.start());
+        }
+        if (route === '/api/ai/free-cloud/oauth/cancel') return json(res,200,aiRouter.freeCloudOAuth.cancel());
+        if (route === '/api/ai/free-cloud/connect') {
+          if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          aiRouter.freeCloudOAuth.cancel();
+          return json(res,200,await aiRouter.connectFreeCloud(b.apiKey));
+        }
+        if (route === '/api/ai/free-cloud/test') return json(res,200,await aiRouter.testFreeCloud());
+        if (route === '/api/ai/free-cloud/disconnect') return json(res,200,await aiRouter.disconnectFreeCloud());
         if (route === '/api/ai/config') {
           const aiPayload = {
             ...b,
@@ -1440,22 +1454,19 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (headerToken && !extensionBridge.validateToken(headerToken)) {
             throw new HttpError('Token da extensão inválido.', 403);
           }
-          const eventResult=extensionBridge.ingestExtensionEvent(b);
-          const signal=b.payload;
-          if(eventResult.ok===true && eventResult.hub?.accepted===true && headerToken && extensionBridge.validateToken(headerToken) &&
-             signal?.eventType==='InboxWakeRequested' && signal.restricted===false && ['olx','facebook'].includes(signal.platform)){
+          if(b?.payload?.eventType==='InboxChangedHint'){
+            const platform=parseInboxHint(b);
+            if(!headerToken||!extensionBridge.validateToken(headerToken)||!platform)return json(res,403,{error:'Sinal de inbox não autorizado.'});
             const client=extensionBridge.activeClients().find(c=>c.clientId===b.clientId);
-            let valid=false;
-            try{
-              const address=new URL(signal.url);
-              valid=address.protocol==='https:'&&!address.port&&!address.username&&!address.password&&
-                ((signal.platform==='olx'&&address.hostname==='chat.olx.com.br')||
-                 (signal.platform==='facebook'&&address.hostname==='www.facebook.com'&&/^\/marketplace\/inbox(?:\/|$)/.test(address.pathname)))&&
-                client?.marketplaceTabs?.some(t=>{try{const tab=new URL(t.url);return tab.origin===address.origin&&tab.pathname===address.pathname;}catch{return false;}});
-            }catch{}
-            if(valid)scheduleInboxPolls({store,config,worker,authorize:browserPolicy,onlyPlatform:signal.platform,trigger:'extension_push'});
+            if(!client?.marketplaceTabs?.some(t=>{try{
+              const tab=new URL(t.url);tab.search='';tab.hash='';
+              return inboxHintPlatform(tab.href)===platform;
+            }catch{return false;}}))return json(res,403,{error:'Aba de inbox não vinculada ao cliente.'});
+            const result=extensionBridge.ingestExtensionEvent(b);
+            const scheduled=result.ok===true&&result.hub?.accepted===true?scheduleInboxPolls({store,config,worker,authorize:browserPolicy,platformHint:platform}):[];
+            return json(res,200,{ok:true,scheduled:scheduled.length});
           }
-          return json(res, 200, security.redactSecrets(eventResult));
+          return json(res, 200, security.redactSecrets(extensionBridge.ingestExtensionEvent(b)));
         }
 
         if (route === '/api/extension/register-manifests') {
