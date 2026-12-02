@@ -178,7 +178,7 @@ jobs:
   core-linux:
     name: Core Linux (sem contas externas)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -215,7 +215,13 @@ jobs:
           set -euo pipefail
           export DESAPEGA_CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
           test -x "$DESAPEGA_CHROMIUM_PATH"
-          node scripts/test-phase1.mjs 2>&1 | tee qa-ci/integration.log
+          # Preserve the canonical selection and fail-closed summary gate, but stream TAP
+          # immediately so a slow or hung test is visible before the runner deadline.
+          node --input-type=module -e "import fs from 'node:fs'; import {selectTests} from './scripts/test-phase1.mjs'; for (const file of selectTests(fs.readdirSync('tests'))) console.log('tests/'+file)" > qa-ci/linux-test-files.txt
+          mapfile -t files < qa-ci/linux-test-files.txt
+          test "${#files[@]}" -gt 0
+          timeout --signal=TERM --kill-after=10s 30m node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" 2>&1 | tee qa-ci/integration.log
+          node --input-type=module -e "import fs from 'node:fs'; import {validateTapSummary} from './scripts/test-phase1.mjs'; const result=validateTapSummary(fs.readFileSync('qa-ci/integration.log','utf8'),0); console.log('PHASE1_TEST_GATE='+JSON.stringify(result)); if (!result.ok) process.exit(1)" | tee qa-ci/linux-gate.log
           npm run test:phase2 2>&1 | tee qa-ci/phase2.log
         shell: bash
       - uses: actions/upload-artifact@v4
