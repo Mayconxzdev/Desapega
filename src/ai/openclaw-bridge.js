@@ -92,7 +92,7 @@ export function buildOpenClawConfig({gatewayPort,gatewayToken,relay,workspace}){
  const url=new URL(relay.baseUrl);
  if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!validPort(Number(url.port))||url.pathname!=='/v1'||url.username||url.password||url.search||url.hash)throw TypeError('Invalid relay');
  return {gateway:{mode:'local',port:gatewayPort,bind:'loopback',auth:{mode:'token',token:gatewayToken,allowTailscale:false},tailscale:{mode:'off'},controlUi:{enabled:false},http:{endpoints:{chatCompletions:{enabled:true},responses:{enabled:false}}}},
-  models:{mode:'replace',providers:{desapega:{baseUrl:relay.baseUrl,apiKey:relay.apiKey,api:'openai-completions',models:[{id:MODEL,name:'Desapega Classification',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:32768,maxTokens:220}]}}},
+  models:{mode:'replace',providers:{desapega:{baseUrl:relay.baseUrl,apiKey:relay.apiKey,api:'openai-completions',models:[{id:MODEL,name:'Desapega Classification',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:32768,maxTokens:220,compat:{supportsTools:false}}]}}},
   agents:{ownership:'explicit',defaults:{workspace,systemAgent:{agentId:AGENT},authInheritance:{agentId:AGENT},sessionStore:{agentId:AGENT},model:{primary:'desapega/'+MODEL,fallbacks:[]},skipBootstrap:true,maxConcurrent:1,timeoutSeconds:30},entries:{[AGENT]:{workspace}}},
   cron:{enabled:false,triggers:{enabled:false}},tools:{deny:['*'],elevated:{enabled:false}},browser:{enabled:false},plugins:{enabled:false}};
 }
