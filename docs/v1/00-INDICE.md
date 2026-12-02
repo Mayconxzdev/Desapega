@@ -11,3 +11,10 @@ OpenClaw, OmniRoute, Action Hub, vigia, publicação sem rascunho, negociação 
 - [Preflight somente leitura OmniRoute](04-OMNIROUTE-PREFLIGHT.md)
 
 Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branch cloud-first, preservados sem habilitar efeitos comerciais ou compartilhar dados por padrão. Ainda requerem integração de runtime e teste físico.
+
+- [Conexão cloud e fundação](00-CLOUD-FIRST-FOUNDATION.md)
+- [Eficiência de inferência](01-INFERENCE-EFFICIENCY.md)
+- [Sinais de inbox](03-INBOX-HINT.md)
+- [Action Hub](25-ACTION-HUB.md)
+- [Vigia de inbox](26-VIGIA-DE-INBOX.md)
+- [Consolidação de branches](38-CONSOLIDACAO-BRANCHES.md)
