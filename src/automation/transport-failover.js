@@ -25,6 +25,7 @@ function failureCode(value) {
   const text = String(value?.message || value?.reason || '').slice(0,500);
   if (/captcha|cloudflare|turnstile|arkose|checkpoint|\b2fa\b|\bmfa\b|\bwaf\b|\b403\b|\b429\b|verifica(?:ç|c)[ãa]o de seguran[çc]a/i.test(text)) return 'external_restriction';
   if (/target closed|browser.*closed|browser.*crash|chromium.*crash/i.test(text)) return 'browser_crash';
+  if (/net::ERR_(?:NAME_NOT_RESOLVED|CONNECTION_RESET|CONNECTION_REFUSED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE)|\b(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED)\b/i.test(text)) return 'network_error';
   return code || 'unknown_failure';
 }
 function assessResult(result, validateResult) {
@@ -194,8 +195,11 @@ export class TransportFailoverOrchestrator {
       }
       const latencyMs = Math.max(0,this.clock()-startedAt);
       const success = assessment.kind === 'success';
-      attempted.push({transportId:transport.id,dependencyGroup:transport.dependencyGroup,ok:success,latencyMs,...(success?{}:{errorClass:assessment.code})});
-      this.capabilityRegistry?.recordOutcome(transport.id,{ok:success,latencyMs,...(success?{}:{errorClass:assessment.code})});
+      const pending = !readOnly && assessment.kind==='uncertain' && result?.transportAccepted===true && committed();
+      attempted.push({transportId:transport.id,dependencyGroup:transport.dependencyGroup,ok:success,latencyMs,...(pending?{accepted:true}:success?{}:{errorClass:assessment.code})});
+      // Accepted asynchronous imports are transport acknowledgements, never proof of publication.
+      if(!pending)this.capabilityRegistry?.recordOutcome(transport.id,{ok:success,latencyMs,...(success?{}:{errorClass:assessment.code})});
+      if(pending)return finish({ok:false,status:'awaiting_verification',requiresReconciliation:true,transportAccepted:true,selectedTransport:transport.id,selectedGroup:transport.dependencyGroup,failoverUsed:attempted.length>1},result);
       if (success) return finish({ok:true,selectedTransport:transport.id,selectedGroup:transport.dependencyGroup,failoverUsed:attempted.length>1},result);
       lastResult=result; lastError=error;
       if (assessment.kind === 'uncertain' || (!readOnly && committed())) {

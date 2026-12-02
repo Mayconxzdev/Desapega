@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import PQueue from 'p-queue';
+import {createScopedActionHub,createMcpHandler} from './action-hub.mjs';
 
 const KEY='runtime.agent-team.v1';
 const MAX_RECEIPTS=80;
@@ -90,11 +91,39 @@ export class AgentTeam {
       if(job)this.store.assertJobLease(job);
       const row=this.start(action,platform);
       try{
-        const result=await fn();
+        const context=job?this.jobContext(role,job):null;
+        const result=await fn(context);
         this.finish(row,'returned',result);
         return result;
       }catch(error){this.finish(row,'failed');throw error;}
     });
+  }
+  jobContext(role,job){
+    if(AGENT_ACTIONS[JOB_ACTIONS[job?.kind]]!==role)throw Error('action_hub_role_mismatch');
+    return this.#leasedContext(role,job,'running','leased-job',()=>this.store.assertJobLease(job));
+  }
+  reconciliationContext(job){
+    return this.#leasedContext('supervisor',job,'awaiting_verification','leased-reconciliation',()=>{
+      if(!this.store.reconciliationCurrent(job))throw Error('action_hub_scope_denied');
+    });
+  }
+  #leasedContext(role,job,expectedStatus,scope,assertScope){
+    const hub=createScopedActionHub({db:this.store.db,role,jobId:job.id,assertScope});
+    const handle=createMcpHandler(hub);
+    let sequence=0;
+    const request=(method,params={})=>{
+      const response=handle({jsonrpc:'2.0',id:++sequence,method,params});
+      if(response?.error||response?.result?.isError||!response?.result)throw Error('action_hub_scope_denied');
+      return response.result;
+    };
+    request('initialize',{protocolVersion:'2025-11-25'});
+    handle({jsonrpc:'2.0',method:'notifications/initialized'});
+    const tools=request('tools/list').tools.map(t=>t.name);
+    const read=name=>JSON.parse(request('tools/call',{name,arguments:{}}).content[0].text);
+    const task=read('task.status');
+    if(task.status!==expectedStatus||task.kind!==job.kind||task.platform!==job.platform||task.attempts!==job.attempts)
+      throw Error('action_hub_scope_mismatch');
+    return Object.freeze({scope,tools:Object.freeze(tools),read,task:Object.freeze(task)});
   }
   runJob(job,fn){
     const action=Object.hasOwn(JOB_ACTIONS,job?.kind)?JOB_ACTIONS[job.kind]:null;
@@ -125,7 +154,7 @@ export class AgentTeam {
   status(){
     const state=this.read();
     const actions=Object.keys(AGENT_ACTIONS);
-    return {scope:'native-core',openClaw:'lab_not_activated',commercialProof:false,
+    return {scope:'native-core',actionHub:'lease-scoped-read-only',openClaw:'lab_not_activated',commercialProof:false,
       telemetryFailures:this.telemetryFailures,roles:roles.map(role=>({
         role,concurrency:CONCURRENCY[role],running:this.queues.get(role).pending,queued:this.queues.get(role).size,
         actions:actions.filter(a=>AGENT_ACTIONS[a]===role).map(action=>({action,...(state.totals[action]??{started:0,returned:0,failed:0,interrupted:0})})),

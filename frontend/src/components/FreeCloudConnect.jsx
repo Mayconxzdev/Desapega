@@ -92,6 +92,6 @@ export function FreeCloudConnect({onChange}){
    </div>
    {status&&<div className="muted" role="status">{status.configured?'Chave salva':'Sem conexão'} · {status.dailyRequests??0}/{status.dailyLimit??45} solicitações locais hoje{Number.isInteger(status.health?.remaining)?' · '+status.health.remaining+' restantes informadas pelo provedor':''}</div>}
    {notice&&<div role="status">{notice}</div>}
-   <small className="muted">Cotas e modelos gratuitos podem mudar. Neste modo, o sistema não troca para um modelo pago. Leia as condições de privacidade do provedor antes de conectar.</small>
+   <small className="muted">Cotas e modelos gratuitos podem mudar. Neste modo, o sistema não troca para um modelo pago. Se houver um modelo local já qualificado, ele pode interpretar dúvidas quando a nuvem falhar; caso contrário, são usadas as regras locais. Leia as condições de privacidade do provedor antes de conectar.</small>
  </section>;
 }

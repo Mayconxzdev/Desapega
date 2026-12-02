@@ -98,6 +98,7 @@ async function main() {
   fs.copyFileSync(path.join(rootDir, 'src', 'automation', 'optional-observer-worker.py'), path.join(sidecarDir, 'optional-observer-worker.py'));
   fs.copyFileSync(path.join(rootDir, 'src', 'integrations', 'native-messaging-host.mjs'), path.join(sidecarDir, 'native-messaging-host.mjs'));
   fs.copyFileSync(path.join(rootDir, 'src', 'runtime', 'mcp-server.mjs'), path.join(sidecarDir, 'mcp-server.mjs'));
+  fs.copyFileSync(path.join(rootDir, 'src', 'runtime', 'action-hub.mjs'), path.join(sidecarDir, 'action-hub.mjs'));
   copyDirIfExists(
     path.join(rootDir, 'extensions', 'desapega-companion'),
     path.join(sidecarDir, 'extensions', 'desapega-companion'),

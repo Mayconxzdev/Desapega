@@ -12,7 +12,7 @@ import { InferenceGate } from './inference-gate.js';
 import { FreeGateway } from './free-gateway.js';
 import { FreeCloudGateway } from './free-cloud.js';
 import { OpenRouterOAuth } from './openrouter-oauth.js';
-import {buyerClassificationMessages} from './buyer-agent-contract.js';
+import {buyerClassificationMessages,cloudClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 const DEFAULT_MANAGED_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/v1';
@@ -273,7 +273,7 @@ export class AiRouter {
   }
   async restoreManagedRuntime() {
     const cfg=this._loadConfig();
-    if(os.totalmem()>=LOW_RAM_BYTES && ['auto','ollama'].includes(cfg.preferredMode) && cfg.ollamaUrl===DEFAULT_MANAGED_OLLAMA_ENDPOINT)await this.managedRuntime?.restore();
+    if(os.totalmem()>=LOW_RAM_BYTES && (['auto','ollama'].includes(cfg.preferredMode)||(cfg.preferredMode==='free-cloud'&&this._qualifiedLocalClassification(cfg))) && cfg.ollamaUrl===DEFAULT_MANAGED_OLLAMA_ENDPOINT)await this.managedRuntime?.restore();
   }
   async closeManagedRuntime(){this.freeCloudOAuth.cancel();await this.managedRuntime?.close();}
 
@@ -441,7 +441,7 @@ export class AiRouter {
       llamaCppModel: cfg.llamaCppModel || null,
       local: { ollama, lmstudio, llamacpp },
       configuredCloudProviders: Object.keys(cfg.keys),
-      freeCloud: this.freeCloud.status(),
+      freeCloud: {...this.freeCloud.status(),localFallbackQualified:Boolean(this._qualifiedLocalClassification(cfg,totalRamBytes))},
     };
   }
 
@@ -479,11 +479,68 @@ export class AiRouter {
     finally { this.registry.releaseSwapLock(token); permit(); }
   }
 
+  // Only the already qualified local model may classify a buyer when free cloud
+  // fails. It cannot mutate listings, invent terms, or route to a paid provider.
+  _qualifiedLocalClassification(cfg,totalRamBytes=os.totalmem()){
+    const verified=this.registry.getVerifiedModel();
+    const entry=verified&&this.registry.getModel(verified.modelId);
+    if(totalRamBytes<LOW_RAM_BYTES||verified?.state!=='ready'||verified.modelId!==this.registry.getActiveModelId()||
+      !entry||entry.canary===true||!entry.runtimeTags?.includes(verified.tag)||entry.revision!==verified.revision||
+      !isSha256Digest(normalizeDigest(verified.digest))||!isLoopbackEndpoint(cfg.ollamaUrl)||
+      (entry.minFreeMemoryMb||0)>Math.floor(os.freemem()/1048576))return null;
+    return {modelId:verified.modelId,tag:verified.tag,digest:normalizeDigest(verified.digest),revision:verified.revision};
+  }
+
+  async _classifyVerifiedLocal(messages,cfg,qualified,{signal,timeoutMs,totalRamBytes}){
+    if(!qualified||signal?.aborted)return null;
+    const matches=()=>{
+      const current=this._qualifiedLocalClassification(this._effectiveConfig(),totalRamBytes);
+      return current&&this._effectiveConfig().ollamaUrl===cfg.ollamaUrl&&
+        current.modelId===qualified.modelId&&current.tag===qualified.tag&&current.digest===qualified.digest&&current.revision===qualified.revision;
+    };
+    const inventoryMatches=async()=>{
+      if(signal.aborted||!matches())return false;
+      if(usesDefaultOllamaPort(cfg.ollamaUrl)&&await this.isManagedRuntimeOwned()!==true)return false;
+      const inventory=await this.modelProvisioner.inventory({signal});
+      return !signal.aborted&&Boolean(matches())&&inventory.available&&inventory.models.some(m=>m.tag===qualified.tag&&m.digest===qualified.digest);
+    };
+    try{
+      if(!await inventoryMatches())return null;
+      const managed=usesDefaultOllamaPort(cfg.ollamaUrl);
+      const managedFetcher=managed?this.managedRuntime?.fetch:null;
+      if(managed&&!managedFetcher)return null;
+      const result=managed
+        ? await callOllamaNative(cfg.ollamaUrl,qualified.tag,messages,timeoutMs,{strictIdentity:true,signal,fetcher:managedFetcher})
+        : await callOpenAiCompatible(cfg.ollamaUrl,qualified.tag,messages,null,timeoutMs,{strictIdentity:true,signal});
+      const text=parseBuyerCategory(result);
+      if(!text||!await inventoryMatches())return null;
+      return {provider:'ollama',model:qualified.tag,text,fallback:true,attempted:['free-cloud','ollama']};
+    }catch{return null;}
+  }
+
   async _chat(messages, opts = {}) {
     const cfg = this._effectiveConfig();
     if (cfg.preferredMode === 'free-cloud') {
-      if (!cfg.cloudOptIn || opts.requireVerifiedModel === true || (opts.provider && opts.provider !== 'free-cloud') || (opts.model && opts.model !== 'openrouter/free')) return deterministicChat(messages);
-      return (await this.freeCloud.chat(messages,opts)) || deterministicChat(messages);
+      if (opts.requireVerifiedModel===true||(opts.provider&&opts.provider!=='free-cloud')||(opts.model&&opts.model!=='openrouter/free'))return deterministicChat(messages);
+      const canonical=cloudClassificationRequest(messages);
+      if(!canonical||opts.signal?.aborted)return deterministicChat(messages);
+      const localAllowed=opts.allowVerifiedLocalFallback===true&&!opts.strictProvider&&!opts.model;
+      const qualified=localAllowed?this._qualifiedLocalClassification(cfg,opts.totalRamBytes):null;
+      const budget=Math.floor(Math.max(100,Math.min(15000,Number(opts.totalTimeoutMs)||Number(opts.timeoutMs)||12000)));
+      const started=Date.now();
+      const cloudBudget=Math.floor(Math.max(1,Math.min(Number(opts.timeoutMs)||budget,qualified?Math.ceil(budget*0.55):budget)));
+      if(cfg.cloudOptIn){
+        const cloud=await this.freeCloud.chat(canonical,{...opts,timeoutMs:cloudBudget});
+        if(cloud&&!opts.signal?.aborted&&this._effectiveConfig().cloudOptIn===true&&this._effectiveConfig().preferredMode==='free-cloud')return cloud;
+      }
+      const left=budget-(Date.now()-started);
+      if(qualified&&left>0&&!opts.signal?.aborted&&this._effectiveConfig().preferredMode==='free-cloud'){
+        const timeout=AbortSignal.timeout(left);
+        const signal=opts.signal?AbortSignal.any([opts.signal,timeout]):timeout;
+        const local=await this._classifyVerifiedLocal(canonical,cfg,qualified,{signal,timeoutMs:left,totalRamBytes:opts.totalRamBytes});
+        if(local&&!signal.aborted&&this._effectiveConfig().preferredMode==='free-cloud')return local;
+      }
+      return deterministicChat(messages);
     }
     if (cfg.cloudOptIn && opts.publicGatewayData === true && !opts.provider && !opts.model && !opts.requireVerifiedModel && !opts.strictProvider && cfg.preferredMode !== 'deterministic') {
       const gatewayResult = await this.freeGateway.chat(messages, { consent:true, publicData:true, timeoutMs:opts.timeoutMs });

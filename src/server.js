@@ -346,7 +346,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   };
 
   // Authorization comes from the local approved configuration, never from arbitrary job payload.
-  const runOperation = async (job, operation, input = {}) => {
+  const runOperation = async (job, operation, input = {}, additionalExecutors = {}) => {
     if(job.platform!=='lab'){
       const policy=browserPolicy(job.platform,operation);
       if(!policy.allowed)return {status:'assisted_required',blocked:true,reason:policy.reason,reasonCode:policy.reasonCode};
@@ -368,7 +368,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     // Keep one external-effect path. The Companion is currently qualified only
     // as an inbox observer here; form preparation is not a publication.
     if (job.platform === 'lab' || !engine.transportFailover) return executeBrowser();
-    const executors = {'playwright-browser':executeBrowser};
+    const executors = {'playwright-browser':executeBrowser,...additionalExecutors};
     if(operation==='readInbox' && extensionBridge.activeClients().length>0){
       executors['webextension-companion']=async()=>{
         if(!browserPolicy(job.platform,operation).allowed || !inboxJobCurrent(store,config,job))
@@ -388,7 +388,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       commitStarted:()=>Boolean(store.getJobCommit(job)),
     });
     if(record.ok)return record.result;
-    if(record.requiresReconciliation)return {...record.result,status:'awaiting_verification',verified:false,reason:'Efeito externo incerto; reconciliar antes de repetir.'};
+    if(record.requiresReconciliation)return {...record.result,status:'awaiting_verification',verified:false,reason:record.transportAccepted?record.result?.reason:'Efeito externo incerto; reconciliar antes de repetir.'};
     if(record.externalRestriction)return {...record.result,status:'assisted_required',blocked:true,reasonCode:record.errorClass,reason:record.result?.reason||'Verificação ou restrição da plataforma; ação preservada.'};
     if(record.result)return {...record.result,status:'assisted_required',verified:false,reasonCode:record.errorClass||'transport_result_unverified',reason:record.result.reason||'Resultado externo nao confirmado.'};
     if(record.error)throw record.error;
@@ -436,11 +436,22 @@ export function createApplication(config = appConfig(), deps = {}) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
       const beforeCommit=async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.beginJobCommit(job,{listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents});};
-      if(job.platform==='olx'&&config.livePublishingEnabled&&!browserPolicy('olx','publish').allowed&&store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes('uploadPhotos')){const apiResult=await olxTransport.publish(job,{product,draft,beforeCommit});if(apiResult!==null)return apiResult;}
-      // Browser fallback is allowed only before any API commit and under its own scoped policy.
+      const apiEligible=()=>job.platform==='olx'&&config.livePublishingEnabled&&
+        ['publish','uploadPhotos'].every(op=>store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes(op))&&olxTransport.canPublish(product,draft);
+      const executeApi=async()=>{
+        store.assertJobLease(job);
+        if(!apiEligible())return {status:'assisted_required',reason:'API OLX sem escopo ou metadados autorizados.',reasonCode:'permission_denied'};
+        return (await olxTransport.publish(job,{product,draft,beforeCommit}))??{ok:false,errorClass:'transport_unavailable'};
+      };
+      const apiReady=apiEligible();
+      if(job.platform==='olx')engine.capabilityRegistry?.updateHealth('olx-official-api',{health:apiReady?'degraded':'unavailable',qualificationScope:apiReady?'fixture':'disabled'});
       if(browserPolicy(job.platform,'publish').allowed){
-        return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit});
+        // Only explicit independent OAuth authorization, and only technical precommit failover.
+        // Security challenges, account identity failures and uncertain commits stop the chain.
+        return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit},
+          apiReady?{'olx-official-api':executeApi}:{});
       }
+      if(apiReady)return executeApi();
       return {status:'assisted_required',reason:'Nenhum transporte de publicação configurado para este aparelho.',handoff:buildAssistedHandoff(product,draft,job.platform)};
     },
     async syncInbox(job) {

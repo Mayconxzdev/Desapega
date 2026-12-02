@@ -45,3 +45,63 @@ test('receipts survive a new runtime and recovery records interruption without r
  assert.equal(resumed.status().commercialProof,false);
  await Promise.all([previous.close(),resumed.close()]);
 });
+
+test('real leased job receives scoped MCP context and cannot use it after the claim ends',async t=>{
+ const store=fixture(t),team=new AgentTeam({store});
+ store.addJob({kind:'sync-inbox',platform:'olx',idempotencyKey:'agent-mcp-fixture'});
+ const job=store.claimNextJob();
+ assert.ok(job);
+ let retained;
+ const outcome=await team.runJob(job,context=>{
+   retained=context;
+   assert.equal(context.scope,'leased-job');
+   assert.deepEqual(context.tools,['task.status','session.health']);
+   assert.deepEqual(context.task,{status:'running',kind:'sync-inbox',platform:'olx',attempts:1});
+   assert.equal(context.read('session.health').status,'disconnected');
+   assert.throws(()=>context.read('listing.status'),/scope_denied/);
+   assert.throws(()=>context.read('msg.send'),/scope_denied/);
+   store.setClaimedJobStatus(job,'completed');
+   return {status:'completed'};
+ });
+ assert.equal(outcome.status,'completed');
+ assert.throws(()=>retained.read('task.status'),/scope_denied/);
+ assert.equal(team.status().actionHub,'lease-scoped-read-only');
+ assert.equal(action(team,'vigia','inbox.sync').returned,1);
+ assert.ok(!JSON.stringify(team.status()).includes(job.leaseToken));
+ await team.close();
+});
+test('a queued agent cannot obtain MCP context for a superseded lease',async t=>{
+ const store=fixture(t),team=new AgentTeam({store});
+ store.addJob({kind:'sync-inbox',platform:'olx',idempotencyKey:'agent-mcp-stale'});
+ const job=store.claimNextJob();
+ const ctx=team.jobContext('vigia',job);
+ store.setClaimedJobStatus(job,'queued');
+ const next=store.claimNextJob();
+ assert.notEqual(next.leaseToken,job.leaseToken);
+ assert.throws(()=>ctx.read('task.status'),/scope_denied/);
+ await assert.rejects(team.runJob(job,()=>assert.fail('stale handler executed')));
+ await team.runJob(next,c=>{assert.equal(c.task.attempts,2);store.setClaimedJobStatus(next,'completed');});
+ await team.close();
+});
+
+test('supervisor MCP scope is bound to the reconciliation lease and never implies external proof',async t=>{
+ const store=fixture(t),team=new AgentTeam({store});
+ store.addJob({kind:'publish-listing',platform:'olx',idempotencyKey:'supervisor-mcp'});
+ const job=store.claimNextJob();
+ store.setClaimedJobStatus(job,'awaiting_verification');
+ const candidate=store.getJob(job.id);
+ assert.throws(()=>team.reconciliationContext(candidate),/scope_denied/);
+ const claim=store.claimReconciliation(candidate);
+ const context=team.reconciliationContext(claim);
+ assert.equal(context.scope,'leased-reconciliation');
+ assert.equal(context.task.status,'awaiting_verification');
+ assert.equal(context.read('listing.status').externalVerification,false);
+ assert.throws(()=>context.read('publish'),/scope_denied/);
+ store.releaseReconciliation(claim);
+ assert.throws(()=>context.read('task.status'),/scope_denied/);
+ const next=store.claimReconciliation(store.getJob(job.id));
+ assert.notEqual(next.leaseToken,claim.leaseToken);
+ assert.equal(team.reconciliationContext(next).task.status,'awaiting_verification');
+ store.releaseReconciliation(next);
+ await team.close();
+});

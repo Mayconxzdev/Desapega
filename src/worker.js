@@ -177,12 +177,15 @@ export class WorkerQueue {
       const renewal=setInterval(()=>{try{this.store.renewReconciliation(job);}catch{}},15000);renewal.unref?.();
       try{
       onProgress();
+      // Read-only MCP task scope is tied to the current reconciliation claim.
+      let actionContext=null;
+      try { if(this.agents)actionContext=this.agents.reconciliationContext(job); } catch { continue; }
       let alreadyDone = false;
       let confirmedAbsent = false;
       let externalUrl = null, messageExternalId = null;
       if (typeof this.handlers.verifyOperation === 'function') {
         try {
-          const check = await this.handlers.verifyOperation(job, { store: this.store });
+          const check = await this.handlers.verifyOperation(job, { store: this.store, actionContext });
           alreadyDone = check?.verified === true;
           confirmedAbsent = check?.confirmedAbsent === true && !alreadyDone;
           externalUrl = check?.externalUrl || null;

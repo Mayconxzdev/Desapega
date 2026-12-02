@@ -4,3 +4,7 @@
 - Histórico recente de respostas confirmadas passa a orientar variação de frase, sem encaminhar histórico à API. Os registros não confirmados não entram nessa seleção.
 - O fechamento do aplicativo cancela autorização OAuth pendente.
 - Nenhuma operação comercial externa foi homologada neste incremento.
+
+## Fallback híbrido qualificado (02/12/2026)
+
+No atendimento compatível, a classificação gratuita pode degradar para modelo local previamente qualificado e depois para regras determinísticas. Não há escalonamento para serviços pagos. Inventário, digest, revisão, RAM e prazo são revalidados. Veja [contratos e evidências](40-INTEGRACAO-LEASE-E-FALLBACK.md).
