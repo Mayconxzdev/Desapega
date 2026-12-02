@@ -30,7 +30,7 @@ const wizard=true,background=true;test('fact confirmation after external acknowl
   const policy=createMarketplaceAutomationPolicy({config,store});
   for(const id of ['olx','facebook']){
    const statePath=path.join(dataDir,'sessions',id+'.state.enc');
-   fs.writeFileSync(statePath,security.encryptSecret(JSON.stringify({cookies:[],origins:[]}),{dataDir}));
+   fs.writeFileSync(statePath,security.encryptSecret(JSON.stringify({cookies:[],origins:[]}),{dataDir,forceFallback:true}));
    const account=store.upsertAccount({platform:id,status:'connected',session:{storageStatePath:statePath}});
    grants.push({platform:id,transport:'browser',accountId:account.id,sessionDigest:browserSessionDigest(dataDir,id),permissionReference:'SYNTHETIC INTERCEPTED TEST ONLY',expiresAt:new Date(Date.now()+3600000).toISOString(),operations:ops});
    const p=getPlatform(id),details=p.publishUrl+'?step=details',listing=id==='facebook'?'https://www.facebook.com/marketplace/item/123456789':'https://www.olx.com.br/d/celular-123456789';

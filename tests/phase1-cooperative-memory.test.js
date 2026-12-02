@@ -20,6 +20,17 @@ test('cooperative read-only observers run concurrently and reject conflicting ca
  const conflict=await c.resolve([{id:'one',tier:1,resolve:async()=>candidate('a')},{id:'two',tier:1,resolve:async()=>candidate('b')}],{platform:'lab',kind:'fill',cooperative:true,identify:async r=>r.key});
  assert.equal(conflict,null);
 });
+function assertMemoryHasNoParameterValues(rows,values){
+ const expected=['input','key','kind','label','revision','state','verifiedAt'];
+ for(const row of rows){
+  assert.deepEqual(Object.keys(row).sort(),expected);
+  assert.match(row.key,/^[a-f0-9]{64}$/);
+  assert.equal(row.input,'price');assert.equal(row.kind,'fill');
+  assert.ok(['Price','Preço'].includes(row.label));
+  assert.ok(Number.isFinite(row.verifiedAt)&&Number.isSafeInteger(row.revision));
+  for(const value of values)assert.ok(![row.input,row.kind,row.label,row.state].includes(String(value)));
+ }
+}
 test('verified replay learns a field across sessions, with parameter values excluded and drift rejected',async()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-shared-memory-'));
  let store,browser;
@@ -34,7 +45,7 @@ test('verified replay learns a field across sessions, with parameter values excl
   await replaySteps(page,{platform:'lab',steps:[step],params:{price:1900},engine});
   assert.equal(await page.locator('#a').inputValue(),'1900');
   const entries=store.getSetting('automation.shared-fields.v1',[]);
-  assert.equal(entries.length,1);assert.equal(JSON.stringify(entries).includes('1900'),false);
+  assert.equal(entries.length,1);assertMemoryHasNoParameterValues(entries,[1900]);
   const stats=engine.recoveryCoordinator.snapshot();assert.ok(stats.filter(x=>x.successes>0).length>=2,JSON.stringify(stats));
   store.close();store=new Store(dir);
   const e2=new HybridAutomationEngine({config:{dataDir:dir},store});
@@ -53,7 +64,7 @@ test('verified replay learns a field across sessions, with parameter values excl
   await replaySteps(page,{platform:'lab',steps:[{kind:'fill',input:'price',selector:{css:'#old'}}],params:{price:1600},engine:e2});
   const history=store.getSetting('automation.shared-fields.v1',[]);
   assert.deepEqual(history.map(x=>[x.revision,x.state]),[[1,'quarantined'],[2,'qualified']]);
-  assert.equal(JSON.stringify(history).includes('1600'),false);
+  assertMemoryHasNoParameterValues(history,[1900,1750,1600]);
   assert.deepEqual(e2.sharedFieldMemory.status(),{qualified:1,quarantined:1,superseded:0});
  }finally{await browser?.close();store?.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
