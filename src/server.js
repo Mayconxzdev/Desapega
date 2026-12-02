@@ -862,6 +862,7 @@ export function createApplication(config = appConfig(), deps = {}) {
 
         // IA e Backups
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
+        if (route === '/api/ai/gateway/status') return json(res,200,aiRouter.freeGateway?.status(store.getSetting('ai.config',{})?.cloudOptIn===true) ?? {configured:false});
         if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
           const status = await aiRouter.getStatus({ skipProbes: true });

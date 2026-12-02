@@ -9,6 +9,7 @@ import { encryptSecret, decryptSecret } from '../security.js';
 import { ModelRegistry } from './model-registry.js';
 import { EvalEngine } from './eval-engine.js';
 import { InferenceGate } from './inference-gate.js';
+import { FreeGateway } from './free-gateway.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
 const DEFAULT_MANAGED_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434/v1';
@@ -237,6 +238,7 @@ async function callAnthropic(apiKey, model, messages, timeoutMs = 15000) {
 export class AiRouter {
   constructor({ store = null, dataDir = null, registry = null, evalEngine = null } = {}) {
     this.store = store;
+    this.freeGateway = new FreeGateway({ store });
     this.dataDir = dataDir || store?.dataDir || null;
     this.registry = registry || new ModelRegistry({ store });
     this.evalEngine = evalEngine || new EvalEngine();
@@ -397,6 +399,7 @@ export class AiRouter {
       activeProvider,
       activeMode: activeProvider,
       cloudOptIn: cfg.cloudOptIn,
+      freeGateway: this.freeGateway.status(cfg.cloudOptIn),
       recommendedLocalModel: this.registry.selectCandidate({ totalMemoryMb: Math.floor(totalRamBytes / (1024 * 1024)) }),
       activeModelId: this.registry.getActiveModelId(),
       lowRamDevice: totalRamBytes < LOW_RAM_BYTES,
@@ -448,6 +451,10 @@ export class AiRouter {
 
   async _chat(messages, opts = {}) {
     const cfg = this._effectiveConfig();
+    if (cfg.cloudOptIn && opts.publicGatewayData === true && !opts.requireVerifiedModel && !opts.strictProvider && cfg.preferredMode !== 'deterministic') {
+      const gatewayResult = await this.freeGateway.chat(messages, { consent:true, publicData:true, timeoutMs:opts.timeoutMs });
+      if (gatewayResult) return gatewayResult;
+    }
     const totalRamBytes = opts.totalRamBytes ?? os.totalmem();
     const skipProbes = opts.skipProbes ?? false;
     let verifiedModelForRequest=null;

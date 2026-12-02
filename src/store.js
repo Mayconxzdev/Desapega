@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { applyV7Migration } from './core/migration-v7.js';
 import { now, uid, safeJsonParse } from './utils.js';
 import { validateProduct } from './policy.js';
 import { getPlatform } from './platforms/registry.js';
 import { encryptSecret, decryptSecret, redactSecrets } from './security.js';
 import { createOperation, createCapability, createDomainEvent, OPERATION_STATUSES } from './contracts.js';
 
-const CURRENT_SCHEMA_VERSION = 6;
+const CURRENT_SCHEMA_VERSION = 7;
 const EXTERNAL_JOB_KINDS=new Set(['publish-listing','reply-buyer','update-listing','edit-listing']);
 function validLeaseTime(at,ms){return Number.isSafeInteger(at)&&at>=0&&Number.isSafeInteger(ms)&&ms>=1000&&ms<=600000&&Number.isSafeInteger(at+ms);}
 const READY_DEPENDENCIES="NOT EXISTS (SELECT 1 FROM job_dependencies d LEFT JOIN jobs parent ON parent.id=d.depends_on_job_id WHERE d.job_id=jobs.id AND (parent.id IS NULL OR parent.status<>d.required_status))";
@@ -505,7 +506,7 @@ export class Store {
 
     if (!memory) fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(this.dbPath);
-    this._runMigrations();
+    try { this._runMigrations(); } catch (error) { this.db.close(); throw error; }
   }
 
   _runMigrations() {
@@ -575,6 +576,7 @@ export class Store {
       if(!cols.some(c=>c.name==='lease_expires_at'))this.db.exec('ALTER TABLE jobs ADD COLUMN lease_expires_at INTEGER NOT NULL DEFAULT 0');
       this.db.prepare('INSERT OR IGNORE INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)').run(6,'job_attempt_leases',now());
     });
+    applyV7Migration(this, { backupExisting: applied.has(6) && !applied.has(7) });
   }
 
   /**
