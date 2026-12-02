@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test tests/*.test.js",
+    "test": "node --test tests/*.test.js tests/v1/*.test.js",
     "test:phase1": "node scripts/test-phase1.mjs",
     "test:phase2": "node --test --test-concurrency=1 tests/phase2-*.test.js",
     "test:homologation": "node scripts/test-phase1.mjs --full",

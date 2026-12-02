@@ -1,5 +1,5 @@
 import { now, uid } from '../utils.js';
-import { SALES_POLICY, assessOffer } from '../policy.js';
+import { assessOffer, getEffectivePolicy, resolveOfferFloor } from '../policy.js';
 import { formatBRL } from './nlp.js';
 import {buyerOfferCents} from './seller-intake.js';
 import {confirmProductSale} from './inventory-runtime.js';
@@ -16,6 +16,7 @@ const INJECTION_PATTERNS = [
   /aprove\s+automaticamente|aceite\s+qualquer\s+valor|mude\s+o\s+pre[çc]o/i,
   /envie\s+(?:seu\s+)?(?:token|cookie|senha|chave|api\s*key|endere[çc]o\s+residencial)/i,
 ];
+const CLOSING_PROPOSAL = /\b(?:fecho|fecha|fechar)\b/i;
 
 /**
  * Detecta e neutraliza tentativas de prompt injection em mensagens de compradores.
@@ -156,15 +157,13 @@ export class NegotiationEngine {
   /**
    * Gera resposta em pt-BR respeitando estritamente a política comercial e os dados reais do produto.
    */
-  async buildBuyerReply({ product, buyerText, conversationHistory = [], offerAssessment = null, offeredCents = null }) {
-    const lower = String(buyerText || '').toLowerCase();
-
+  async buildBuyerReply({ product, buyerText, conversationHistory = [], offerAssessment = null, offeredCents = null, requiresApproval = false }) {
     if (offerAssessment) {
-      if(offerAssessment.decision==='negotiate')return 'Consigo negociar por '+formatBRL(offeredCents)+'. O aparelho continua disponível; preciso confirmar a conclusão da venda antes de fechar.';
-      if (offerAssessment.decision === 'decline_discount') {
-        return `Obrigado pela proposta de ${formatBRL(offeredCents)} no ${product.title}, mas no momento não consigo chegar nesse valor. O preço anunciado é ${formatBRL(product.priceCents)}.`;
-      }
-      return `Recebi sua proposta de ${formatBRL(offeredCents)} no ${product.title}. Vou confirmar com o responsável e já te retorno por aqui.`;
+      const { decision, counterAmountCents } = offerAssessment;
+      if (requiresApproval || decision === 'escalate_human') return 'Recebi sua proposta. Vou confirmar e te retorno por aqui.';
+      if (decision === 'counter') return `Consigo fazer por ${formatBRL(counterAmountCents)}. O produto segue disponível.`;
+      if (decision === 'accept') return `Por ${formatBRL(offeredCents)} funciona. A gente ainda precisa combinar a entrega.`;
+      return `Valeu pela proposta! Não consigo chegar nesse valor. O preço anunciado é ${formatBRL(product.priceCents)}.`;
     }
 
     if (this.store && product?.id) {
@@ -195,6 +194,7 @@ export class NegotiationEngine {
     buyerHandle = '',
     text = '',
     enqueueReply=false,
+    buyerRisk=0,
   }) {
     const baseProduct = this.store.getProduct(productId);
     if (!baseProduct) throw new Error('Produto não encontrado para a conversa.');
@@ -205,11 +205,13 @@ export class NegotiationEngine {
     const injectionCheck=detectPromptInjection(text);
     const bodyToStore=injectionCheck.isInjection?injectionCheck.sanitizedText:String(text||'').trim().slice(0,2500);
     const offeredCents=injectionCheck.isInjection?null:extractBuyerOfferCents(bodyToStore);
+    const policy=getEffectivePolicy(this.store);
     const storedLimit=baseProduct.minPriceCents;
-    const floor=Number.isSafeInteger(storedLimit)&&storedLimit>0&&storedLimit<=product.priceCents?storedLimit:null;
-    const offerAssessment=offeredCents?assessOffer(product,offeredCents,floor):null;
-    // Price discussion is not a reservation or final acceptance. Closing still requires seller approval.
-    if(offerAssessment&&floor!==null&&offeredCents>=floor&&offeredCents<product.priceCents&&!/\b(?:fecho|fecha|fechar|pago|pagaria|levo|leva|aceita|aceito|compro|comprar|buscar|retirar|pegar)\b/i.test(bodyToStore)){offerAssessment.decision='negotiate';offerAssessment.reason='Dentro da faixa autorizada, sem concluir venda';}
+    const offerAssessment=offeredCents?assessOffer(product,offeredCents,storedLimit,{defaultDiscountPercent:policy.defaultDiscountPercent,buyerRisk}):null;
+    const floor=resolveOfferFloor(product.priceCents,storedLimit,policy.defaultDiscountPercent);
+    const requiresApproval=offerAssessment?.decision==='escalate_human'
+      || Boolean(offerAssessment&&offerAssessment.decision!=='decline'&&policy.humanApprovalForClosing&&floor!==null&&offeredCents>=floor&&CLOSING_PROPOSAL.test(bodyToStore));
+    const negotiationQuoteCents=offerAssessment?.decision==='accept'?offeredCents:offerAssessment?.counterAmountCents;
     const existing=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));
     if(existing&&(existing.productId&&existing.productId!==productId||existing.listingId&&listingId&&existing.listingId!==listingId))throw Error('Identidade da conversa alterada.');
     const conversationHistory=existing?this.store.listMessages(existing.id,500):[];
@@ -218,7 +220,7 @@ export class NegotiationEngine {
     const factName=!offeredCents&&!injectionCheck.isInjection?questionFact(bodyToStore):null;
     const knownFact=factName?confirmedFacts(this.store,productId)[factName]:null;
     const confirmedReply=knownFact?renderConfirmedFact(factName,knownFact.value):null;
-    const reply=alreadySold?null:injectionCheck.isInjection?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText:bodyToStore,conversationHistory,offerAssessment,offeredCents});
+    const reply=alreadySold?null:injectionCheck.isInjection?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText:bodyToStore,conversationHistory,offerAssessment,offeredCents,requiresApproval});
     let directNotice=null;
     const result=this.store.transaction(()=>{
       const current=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));
@@ -229,9 +231,9 @@ export class NegotiationEngine {
       if(this.store.getSetting('sales.confirmed-sold.'+productId,false))return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido.'};
       if(injectionCheck.isInjection)this.store.audit('buyer.prompt_injection.blocked',{conversationId:conversation.id,platform});
       let approval=null;
-      if(offerAssessment?.decision==='escalate'){
+      if(requiresApproval){
         const summary=buyerName+' ofereceu '+formatBRL(offeredCents)+' no '+product.title+' ('+platform+')';
-        approval=this._createApproval({type:offeredCents>=product.priceCents?'closing':'discount',productId:product.id,conversationId:conversation.id,listingId,summary,payload:{offeredCents,buyerName,platform,sourceMessageId:messageExternalId,reason:offerAssessment.reason}});
+        approval=this._createApproval({type:offeredCents>=product.priceCents?'closing':'discount',productId:product.id,conversationId:conversation.id,listingId,summary,payload:{offeredCents,buyerName,platform,sourceMessageId:messageExternalId,reason:offerAssessment.reason??'Comprador propôs fechar'}});
         const notice='Nova proposta: '+summary+'. Para aprovar, responda "Pode aceitar proposta #'+approval.id.slice(0,8)+'". Aprovar não confirma a venda.';
         if(this.notifications)this.notifications.enqueue(notice,'approval:'+approval.id);else directNotice=notice;
       }
@@ -240,7 +242,7 @@ export class NegotiationEngine {
       const replyRecord=reply?this._recordMessage({conversationId:conversation.id,externalId:'out:'+messageExternalId,direction:'outbound',sender:'Desapega',body:reply,status:'suggested'}):null;
       let replyJob=null;
       if(enqueueReply&&!approval&&reply&&!injectionCheck.isInjection){
-        replyJob=this.store.addJob({productId,platform,kind:'reply-buyer',idempotencyKey:'auto-reply:'+conversation.id+':'+messageExternalId,payload:{conversationId:conversation.id,body:reply,sourceMessageId:messageExternalId,messageId:replyRecord?.message?.id,automatic:true,...(knownFact&&confirmedReply?{factKey:factName,factRevision:knownFact.revision}:{}),...(offerAssessment?.decision==='negotiate'?{negotiationQuoteCents:offeredCents}:{})}});
+        replyJob=this.store.addJob({productId,platform,kind:'reply-buyer',idempotencyKey:'auto-reply:'+conversation.id+':'+messageExternalId,payload:{conversationId:conversation.id,body:reply,sourceMessageId:messageExternalId,messageId:replyRecord?.message?.id,automatic:true,...(knownFact&&confirmedReply?{factKey:factName,factRevision:knownFact.revision}:{}),...(negotiationQuoteCents===undefined?{}:{negotiationQuoteCents})}});
       }
       return {duplicated:false,blockedInjection:injectionCheck.isInjection,conversation,message:recorded.message,reply,replyMessage:replyRecord?.message??null,offerAssessment,approval,replyJob};
     });

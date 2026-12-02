@@ -83,3 +83,31 @@ test('autonomy API refuses client-supplied proof and cannot promote unqualified 
   assert.equal(app.store.getSetting('autonomy.level','A0'),'A0');
  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('worker sends a configured counter and blocks a queued quote after discount changes',async()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'desapega-http-offer-'));
+ const sent=[];
+ const app=createApplication(appConfig({port:0,dataDir:dir,disableBackgroundWorker:true,disableAutoRestore:true}),{
+  getAdapter:platform=>({async runAuthenticatedOperation(operation,{text,beforeCommit}){
+   assert.equal(platform,'lab');assert.equal(operation,'sendMessage');
+   await beforeCommit();sent.push(text);
+   return {status:'sent',verified:true,messageExternalId:'fixture-sent'};
+  }})
+ });
+ try{
+  const product=app.store.addProduct({title:'iPhone 13',price:1900});
+  app.store.setSetting('commercial_rules_json',JSON.stringify({defaultDiscountPercent:10}));
+  const offer=id=>app.negotiation.processIncomingBuyerMessage({platform:'lab',conversationExternalId:'thread-'+id,messageExternalId:'offer-'+id,productId:product.id,text:'Faz R$ 1.600?',enqueueReply:true});
+  const current=await offer('current');
+  assert.equal(current.replyJob?.payload.negotiationQuoteCents,172000);
+  await app.worker.processAll();
+  assert.equal(app.store.getJob(current.replyJob.id).status,'completed');
+  assert.equal(sent.length,1);assert.match(sent[0],/1\.720,00/);
+  const stale=await offer('stale');
+  app.store.setSetting('sales.rules',{defaultDiscountPercent:5});
+  await app.worker.processAll();
+  assert.equal(app.store.getJob(stale.replyJob.id).status,'needs_attention');
+  assert.equal(sent.length,1);
+  assert.equal(app.store.getJobCommit(app.store.getJob(stale.replyJob.id)),null);
+ }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
+});

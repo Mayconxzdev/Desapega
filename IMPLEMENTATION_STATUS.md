@@ -1,3 +1,9 @@
+# W2 — negociação verificada em QA
+
+O motor de ofertas toma decisões de aceite, contraproposta, recusa e revisão. A configuração de 10% funciona em produto sem piso próprio, inclusive nos dados legados. O envio revalida a faixa, o preço publicado e a mensagem de origem. Uma revisão de risco não autoriza aprovar valor abaixo do piso. A matriz de 14 casos e os testes focados passaram (45/45, incluindo envio sintético e invalidação por mudança de desconto). O motor aceita um sinal de risco quando fornecido pelo chamador. O inbox atual não produz esse sinal.
+
+Em 02/12/2026, `npm run qualify:autonomy` aprovou **533/533** testes em 141 arquivos, com zero falhas, cancelamentos ou skips. Python e Rust/MSVC passaram 3/3 cada. Auditorias npm de produção registraram zero vulnerabilidades nas duas árvores. O sidecar atualizado passou smoke de HTTP, UI e MCP e importou o artefato de evidência no banco isolado. Revisão SHA-256 `16b258208ae8136cc94f2f69a24b4d7e12a8f0eaaadf526141a1ac83c03ba505`. As respostas do W2 foram verificadas com dados sintéticos.
+
 # W1 — autonomia verificada em QA
 
 A máquina A0–A4 qualifica a revisão por evidências locais, expõe status e promoção em rotas autenticadas e registra rebaixamentos. A revisão independente reproduziu a contagem incompleta de efeitos incertos, o início prematuro da janela limpa e o rebaixamento na restauração de canais. A revisão atual registra transições incertas na mesma transação do job, conta tentativas únicas e inicia a janela na primeira observação limpa. As evidências comerciais foram vinculadas às referências das sessões verificadas.

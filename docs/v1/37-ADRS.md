@@ -12,3 +12,4 @@
 
 - W1: autonomia ampliada depende de evidências vinculadas à revisão e janela limpa observada. O gate não substitui permissão externa, decisão comercial nem prova de efeito; fixture não é conta real.
 - W1: conforme DESAPEGA §2, a qualificação é da operação configurada. Por isso, as provas comerciais acompanham as sessões verificadas. Uma indisponibilidade de canal suspende o uso ampliado enquanto a prontidão volta a ser observada. Uma troca de sessão invalida a prova dessa operação.
+- W2: conforme DESAPEGA §2 e R5, a oferta abaixo do piso explícito é recusada. O desconto padrão autoriza uma contraproposta quando o produto não tem piso próprio. O valor arredondado fica na faixa autorizada e evita repetir o piso privado. Uma oferta próxima do preço pode receber aceite comercial quando o arredondamento não melhora a oferta. A proposta explícita de fechamento segue pela confirmação existente enquanto o reconhecimento de venda é tratado em W3.

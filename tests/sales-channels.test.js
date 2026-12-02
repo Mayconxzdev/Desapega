@@ -287,7 +287,7 @@ test('NegotiationEngine: deduplicação, proteção contra prompt injection, ofe
     });
     assert.equal(offer1.duplicated, false);
     assert.ok(offer1.approval);
-    assert.equal(offer1.offerAssessment.decision, 'escalate');
+    assert.equal(offer1.offerAssessment.decision, 'escalate_human');
 
     // Mensagem duplicada não gera nova aprovação
     const offerDup = await engine.processIncomingBuyerMessage({

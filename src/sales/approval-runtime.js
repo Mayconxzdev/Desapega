@@ -1,6 +1,18 @@
 // All seller channels and the desktop UI share the same atomic approval path.
 const money=cents=>'R$ '+(cents/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const offerTypes=new Set(['closing','discount']);
+
+function offerAmountAllowed(store,productId,conversation,amount,{counter=false}={}){
+ const product=store.getProduct(productId);
+ if(!product||!Number.isSafeInteger(amount)||amount<=0)return false;
+ const floor=product.minPriceCents;
+ if(Number.isSafeInteger(floor)&&amount<floor)return false;
+ if(!counter)return true;
+ const listing=conversation.listingId?store.getListing(conversation.listingId):null;
+ const publicPrice=listing?.data?.priceCents??product.priceCents;
+ return amount<=publicPrice&&amount<=product.priceCents&&(amount!==floor||amount===publicPrice);
+}
+
 export function decideOffer(store,id,{status,note=null,channel='ui',counterCents=null}={}){
  if(counterCents!==null&&(!Number.isSafeInteger(counterCents)||counterCents<=0||status!=='rejected'))throw Error('Contraproposta inválida.');
  if(!['approved','rejected','expired'].includes(status))throw Error('Decisão inválida.');
@@ -23,7 +35,8 @@ export function decideOffer(store,id,{status,note=null,channel='ui',counterCents
    const latest=store.listMessages(conversationId,500).filter(m=>m.direction==='inbound').at(-1);
    if(!latest||latest.externalId!==source)throw Error('Há mensagem mais recente; confira a proposta antes de decidir.');
   }
-  if(counterCents!==null){const product=store.getProduct(productId);if(!product||!conv||counterCents>product.priceCents||Number.isSafeInteger(product.minPriceCents)&&counterCents<product.minPriceCents)throw Error('Contraproposta fora da faixa autorizada.');}
+  if(conv&&status==='approved'&&!offerAmountAllowed(store,productId,conv,payload.offeredCents))throw Error('Proposta fora da faixa autorizada.');
+  if(counterCents!==null&&(!conv||!offerAmountAllowed(store,productId,conv,counterCents,{counter:true})))throw Error('Contraproposta fora da faixa autorizada.');
   const resolved=store.resolveApproval(id,{status,decisionNote:note});
   const queuedJobs=[];
   if(conv&&platform){
@@ -62,6 +75,7 @@ export function approvalReplyCurrent(store,job){
  const latest=store.listMessages(conv.id,500).filter(m=>m.direction==='inbound').at(-1);
  if(latest?.externalId!==p.sourceMessageId)return false;
  const counter=p.sellerCounterCents??null;
- if(counter!==null&&(a.status!=='rejected'||!Number.isSafeInteger(counter)||counter<=0))return false;
+ if(counter!==null&&(a.status!=='rejected'||!offerAmountAllowed(store,job.productId,conv,counter,{counter:true})))return false;
+ if(a.status==='approved'&&!offerAmountAllowed(store,job.productId,conv,original.offeredCents))return false;
  return p.body===decisionBody(a.status,counter);
 }
