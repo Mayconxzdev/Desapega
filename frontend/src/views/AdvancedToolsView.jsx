@@ -471,6 +471,22 @@ export function AdvancedToolsView({ data, onRefresh }) {
               </div>
             </div>
 
+            {coopStatus.agentTeam && (
+              <section className="stack" aria-label="Equipe cooperativa">
+                <strong>Equipe cooperativa de 7 agentes</strong>
+                <div className="muted" style={{fontSize:12}}>Coordenação nativa integrada ao núcleo. OpenClaw permanece em laboratório; atividade local não comprova publicação comercial.</div>
+                <div className="grid-3">
+                  {coopStatus.agentTeam.roles.map(role => (
+                    <div className="card" key={role.role} style={{padding:12}}>
+                      <strong style={{textTransform:'capitalize'}}>{role.role}</strong>
+                      <div className="muted" style={{fontSize:12}}>{role.running} em execução · {role.queued} na fila</div>
+                      <div style={{fontSize:12,marginTop:6}}>{role.actions.reduce((n,a)=>n+a.returned,0)} retornos · {role.actions.reduce((n,a)=>n+a.failed+a.interrupted,0)} falhas/interrupções</div>
+                    </div>
+                  ))}
+                </div>
+                {coopStatus.agentTeam.lastAudit && <div className="muted" style={{fontSize:12}}>Auditoria local: {coopStatus.agentTeam.lastAudit.jobsAwaitingVerification} tarefas aguardando verificação · {coopStatus.agentTeam.lastAudit.jobsNeedingAttention} exigem atenção · {coopStatus.agentTeam.lastAudit.listingsMissingExternalIdentity} anúncios sem identidade externa.</div>}
+              </section>
+            )}
             {coopStatus.rankedByTask && typeof coopStatus.rankedByTask === 'object' ? (
               <div className="stack" style={{ gap: 8 }}>
                 <strong>Ranking do Capability Router por classe de tarefa</strong>

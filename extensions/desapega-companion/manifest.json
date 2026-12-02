@@ -13,7 +13,8 @@
     "http://127.0.0.1/*",
     "http://localhost/*",
     "https://www.olx.com.br/*",
-    "https://www.facebook.com/*"
+    "https://www.facebook.com/*",
+    "https://chat.olx.com.br/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -29,7 +30,8 @@
         "http://127.0.0.1/*",
         "http://localhost/*",
         "https://www.olx.com.br/*",
-        "https://www.facebook.com/marketplace/*"
+        "https://www.facebook.com/marketplace/*",
+        "https://chat.olx.com.br/*"
       ],
       "js": [
         "content.js"

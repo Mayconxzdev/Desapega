@@ -14,10 +14,13 @@ export function inboxJobCurrent(store,config,job){
  const current=scope(store,config,job.platform);
  return Boolean(current&&current.accountId===job.payload.accountId&&current.sessionDigest===job.payload.sessionDigest&&hasActiveInventory(store,job.platform));
 }
-export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}){
+export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),onlyPlatform=null,trigger='poll',platformHint=null}){
  if(!config.livePublishingEnabled||worker.isPaused()||!Number.isSafeInteger(at))return [];
+ if(platformHint!==null){if(!PLATFORMS.includes(platformHint)||onlyPlatform!==null&&onlyPlatform!==platformHint)return [];onlyPlatform=platformHint;trigger='extension_hint';}
+ const wake=['extension_push','extension_hint','mobile_notification','email_intake'].includes(trigger);
  const created=[];
  for(const platform of PLATFORMS){
+  if(onlyPlatform!==null&&platform!==onlyPlatform)continue;
   try{
    store.transaction(()=>{
     const current=scope(store,config,platform);
@@ -31,11 +34,12 @@ export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}
     const previous=remaining.find(j=>j.payload?.scheduled===true&&j.payload.accountId===current.accountId&&j.payload.sessionDigest===current.sessionDigest&&j.status!=='cancelled');
     // A missing/ambiguous inbox isn't evidence of success. Avoid a tight loop on
     // structural failures, while allowing the other platform to keep working.
-    const interval=Math.max(1000,config.syncInboxIntervalMs||45000);
+    const interval=wake?10000:Math.max(1000,config.syncInboxIntervalMs||45000);
+    if(wake&&previous&&at-Date.parse(previous.updatedAt)<10000)return;
     if(previous&&previous.status!=='completed'&&at-Date.parse(previous.updatedAt)<Math.max(60000,interval*4))return;
     const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/interval);
     if(store.getJobByIdempotencyKey(key))return;
-    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current}}));
+    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current,trigger:wake?trigger:'poll'}}));
    });
   }catch(error){
    // One platform's local failure must not prevent the other's schedule.

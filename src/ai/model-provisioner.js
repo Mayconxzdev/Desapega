@@ -42,12 +42,12 @@ export class LocalModelProvisioner {
     this.active = null; this.last = null; this.progress=null;
   }
   status() { return { active: this.active?.modelId ?? null, progress:this.progress, last: this.last || this.store?.getSetting('ai.provision.last', null) || null }; }
-  async request(path, { method = 'GET', body, timeout = 5000, streamResponse=false } = {}) {
+  async request(path, { method = 'GET', body, timeout = 5000, streamResponse=false, signal=null } = {}) {
     const url = new URL(path, localOrigin(this.endpoint()));
     const managedOllamaPort=['127.0.0.1','localhost','[::1]'].includes(url.hostname)&&['11434','11435'].includes(url.port);
     if(managedOllamaPort&&!this.managedFetcher)throw new Error('Transporte do runtime gerenciado indisponível.');
     const fetcher=managedOllamaPort?this.managedFetcher:this.fetcher;
-    const response = await fetcher(url, { method, redirect: 'error', signal: AbortSignal.timeout(timeout), ...(streamResponse?{streamResponse:true}:{}), ...(body ? { headers: {'content-type':'application/json'}, body: JSON.stringify(body) } : {}) });
+    const response = await fetcher(url, { method, redirect: 'error', signal: signal?AbortSignal.any([signal,AbortSignal.timeout(timeout)]):AbortSignal.timeout(timeout), ...(streamResponse?{streamResponse:true}:{}), ...(body ? { headers: {'content-type':'application/json'}, body: JSON.stringify(body) } : {}) });
     if (!response.ok) {
       const error=new Error('Runtime local HTTP ' + response.status);
       if(path==='/api/pull')error.code=await pullErrorCode(response);
@@ -55,10 +55,10 @@ export class LocalModelProvisioner {
     }
     return streamResponse?readModelPull(response,progress=>{this.progress=progress;}):response.json();
   }
-  async inventory() {
+  async inventory({signal=null}={}) {
     try {
-      const version = await this.request('/api/version');
-      const result = await this.request('/api/tags');
+      const version = await this.request('/api/version',{signal});
+      const result = await this.request('/api/tags',{signal});
       if(typeof version.version!=='string'||!Array.isArray(result.models)||result.models.length>10000)throw Error('Invalid inventory');
       const models=result.models.filter(m=>validTag(m?.name||m?.model)).map(m=>({tag:m.name||m.model,digest:validDigest(m.digest)?digestOf(m.digest):null,size:Number(m.size)||0}));
       if(new Set(models.map(m=>m.tag.toLowerCase())).size!==models.length)throw Error('Ambiguous inventory');

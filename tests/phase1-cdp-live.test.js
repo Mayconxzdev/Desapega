@@ -15,13 +15,23 @@ test('live Chromium CDP recovers changed form and refuses ambiguous or sensitive
  if(process.platform==='linux'&&process.getuid?.()===0)args.unshift('--no-sandbox'); // isolated CI fixture only
  const browser=spawn(executable,args,{stdio:'ignore',windowsHide:true});
  const exited=new Promise(resolve=>{browser.once('exit',resolve);browser.once('error',resolve);});
- t.after(async()=>{browser.kill();await Promise.race([exited,delay(2000)]);fs.rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:100});});
+ let browserSocket;
+ t.after(async()=>{
+   try{if(browserSocket?.readyState===WebSocket.OPEN){browserSocket.send(JSON.stringify({id:1,method:'Browser.close'}));await Promise.race([exited,delay(3000)]);}}catch{}
+   finally{browserSocket?.close();}
+   if(browser.exitCode===null&&browser.signalCode===null){browser.kill();await Promise.race([exited,delay(3000)]);}
+   if(browser.exitCode===null&&browser.signalCode===null){browser.kill('SIGKILL');await Promise.race([exited,delay(3000)]);}
+   await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:15,retryDelay:200});
+ });
  let port;
  for(let i=0;i<80;i++){
    try{port=Number(fs.readFileSync(path.join(dir,'DevToolsActivePort'),'utf8').split('\n')[0]);if(port)break;}catch{}
    await delay(100);
  }
  assert.ok(port,'Chromium did not start');
+ const version=await fetch('http://127.0.0.1:'+port+'/json/version').then(r=>r.json());
+ browserSocket=new WebSocket(version.webSocketDebuggerUrl);
+ await new Promise((resolve,reject)=>{browserSocket.addEventListener('open',resolve,{once:true});browserSocket.addEventListener('error',reject,{once:true});});
  const tabs=await fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json());
  const ws=new WebSocket(tabs.find(x=>x.type==='page').webSocketDebuggerUrl);
  t.after(()=>ws.close());

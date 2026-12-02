@@ -48,7 +48,7 @@ export class OlxWorkerTransport{
   const identity={accountId:this.record()?.accountId,adId:ad.id,operation:'insert',listingId:draft.id,productId:product.id};
   const result=await this.client.importAd(ad,{beforeCommit:async()=>{if(!this.supports('publish')||this.record()?.accountId!==identity.accountId)throw Error('OLX API identity changed');await beforeCommit();this.saveReceipt(job,{...identity,state:'commit_started'});}});
   this.saveReceipt(job,{...identity,...result,state:'submitted'});
-  return {status:'awaiting_verification',reason:'Importação OLX recebida; aguardando confirmação do anúncio.'};
+  return {status:'awaiting_verification',transportAccepted:true,reason:'Importação OLX recebida; aguardando confirmação do anúncio.'};
  }
  async verify(job){
   if(!this.store.getSetting(receiptKey(job.id)))return null;

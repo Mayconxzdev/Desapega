@@ -3,7 +3,9 @@ import {browserSessionDigest} from './platforms/marketplace-permission-records.j
 import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from './runtime/local-http.js';
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
+import { AgentTeam } from './runtime/agent-team.js';
 import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
+import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -273,6 +275,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const bootSecret = takeBootSecret();
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
+  const agents = new AgentTeam({store});
   const localAuthFile = path.join(config.dataDir, 'marketplace-authorizations.json');
   if (
     !config.marketplaceAuthorizationFile &&
@@ -315,7 +318,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     deps.telegram ??
     new TelegramChannel({ store, security, dataDir:config.dataDir });
   const notifications=new NotificationRuntime({store,whatsapp,telegram});
-  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications });
+  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents });
 
   const adapterCache = new Map();
   const activeConnectPromises = new Map();
@@ -343,7 +346,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   };
 
   // Authorization comes from the local approved configuration, never from arbitrary job payload.
-  const runOperation = async (job, operation, input = {}) => {
+  const runOperation = async (job, operation, input = {}, additionalExecutors = {}) => {
     if(job.platform!=='lab'){
       const policy=browserPolicy(job.platform,operation);
       if(!policy.allowed)return {status:'assisted_required',blocked:true,reason:policy.reason,reasonCode:policy.reasonCode};
@@ -356,12 +359,40 @@ export function createApplication(config = appConfig(), deps = {}) {
     if (job.platform !== 'lab' && !authorized) {
       return {status:'assisted_required',reason:'Operação não homologada ou desabilitada.'};
     }
-    return adapter.runAuthenticatedOperation(operation, {
+    const executeBrowser = () => adapter.runAuthenticatedOperation(operation, {
       ...input,
       storageStatePath:saved?.storageStatePath || null,
       authorization:{approved:authorized,validatedAdapter:authorized,complianceApproved:authorized,
         livePublishingEnabled:authorized,homologatedOperations},
     });
+    // Keep one external-effect path. The Companion is currently qualified only
+    // as an inbox observer here; form preparation is not a publication.
+    if (job.platform === 'lab' || !engine.transportFailover) return executeBrowser();
+    const executors = {'playwright-browser':executeBrowser,...additionalExecutors};
+    if(operation==='readInbox' && extensionBridge.activeClients().length>0){
+      executors['webextension-companion']=async()=>{
+        if(!browserPolicy(job.platform,operation).allowed || !inboxJobCurrent(store,config,job))
+          return {status:'assisted_required',blocked:true,reasonCode:'permission_denied'};
+        const result=await extensionBridge.executeTransportOperation(operation,{platform:job.platform});
+        return result?.identityVerified===true ? result : {verified:false,errorClass:'dependency_unhealthy'};
+      };
+    }
+    const validateResult = result => {
+      if(operation==='readInbox')return result?.verified===true && Array.isArray(result.threads);
+      if(operation==='publish')return result?.status==='published' && result?.evidence?.verified===true && Boolean(result.listingUrl||result.externalUrl);
+      const expected={sendMessage:'sent',editListing:'listing_edited',updateAvailability:'availability_updated'}[operation];
+      return result?.status===expected && result?.verified===true;
+    };
+    const record=await engine.transportFailover.executeWithFailover({
+      platform:job.platform,operation,executors,onlyProvided:true,strictPreCommit:true,validateResult,
+      commitStarted:()=>Boolean(store.getJobCommit(job)),
+    });
+    if(record.ok)return record.result;
+    if(record.requiresReconciliation)return {...record.result,status:'awaiting_verification',verified:false,reason:record.transportAccepted?record.result?.reason:'Efeito externo incerto; reconciliar antes de repetir.'};
+    if(record.externalRestriction)return {...record.result,status:'assisted_required',blocked:true,reasonCode:record.errorClass,reason:record.result?.reason||'Verificação ou restrição da plataforma; ação preservada.'};
+    if(record.result)return {...record.result,status:'assisted_required',verified:false,reasonCode:record.errorClass||'transport_result_unverified',reason:record.result.reason||'Resultado externo nao confirmado.'};
+    if(record.error)throw record.error;
+    return {status:'assisted_required',reason:'Nenhum transporte qualificado disponível.'};
   };
 
   const workerHandlers = {
@@ -405,48 +436,27 @@ export function createApplication(config = appConfig(), deps = {}) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
       const beforeCommit=async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.beginJobCommit(job,{listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents});};
-      if(job.platform==='olx'&&config.livePublishingEnabled&&!browserPolicy('olx','publish').allowed&&store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes('uploadPhotos')){const apiResult=await olxTransport.publish(job,{product,draft,beforeCommit});if(apiResult!==null)return apiResult;}
-      // Browser fallback is allowed only before any API commit and under its own scoped policy.
+      const apiEligible=()=>job.platform==='olx'&&config.livePublishingEnabled&&
+        ['publish','uploadPhotos'].every(op=>store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes(op))&&olxTransport.canPublish(product,draft);
+      const executeApi=async()=>{
+        store.assertJobLease(job);
+        if(!apiEligible())return {status:'assisted_required',reason:'API OLX sem escopo ou metadados autorizados.',reasonCode:'permission_denied'};
+        return (await olxTransport.publish(job,{product,draft,beforeCommit}))??{ok:false,errorClass:'transport_unavailable'};
+      };
+      const apiReady=apiEligible();
+      if(job.platform==='olx')engine.capabilityRegistry?.updateHealth('olx-official-api',{health:apiReady?'degraded':'unavailable',qualificationScope:apiReady?'fixture':'disabled'});
       if(browserPolicy(job.platform,'publish').allowed){
-        try {
-          const browserRes = await runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit});
-          if (browserRes?.status === 'published') return browserRes;
-          if (!['needs_attention','blocked'].includes(browserRes?.status) && !browserRes?.blocked && extensionBridge.activeClients().length > 0 && !store.getJobCommit(job)) {
-            return await extensionBridge.executeTransportOperation('publish', {
-              platform: job.platform,
-              context: { draft: draft.data, beforeCommit },
-            });
-          }
-          return browserRes;
-        } catch (err) {
-          if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','captcha_or_waf','permission_denied'].includes(err?.errorClass)) {
-            return await extensionBridge.executeTransportOperation('publish', {
-              platform: job.platform,
-              context: { draft: draft.data, beforeCommit },
-            });
-          }
-          throw err;
-        }
+        // Only explicit independent OAuth authorization, and only technical precommit failover.
+        // Security challenges, account identity failures and uncertain commits stop the chain.
+        return runOperation(job,'publish',{product,draft:{...draft.data,photos:resolvePhotoPaths(config.dataDir,product.photos)},skill,beforeCommit},
+          apiReady?{'olx-official-api':executeApi}:{});
       }
-      if (extensionBridge.activeClients().length > 0 && config.livePublishingEnabled) {
-        return extensionBridge.executeTransportOperation('publish', {
-          platform: job.platform,
-          context: { draft: draft.data, beforeCommit },
-        });
-      }
+      if(apiReady)return executeApi();
       return {status:'assisted_required',reason:'Nenhum transporte de publicação configurado para este aparelho.',handoff:buildAssistedHandoff(product,draft,job.platform)};
     },
     async syncInbox(job) {
       if(!inboxJobCurrent(store,config,job))return {status:'assisted_required',reason:'Escopo ou inventário da leitura mudou.'};
-      let result = await runOperation(job,'readInbox');
-      if ((!result || result.status === 'assisted_required' || result.verified !== true) && extensionBridge.activeClients().length > 0 && job.platform !== 'lab') {
-        try {
-          const extInbox = await extensionBridge.executeTransportOperation('readInbox', { platform: job.platform });
-          if (extInbox?.verified === true) result = extInbox;
-        } catch {
-          // Mantém o diagnóstico original se a extensão falhar ou detectar restrição.
-        }
-      }
+      const result = await runOperation(job,'readInbox');
       store.assertJobLease(job);
       if(!inboxJobCurrent(store,config,job)||job.platform!=='lab'&&!browserPolicy(job.platform,'readInbox').allowed)return {status:'assisted_required',reason:'Autorização ou sessão mudou durante a leitura.'};
       if (result?.status) return result;
@@ -484,27 +494,8 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.payload?.priorReplyJobId&&!previousReply)return {status:'assisted_required',reason:'Envio anterior não confirmado.'};
       const replyBeforeCommit = async()=>{if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
       const replyText = job.payload?.body ?? job.payload?.text ?? '';
-      try {
-        const res = await runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
-          listingUrl:listing?.externalUrl,sourceMessageId,text:replyText,
-          beforeCommit:replyBeforeCommit});
-        if (res && !['needs_attention','blocked'].includes(res.status) && !res.blocked) return res;
-        if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !res?.blocked && res?.reasonCode !== 'auth_challenge') {
-          return await extensionBridge.executeTransportOperation('sendMessage', {
-            platform: job.platform,
-            context: { threadId: conv?.externalId || job.payload?.conversationExternalId, text: replyText, commitApproved: true, beforeCommit: replyBeforeCommit },
-          });
-        }
-        return res;
-      } catch (err) {
-        if (!store.getJobCommit(job) && extensionBridge.activeClients().length > 0 && !['auth_challenge','captcha_or_waf','permission_denied'].includes(err?.errorClass)) {
-          return await extensionBridge.executeTransportOperation('sendMessage', {
-            platform: job.platform,
-            context: { threadId: conv?.externalId || job.payload?.conversationExternalId, text: replyText, commitApproved: true, beforeCommit: replyBeforeCommit },
-          });
-        }
-        throw err;
-      }
+      return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
+        listingUrl:listing?.externalUrl,sourceMessageId,text:replyText,beforeCommit:replyBeforeCommit});
     },
     async editListing(job){
       const listing=store.getListing(job.payload?.listingId);
@@ -520,11 +511,12 @@ export function createApplication(config = appConfig(), deps = {}) {
     },
   };
 
-  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy });
+  const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy,agents });
   const workerConcurrency=()=>engine.hardwareProfile?.maxConcurrentBrowsers>=2&&os.freemem()>=2500*1024**2?2:1;
-  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications });
-  const mobileCompanion = deps.mobileCompanion ?? new MobileCompanionGateway({ store, eventHub, nlp, negotiation, notifications });
-  const emailIntake = deps.emailIntake ?? new EmailIntakeParser({ store, eventHub });
+  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents });
+  const scheduleInbox=(platform,trigger)=>agents.runSync('inbox.schedule',()=>scheduleInboxPolls({store,config,worker,authorize:browserPolicy,onlyPlatform:platform,trigger}),{platform});
+  const mobileCompanion = deps.mobileCompanion ?? new MobileCompanionGateway({ store, eventHub, nlp, negotiation, notifications, scheduleInbox });
+  const emailIntake = deps.emailIntake ?? new EmailIntakeParser({ store, eventHub, scheduleInbox });
   if (engine.transportFailover) {
     engine.transportFailover.registerExecutor('webextension-companion', ({ platform, operation, context }) =>
       extensionBridge.executeTransportOperation(operation, { platform, context }),
@@ -548,6 +540,8 @@ export function createApplication(config = appConfig(), deps = {}) {
   // Only a packaged sidecar is monitored by the Tauri owner.
   const heartbeat = process.env.DESAPEGA_PACKAGED==='1' ? new RuntimeHeartbeat({dataDir:config.dataDir,shouldPulse:()=>!supervisor.status().recoveryRequired,onError:reason=>store.audit('runtime.heartbeat_failed',{reason})}) : null;
   let nextReconciliationAt=0;
+  let nextAgentAuditAt=0;
+  const scheduleAgentInbox=(options)=>agents.runSync('inbox.schedule',()=>scheduleInboxPolls(options));
 
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
   whatsapp.onMessage(async (msg) => {
@@ -731,6 +725,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           const model=registry?.getVerifiedModel?.();
           return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:{...(engine.optionalObservers?.status?.()??{}),...(engine.agentBrowserObserver?{agentBrowser:engine.agentBrowserObserver.status()}: {})},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
         }
+        if (route === '/api/agents/status') return json(res,200,agents.status());
         if (route === '/api/cooperative/status') {
           const baseStatus =
             typeof engine.getCooperativeStatus === 'function'
@@ -760,6 +755,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             200,
             security.redactSecrets({
               ...baseStatus,
+              agentTeam:agents.status(),
               eventHub: eventHub.status(),
               extensionBridge: extensionBridge.status(),
               outboxCount: outboxPending,
@@ -867,7 +863,9 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // IA e Backups
+        if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
+        if (route === '/api/ai/gateway/status') return json(res,200,aiRouter.freeGateway?.status(store.getSetting('ai.config',{})?.cloudOptIn===true) ?? {configured:false});
         if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
           const status = await aiRouter.getStatus({ skipProbes: true });
@@ -1334,6 +1332,18 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
+        if (route === '/api/ai/free-cloud/oauth/start') {
+          if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          return json(res,200,await aiRouter.freeCloudOAuth.start());
+        }
+        if (route === '/api/ai/free-cloud/oauth/cancel') return json(res,200,aiRouter.freeCloudOAuth.cancel());
+        if (route === '/api/ai/free-cloud/connect') {
+          if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
+          aiRouter.freeCloudOAuth.cancel();
+          return json(res,200,await aiRouter.connectFreeCloud(b.apiKey));
+        }
+        if (route === '/api/ai/free-cloud/test') return json(res,200,await aiRouter.testFreeCloud());
+        if (route === '/api/ai/free-cloud/disconnect') return json(res,200,await aiRouter.disconnectFreeCloud());
         if (route === '/api/ai/config') {
           const aiPayload = {
             ...b,
@@ -1444,6 +1454,18 @@ export function createApplication(config = appConfig(), deps = {}) {
           const headerToken = req.headers['x-desapega-extension-token'];
           if (headerToken && !extensionBridge.validateToken(headerToken)) {
             throw new HttpError('Token da extensão inválido.', 403);
+          }
+          if(b?.payload?.eventType==='InboxChangedHint'){
+            const platform=parseInboxHint(b);
+            if(!headerToken||!extensionBridge.validateToken(headerToken)||!platform)return json(res,403,{error:'Sinal de inbox não autorizado.'});
+            const client=extensionBridge.activeClients().find(c=>c.clientId===b.clientId);
+            if(!client?.marketplaceTabs?.some(t=>{try{
+              const tab=new URL(t.url);tab.search='';tab.hash='';
+              return inboxHintPlatform(tab.href)===platform;
+            }catch{return false;}}))return json(res,403,{error:'Aba de inbox não vinculada ao cliente.'});
+            const result=extensionBridge.ingestExtensionEvent(b);
+            const scheduled=result.ok===true&&result.hub?.accepted===true?scheduleAgentInbox({store,config,worker,authorize:browserPolicy,platformHint:platform}):[];
+            return json(res,200,{ok:true,scheduled:scheduled.length});
           }
           return json(res, 200, security.redactSecrets(extensionBridge.ingestExtensionEvent(b)));
         }
@@ -1568,6 +1590,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     nlp,
     negotiation,
     eventHub,
+    agents,
     extensionBridge,
     mobileCompanion,
     emailIntake,
@@ -1582,8 +1605,9 @@ export function createApplication(config = appConfig(), deps = {}) {
 
           // Recupera tarefas interrompidas e inicia loop de execução em segundo plano
           try {
-            worker.recoverOnStartup();
-            notifications.recover();
+            agents.recover();
+            agents.runSync('runtime.recover',()=>{worker.recoverOnStartup();notifications.recover();});
+            agents.audit();
           } catch {
             // ignora erro de recuperação inicial
           }
@@ -1601,9 +1625,10 @@ export function createApplication(config = appConfig(), deps = {}) {
                   await worker.processAll(5,{onProgress:()=>supervisor.progress(),concurrency:workerConcurrency()});
                   if(Date.now()>=nextReconciliationAt){
                     nextReconciliationAt=Date.now()+60_000;
-                    await worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()});
+                    await agents.run('runtime.reconcile',()=>worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()}));
                   }
                 }
+                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();}
                 });
               } catch {
                 // Supervisor registra a falha sem reexecutar mutações incertas.
@@ -1615,7 +1640,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             syncTimer = setInterval(() => {
               if (worker.isPaused()) return;
               try {
-                scheduleInboxPolls({store,config,worker,authorize:browserPolicy});
+                scheduleAgentInbox({store,config,worker,authorize:browserPolicy});
               } catch {
                 // ignora falha transitória de agendamento
               }
@@ -1647,6 +1672,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       await aiRouter.closeManagedRuntime?.();
       telegram.stop();
       await whatsapp.disconnect().catch(() => {});
+      await agents.close();
       return new Promise((resolve) =>
         server.close(() => {
           store.close();

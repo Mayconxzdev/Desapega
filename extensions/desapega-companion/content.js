@@ -22,8 +22,8 @@
   function detectPlatform(urlStr) {
     try {
       const u = new URL(urlStr);
-      if (u.hostname === 'www.olx.com.br') return 'olx';
-      if (u.hostname === 'www.facebook.com' && u.pathname.startsWith('/marketplace')) return 'facebook';
+      if (u.protocol==='https:' && !u.port && !u.username && !u.password && ['www.olx.com.br','chat.olx.com.br'].includes(u.hostname)) return 'olx';
+      if (u.protocol==='https:' && !u.port && !u.username && !u.password && u.hostname === 'www.facebook.com' && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'facebook';
       if (['127.0.0.1', 'localhost'].includes(u.hostname)) return 'lab';
       return null;
     } catch {
@@ -128,7 +128,7 @@
 
   function writeElementWithReadback(el, rawValue) {
     const type = String(el.getAttribute('type') || '').toLowerCase();
-    if (type === 'password') return { ok: false, reason: 'sensitive_field_blocked' };
+    if (['password', 'hidden', 'file'].includes(type) || el.disabled || el.readOnly) return { ok: false, reason: 'sensitive_or_unwritable_field' };
     const value = String(rawValue ?? '');
     el.focus();
     if (el.getAttribute('contenteditable') === 'true') {
@@ -166,6 +166,7 @@
       ];
       const results = {};
       let filledCount = 0;
+      let requestedCount = 0;
       for (const item of mapping) {
         const val =
           command.fields[item.key] ??
@@ -173,6 +174,7 @@
             ? String(Math.round(Number(command.fields.priceCents) / 100))
             : null);
         if (val === null || val === undefined || val === '') continue;
+        requestedCount += 1;
         let el = null;
         for (const hint of item.hints) {
           el = findFieldByHint(hint);
@@ -194,8 +196,9 @@
         if (written.verified) filledCount += 1;
       }
       return {
-        ok: filledCount > 0,
-        verified: filledCount > 0,
+        ok: requestedCount > 0 && filledCount === requestedCount,
+        verified: requestedCount > 0 && filledCount === requestedCount,
+        requestedCount,
         filledCount,
         results,
       };
@@ -217,9 +220,12 @@
           };
         })
         .filter(Boolean);
-      return { ok: true, verified: true, count: threads.length, threads };
+      // Previews are not verified messages or proof of thread identity.
+      return { ok: true, verified: false, identityVerified: false, count: threads.length, threads };
     }
     if (command.kind === 'send_message') {
+      // A generic composer is not proof of the buyer/thread identity.
+      if (detectPlatform(location.href) !== 'lab') return { ok: false, reason: 'thread_identity_unverified' };
       const text = String(command.text || '').trim();
       if (!text || /https?:\/\/|\b(?:cpf|imei|senha)\b/i.test(text)) {
         return { ok: false, reason: 'invalid_or_blocked_message_text' };
@@ -274,6 +280,36 @@
     }).catch?.(() => {});
   }
 
+  // Scoped wake-up only, never relay buyer content or identities.
+  function inboxUrl() {
+    const u = new URL(location.href);
+    if (u.protocol!=='https:' || u.port || u.username || u.password) return null;
+    if (u.hostname==='chat.olx.com.br' && u.pathname==='/') return 'https://chat.olx.com.br/';
+    if (u.hostname==='www.facebook.com' && /^\/marketplace\/inbox\/?$/.test(u.pathname)) return 'https://www.facebook.com/marketplace/inbox';
+    return null;
+  }
+  let inboxTimer = null;
+  let lastWake = 0;
+  if (api?.runtime?.sendMessage && typeof MutationObserver === 'function' && document.body) {
+    const selector='[data-thread-id],[data-conversation-id],[data-message-id],[data-testid*="thread"],[data-testid*="conversation"],[data-testid*="message"]';
+    const matches=node=>node?.nodeType===1&&(node.matches?.(selector)||node.closest?.(selector)||node.querySelector?.(selector));
+    const observer = new MutationObserver(records => {
+      if (!inboxUrl() || inboxTimer || Date.now()-lastWake<10000 ||
+          !records.some(r=>matches(r.target?.nodeType===3?r.target.parentElement:r.target)||Array.from(r.addedNodes||[]).some(matches))) return;
+      inboxTimer = setTimeout(() => {
+        inboxTimer = null;
+        const url=inboxUrl();
+        if (!url || detectExternalRestriction().restricted) return;
+        lastWake = Date.now();
+        Promise.resolve(api.runtime.sendMessage({type:'desapega_page_event',payload:{
+          platform:detectPlatform(location.href),eventType:'InboxChangedHint',url,restricted:false,
+        }})).catch(()=>{});
+      },400);
+    });
+    observer.observe(document.body,{childList:true,subtree:true,characterData:true});
+    window.addEventListener('pagehide',()=>{observer.disconnect();if(inboxTimer)clearTimeout(inboxTimer);},{once:true});
+  }
+
   // Isolated custom-event bridge for local verification and Playwright cooperative tests.
   document.addEventListener(REQUEST_EVENT, (event) => {
     let req;
@@ -283,7 +319,12 @@
       return;
     }
     if (!req?.nonce) return;
-    const result = executeSafeCommand(req.command || { kind: 'observe_fields' });
+    // Page-owned DOM events are untrusted; only the local fixture may mutate.
+    const command = req.command || { kind: 'observe_fields' };
+    const currentPlatform = detectPlatform(location.href);
+    const result = currentPlatform === 'lab' || command.kind === 'observe_fields'
+      ? executeSafeCommand(command)
+      : { ok: false, reason: 'untrusted_page_command' };
     document.dispatchEvent(new CustomEvent(RESPONSE_EVENT, {
       detail: JSON.stringify({ nonce: req.nonce, platform, ...result }),
     }));
@@ -292,6 +333,11 @@
   if (api?.runtime?.onMessage) {
     api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === 'desapega_execute_command') {
+        const currentPlatform = detectPlatform(location.href);
+        if (!currentPlatform || (message.command?.platform && message.command.platform !== currentPlatform)) {
+          sendResponse({ ok: false, reason: 'platform_mismatch' });
+          return false;
+        }
         sendResponse(executeSafeCommand(message.command));
         return false;
       }

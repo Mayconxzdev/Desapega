@@ -27,10 +27,11 @@ function extractVerifiedListingUrl(platform, text = '') {
  * imediato de leitura de inbox, sem substituir verificação direta da plataforma.
  */
 export class EmailIntakeParser {
-  constructor({ store, eventHub = null } = {}) {
+  constructor({ store, eventHub = null, scheduleInbox = null } = {}) {
     if (!store) throw new Error('Store é obrigatório para EmailIntakeParser.');
     this.store = store;
     this.eventHub = eventHub;
+    this.scheduleInbox = scheduleInbox;
   }
 
   parseNotificationEmail({ from = '', subject = '', text = '', messageId = null } = {}) {
@@ -77,9 +78,7 @@ export class EmailIntakeParser {
           idempotencyKey,
           payload: redactSecrets({
             kind: parsed.kind,
-            listingUrl: parsed.listingUrl,
-            listingTitle: parsed.listingTitle,
-            preview: parsed.preview,
+            unverified: true,
           }),
         })
       : { accepted: true, deduplicated: false };
@@ -88,23 +87,8 @@ export class EmailIntakeParser {
       return { ok: true, deduplicated: true, parsed, hub: hubResult };
     }
 
-    let scheduledSyncJob = null;
-    if (parsed.kind === 'buyer_message' && ['olx', 'facebook'].includes(parsed.platform)) {
-      const hasPublished = this.store
-        .listListings()
-        .some((l) => l.platform === parsed.platform && l.status === 'published');
-      if (hasPublished) {
-        const syncKey = `email-sync:${parsed.platform}:${idempotencyKey}`;
-        if (!this.store.getJobByIdempotencyKey(syncKey)) {
-          scheduledSyncJob = this.store.addJob({
-            platform: parsed.platform,
-            kind: 'sync-inbox',
-            idempotencyKey: syncKey,
-            payload: { trigger: 'email_intake', listingTitle: parsed.listingTitle },
-          });
-        }
-      }
-    }
+    const scheduledSyncJob = hubResult.accepted===true && parsed.kind==='buyer_message' && ['olx','facebook'].includes(parsed.platform)
+      ? (this.scheduleInbox?.(parsed.platform,'email_intake')?.[0]??null) : null;
 
     return {
       ok: true,

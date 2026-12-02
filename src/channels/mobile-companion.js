@@ -32,13 +32,14 @@ function extractBuyerFromNotification(title = '', text = '') {
  * compartilhando integralmente o EventHub e o cérebro comercial (NLP/Negociação).
  */
 export class MobileCompanionGateway {
-  constructor({ store, eventHub = null, nlp = null, negotiation = null, notifications = null } = {}) {
+  constructor({ store, eventHub = null, nlp = null, negotiation = null, notifications = null, scheduleInbox = null } = {}) {
     if (!store) throw new Error('Store é obrigatório para MobileCompanionGateway.');
     this.store = store;
     this.eventHub = eventHub;
     this.nlp = nlp;
     this.negotiation = negotiation;
     this.notifications = notifications;
+    this.scheduleInbox = scheduleInbox;
   }
 
   async ingestNotification({
@@ -63,10 +64,8 @@ export class MobileCompanionGateway {
           platform: resolvedPlatform,
           idempotencyKey,
           payload: redactSecrets({
-            appPackage,
-            buyerName,
-            preview: messageText,
             receivedAt: receivedAt || now(),
+            unverified: true,
           }),
         })
       : { accepted: true, deduplicated: false };
@@ -75,51 +74,12 @@ export class MobileCompanionGateway {
       return { ok: true, deduplicated: true, platform: resolvedPlatform, hub: hubResult };
     }
 
-    const publishedListings = this.store
-      .listListings()
-      .filter((l) => l.platform === resolvedPlatform && l.status === 'published');
-
-    const targetListing = listingId
-      ? publishedListings.find((l) => l.id === listingId) || null
-      : publishedListings.length === 1
-        ? publishedListings[0]
-        : null;
-
-    let negotiationOutcome = null;
-    let scheduledSyncJob = null;
-
-    if (targetListing && messageText && this.negotiation && conversationExternalId) {
-      negotiationOutcome = await this.negotiation.processIncomingBuyerMessage({
-        platform: resolvedPlatform,
-        productId: targetListing.productId,
-        listingId: targetListing.id,
-        conversationExternalId: String(conversationExternalId),
-        messageExternalId: idempotencyKey,
-        buyerName,
-        text: messageText,
-        enqueueReply: Boolean(enqueueReply),
-      });
-    } else if (['olx', 'facebook'].includes(resolvedPlatform) && publishedListings.length > 0) {
-      const syncKey = `mobile-sync:${resolvedPlatform}:${idempotencyKey}`;
-      if (!this.store.getJobByIdempotencyKey(syncKey)) {
-        scheduledSyncJob = this.store.addJob({
-          platform: resolvedPlatform,
-          kind: 'sync-inbox',
-          idempotencyKey: syncKey,
-          payload: { trigger: 'mobile_notification', buyerName },
-        });
-      }
-    }
-
-    return {
-      ok: true,
-      deduplicated: false,
-      platform: resolvedPlatform,
-      buyerName,
-      hub: hubResult,
-      negotiationOutcome,
-      scheduledSyncJob,
-    };
+    // Notification previews are untrusted hints, not authenticated buyer messages.
+    // Only the scoped inbox worker may obtain identity and full conversation evidence.
+    const scheduledSyncJob = hubResult.accepted===true && ['olx','facebook'].includes(resolvedPlatform)
+      ? (this.scheduleInbox?.(resolvedPlatform,'mobile_notification')?.[0]??null) : null;
+    return {ok:true,deduplicated:false,platform:resolvedPlatform,hub:hubResult,
+      hintOnly:true,negotiationOutcome:null,scheduledSyncJob};
   }
 
   async ingestSellerCommand({

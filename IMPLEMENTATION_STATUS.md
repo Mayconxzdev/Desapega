@@ -1,3 +1,11 @@
+# Continuação V1 — 02/12/2026
+
+[Relatório de integração de leases MCP, IA híbrida e fallback OLX](docs/v1/40-INTEGRACAO-LEASE-E-FALLBACK.md). Os estados históricos abaixo não substituem os gates desta rodada.
+
+# Atualização — 02/12/2026
+
+A evidência mais recente da branch de consolidação está em [docs/v1/39-CONSOLIDACAO-RUNTIME.md](docs/v1/39-CONSOLIDACAO-RUNTIME.md). Os registros abaixo são históricos, não substituem o gate atual. A equipe nativa opera os serviços existentes; OpenClaw e OmniRoute permanecem em laboratório/preflight, e as duas plataformas não estão comercialmente homologadas.
+
 # Estado de implementação — 25/11/2026
 
 **Evidência técnica, não especificação de produto.** O objetivo vigente está em [docs/DESAPEGA.md](docs/DESAPEGA.md). Este arquivo consolida evidências anteriores e as rodadas de implementação cooperativa, IR de publicação e fencing de tentativa. Não houve homologação comercial.

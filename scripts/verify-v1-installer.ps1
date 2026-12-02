@@ -1,0 +1,49 @@
+<#
+.SYNOPSIS
+  Verifica um instalador candidato Desapega sem instalar no perfil do vendedor.
+#>
+param(
+  [Parameter(Mandatory=$true)][string]$Installer,
+  [string]$SevenZip = (Join-Path $env:ProgramFiles '7-Zip\7z.exe')
+)
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+$exe=(Resolve-Path -LiteralPath $Installer).Path
+$source=(Resolve-Path -LiteralPath (Join-Path $root 'src-tauri\sidecar')).Path
+if(-not (Test-Path -LiteralPath $SevenZip -PathType Leaf)){throw '7-Zip nao encontrado.'}
+if(-not (Test-Path -LiteralPath (Join-Path $source 'server.mjs') -PathType Leaf)){throw 'Sidecar de referencia nao encontrado.'}
+$extract=Join-Path ([IO.Path]::GetTempPath()) ('desapega-v1-installer-check-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $extract | Out-Null
+try {
+  & $SevenZip x -y "-o$extract" $exe | Select-Object -Last 10
+  if($LASTEXITCODE -ne 0){throw 'Falha na extracao NSIS.'}
+  $bundle=Get-ChildItem -LiteralPath $extract -Recurse -Filter server.mjs |
+    Where-Object {Test-Path -LiteralPath (Join-Path $_.DirectoryName 'node.exe') -PathType Leaf} |
+    Select-Object -First 1
+  if(-not $bundle){throw 'Sidecar ausente no instalador.'}
+  $files=@(Get-ChildItem -LiteralPath $source -Recurse -File)
+  $mismatches=@(foreach($f in $files){
+    $relative=$f.FullName.Substring($source.Length+1)
+    $target=Join-Path $bundle.DirectoryName $relative
+    if(-not(Test-Path -LiteralPath $target -PathType Leaf)){$relative;continue}
+    if((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash){$relative}
+  })
+  if($mismatches.Count -gt 0){$mismatches|Select-Object -First 10;throw 'Conteudo do instalador diverge do sidecar.'}
+  Write-Output "HASH_MATCH=$($files.Count)/$($files.Count)"
+  Push-Location $root
+  try{
+    node scripts/smoke-v1-consolidation.mjs $bundle.DirectoryName
+    if($LASTEXITCODE -ne 0){throw 'Smoke do pacote extraido falhou.'}
+  }finally{Pop-Location}
+  $item=Get-Item -LiteralPath $exe
+  [PSCustomObject]@{
+    Installer=$item.FullName
+    Bytes=$item.Length
+    Sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    Signature=(Get-AuthenticodeSignature -LiteralPath $exe).Status.ToString()
+    MatchingSidecarFiles=$files.Count
+    CommercialProof=$false
+  }|ConvertTo-Json
+}finally{
+  Remove-Item -LiteralPath $extract -Recurse -Force
+}

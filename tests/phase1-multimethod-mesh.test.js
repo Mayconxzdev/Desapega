@@ -71,8 +71,10 @@ test('Mobile Companion + Email Intake: seller command, buyer notification, email
   const notifData = await notifRes.json();
   assert.equal(notifData.ok, true);
   assert.equal(notifData.platform, 'olx');
-  assert.equal(notifData.negotiationOutcome?.offerAssessment?.decision, 'negotiate');
-  assert.doesNotMatch(String(notifData.negotiationOutcome?.reply || ''), /3\.?500/);
+  assert.equal(notifData.negotiationOutcome, null);
+  assert.equal(notifData.hintOnly, true);
+  assert.equal(notifData.scheduledSyncJob, null); // no authorized browser session
+  assert.equal(app.store.listJobs({kind:'reply-buyer'}).length,0);
 
   // Deduplicação de notificação repetida
   const notifDup = await fetch(`${base}/api/mobile/notification`, {
@@ -227,17 +229,20 @@ test('Real Chromium + Desapega Companion MV3: fill_publish_form, read_inbox, ver
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  const context = await playwright.chromium.launchPersistentContext(profileDir, {
-    executablePath: executable,
-    headless: false,
-    args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`, '--no-first-run'],
-  });
+  let context;
   t.after(async () => {
-    try { await context.close(); } catch {}
+    try { await context?.close(); } catch {}
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
     fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
   });
+  context = await playwright.chromium.launchPersistentContext(profileDir, {
+    executablePath: executable,
+    headless: false,
+    chromiumSandbox: true,
+    args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`, '--no-first-run'],
+  });
+
 
   const page = context.pages()[0] || (await context.newPage());
   await page.goto(`${origin}/anunciar`, { waitUntil: 'domcontentloaded' });
@@ -277,7 +282,9 @@ test('Real Chromium + Desapega Companion MV3: fill_publish_form, read_inbox, ver
   assert.equal(await page.locator('#f-price').inputValue(), '2400');
 
   const inboxRes = await sendExt({ kind: 'read_inbox' });
-  assert.equal(inboxRes?.verified, true);
+  assert.equal(inboxRes?.ok, true);
+  assert.equal(inboxRes?.verified, false);
+  assert.equal(inboxRes?.identityVerified, false);
   assert.equal(inboxRes.threads[0].conversationExternalId, 'thr-99');
 
   const verifyRes = await sendExt({ kind: 'verify_listing' });

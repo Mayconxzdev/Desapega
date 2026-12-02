@@ -1,0 +1,3 @@
+# Revisão de integridade do Companion — 30/11/2026
+
+Base: 75ca4fa. Correções de escopo de cliente/aba, correlação de resultados, cancelamento de comandos não entregues, readback integral de campos solicitados e distinção entre preparação e mutação externa. Comandos DOM vindos da página não podem modificar interfaces reais; o envio genérico não comprova identidade da conversa. A extensão ainda precisa de execução e confirmação específica por plataforma para publicar, responder, editar e encerrar anúncios. Os testes novos estão em `tests/companion-integrity.test.js`. O resultado da execução deve ser obtido no CI; não representa homologação em conta real. Nenhuma alteração de restrição de acesso, anúncio real ou conta foi realizada nesta revisão.

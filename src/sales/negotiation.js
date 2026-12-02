@@ -44,8 +44,9 @@ export function extractBuyerOfferCents(text) { return buyerOfferCents(text); }
  * - Atualização de disponibilidade pós-venda
  */
 export class NegotiationEngine {
-  constructor({ store, whatsapp = null, aiRouter = null, notifications = null } = {}) {
+  constructor({ store, whatsapp = null, aiRouter = null, notifications = null, agents=null } = {}) {
     this.store = store;
+    this.agents=agents;
     this.whatsapp = whatsapp;
     this.aiRouter = aiRouter;
     this.notifications = notifications;
@@ -173,13 +174,18 @@ export class NegotiationEngine {
       if (confirmedReply) return confirmedReply;
     }
 
-    return safeBuyerReply({product,buyerText,aiRouter:this.aiRouter});
+    const previousReplies=conversationHistory.filter(m=>m.direction==='outbound'&&['sent','delivered','verified'].includes(m.status)).slice(-8).map(m=>m.body);
+    return safeBuyerReply({product,buyerText,aiRouter:this.aiRouter,...(previousReplies.length?{previousReplies}:{})});
   }
 
   /**
    * Processa mensagem recebida de um comprador de forma idempotente e segura.
    */
-  async processIncomingBuyerMessage({
+  async processIncomingBuyerMessage(input) {
+    return this.agents ? this.agents.run('buyer.interpret',()=>this._processIncomingBuyerMessage(input),{platform:input.platform}) : this._processIncomingBuyerMessage(input);
+  }
+
+  async _processIncomingBuyerMessage({
     platform,
     conversationExternalId,
     messageExternalId,
@@ -206,12 +212,13 @@ export class NegotiationEngine {
     if(offerAssessment&&floor!==null&&offeredCents>=floor&&offeredCents<product.priceCents&&!/\b(?:fecho|fecha|fechar|pago|pagaria|levo|leva|aceita|aceito|compro|comprar|buscar|retirar|pegar)\b/i.test(bodyToStore)){offerAssessment.decision='negotiate';offerAssessment.reason='Dentro da faixa autorizada, sem concluir venda';}
     const existing=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));
     if(existing&&(existing.productId&&existing.productId!==productId||existing.listingId&&listingId&&existing.listingId!==listingId))throw Error('Identidade da conversa alterada.');
-    if(existing&&this.store.listMessages(existing.id,500).some(m=>m.externalId===String(messageExternalId)))return {duplicated:true,conversation:existing};
+    const conversationHistory=existing?this.store.listMessages(existing.id,500):[];
+    if(conversationHistory.some(m=>m.externalId===String(messageExternalId)))return {duplicated:true,conversation:existing};
     const alreadySold=this.store.getSetting('sales.confirmed-sold.'+productId,false);
     const factName=!offeredCents&&!injectionCheck.isInjection?questionFact(bodyToStore):null;
     const knownFact=factName?confirmedFacts(this.store,productId)[factName]:null;
     const confirmedReply=knownFact?renderConfirmedFact(factName,knownFact.value):null;
-    const reply=alreadySold?null:injectionCheck.isInjection?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText:bodyToStore,offerAssessment,offeredCents});
+    const reply=alreadySold?null:injectionCheck.isInjection?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText:bodyToStore,conversationHistory,offerAssessment,offeredCents});
     let directNotice=null;
     const result=this.store.transaction(()=>{
       const current=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));

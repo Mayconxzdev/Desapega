@@ -2,7 +2,7 @@ name: Desapega Hybrid CI
 
 on:
   push:
-    branches: [main, master, hybrid-3-resilience]
+    branches: [main, master, hybrid-3-resilience, feat/v1-integrated-runtime]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -178,7 +178,7 @@ jobs:
   core-linux:
     name: Core Linux (sem contas externas)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -191,28 +191,88 @@ jobs:
       - name: Inicializar logs
         run: mkdir -p qa-ci
       - name: Testar contratos Python
-        run: python tests/optional_python_observers_test.py 2>&1 | tee qa-ci/python-contracts.log
+        run: |
+          set -o pipefail
+          python tests/optional_python_observers_test.py 2>&1 | tee qa-ci/python-contracts.log
         shell: bash
       - name: Testar núcleo sem dependências externas
-        run: node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js tests/phase1-heartbeat.test.js tests/phase1-model-provisioner.test.js tests/phase1-cdp-recovery.test.js tests/phase1-official-manifest.test.js tests/phase1-visual-eval.test.js tests/phase1-upload-executor.test.js tests/phase1-supervisor-progress.test.js tests/phase1-provision-fallback.test.js tests/phase1-managed-ollama.test.js tests/phase1-form-observer.test.js tests/phase1-instance-lease.test.js tests/phase1-session-runtime.test.js tests/phase1-adaptive-recovery.test.js tests/phase1-local-key.test.js tests/phase1-security-integration.test.js tests/phase1-benchmark-gate.test.js tests/phase1-inference-gate.test.js 2>&1 | tee qa-ci/core.log
+        run: |
+          set -o pipefail
+          node --test tests/phase1-supervisor.test.js tests/phase1-recovery-coordinator.test.js tests/phase1-heartbeat.test.js tests/phase1-model-provisioner.test.js tests/phase1-cdp-recovery.test.js tests/phase1-official-manifest.test.js tests/phase1-visual-eval.test.js tests/phase1-upload-executor.test.js tests/phase1-supervisor-progress.test.js tests/phase1-provision-fallback.test.js tests/phase1-managed-ollama.test.js tests/phase1-form-observer.test.js tests/phase1-instance-lease.test.js tests/phase1-session-runtime.test.js tests/phase1-adaptive-recovery.test.js tests/phase1-local-key.test.js tests/phase1-security-integration.test.js tests/phase1-benchmark-gate.test.js tests/phase1-inference-gate.test.js 2>&1 | tee qa-ci/core.log
         shell: bash
       - name: Instalar dependências
-        run: npm ci 2>&1 | tee qa-ci/npm.log
+        run: |
+          set -o pipefail
+          npm ci 2>&1 | tee qa-ci/npm.log
         shell: bash
       - name: Instalar Chromium real
-        run: npx playwright install --with-deps chromium 2>&1 | tee qa-ci/chromium.log
+        run: |
+          set -o pipefail
+          npx playwright install --with-deps chromium 2>&1 | tee qa-ci/chromium.log
         shell: bash
+      - name: Preparar ambiente gráfico e sandbox do Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v xvfb-run
+          browser="$(realpath "$(node -p "require('playwright').chromium.executablePath()")")"
+          test -x "$browser"
+          # On Ubuntu with AppArmor user-namespace restrictions, grant userns to
+          # the exact Playwright Chromium executable on this ephemeral runner.
+          # Keep the browser sandbox enabled; do not change global kernel policy.
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == 1 ]]; then
+            profile="$RUNNER_TEMP/desapega-ci-chromium.apparmor"
+            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile desapega-ci-chromium "%s" flags=(unconfined) {\n  userns,\n}\n' "$browser" > "$profile"
+            sudo apparmor_parser -r "$profile"
+          fi
+          DESAPEGA_CHROMIUM_PATH="$browser" xvfb-run -a node --input-type=module -e "import {chromium} from 'playwright'; for(const headless of [true,false]) { const b=await chromium.launch({executablePath:process.env.DESAPEGA_CHROMIUM_PATH,headless,chromiumSandbox:true}); try { const p=await b.newPage(); await p.setContent('<h1>Sandbox preflight</h1>'); if(await p.locator('h1').textContent()!=='Sandbox preflight') throw Error('browser preflight'); } finally { await b.close(); } }"
       - name: Testar integração de navegador e IA
         run: |
           set -euo pipefail
           export DESAPEGA_CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")"
           test -x "$DESAPEGA_CHROMIUM_PATH"
-          node scripts/test-phase1.mjs 2>&1 | tee qa-ci/integration.log
-          npm run test:phase2 2>&1 | tee qa-ci/phase2.log
+          # Preserve the canonical selection and fail-closed summary gate, but stream TAP
+          # immediately so a slow or hung test is visible before the runner deadline.
+          node --input-type=module -e "import fs from 'node:fs'; import {selectTests} from './scripts/test-phase1.mjs'; for (const file of selectTests(fs.readdirSync('tests'))) console.log('tests/'+file)" > qa-ci/linux-test-files.txt
+          mapfile -t files < qa-ci/linux-test-files.txt
+          test "${#files[@]}" -gt 0
+          timeout --signal=TERM --kill-after=10s 30m xvfb-run -a node --test --test-reporter=tap --test-concurrency=1 "${files[@]}" 2>&1 | tee qa-ci/integration.log
+          node --input-type=module -e "import fs from 'node:fs'; import {validateTapSummary} from './scripts/test-phase1.mjs'; const result=validateTapSummary(fs.readFileSync('qa-ci/integration.log','utf8'),0); console.log('PHASE1_TEST_GATE='+JSON.stringify(result)); if (!result.ok) process.exit(1)" | tee qa-ci/linux-gate.log
+          xvfb-run -a npm run test:phase2 2>&1 | tee qa-ci/phase2.log
         shell: bash
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qa-core-linux
+          path: qa-ci/
+          if-no-files-found: warn
+
+  openclaw-contract-linux:
+    name: OpenClaw upstream real (laboratório sem credenciais)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Instalar release fixada em diretório temporário
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/desapega-openclaw" qa-ci
+          npm install --prefix "$RUNNER_TEMP/desapega-openclaw" --omit=dev --save-exact --no-audit --no-fund openclaw@2026.11.13 2>&1 | tee qa-ci/openclaw-install.log
+      - name: Validar relay e gateway upstream com dados sintéticos
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/v1-openclaw-bridge.test.js 2>&1 | tee qa-ci/openclaw-contract.log
+          node scripts/smoke-openclaw.mjs "$(command -v node)" "$RUNNER_TEMP/desapega-openclaw/node_modules/openclaw/openclaw.mjs" 2>&1 | tee qa-ci/openclaw-upstream.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-openclaw-contract
           path: qa-ci/
           if-no-files-found: warn
