@@ -22,7 +22,12 @@ export function portableSettings(settings,{products=[],listings=[],jobs=[]}={}){
   if(product&&pids.has(product[1])){
    const [prefix]=product;
    if(prefix==='sales.confirmed-sold.'||prefix==='sales.publication-hold.'){if(v===true)out[key]=true;}
-   else if(prefix==='sales.sale-record.'&&validRecord(v)&&[null,'olx','facebook','lab'].includes(v.soldPlatform)&&typeof v.confirmedAt==='string'&&Number.isFinite(Date.parse(v.confirmedAt)))out[key]={soldPlatform:v.soldPlatform,confirmedAt:v.confirmedAt};
+   else if(prefix==='sales.sale-record.'&&validRecord(v)&&[null,'olx','facebook','lab'].includes(v.soldPlatform)&&typeof v.confirmedAt==='string'&&Number.isFinite(Date.parse(v.confirmedAt))){
+    const previousListings=Array.isArray(v.previousListings)?v.previousListings.filter(entry=>validRecord(entry)&&lids.get(entry.id)?.product_id===product[1]&&
+      ['draft','prepared','published','paused','sold','error'].includes(entry.status)&&[null,'active','paused','sold'].includes(entry.availability))
+      .map(({id,status,availability})=>({id,status,availability})):null;
+    out[key]={soldPlatform:v.soldPlatform,confirmedAt:v.confirmedAt,...(previousListings?{previousListings}:{}),...(validId(v.saleSignalId)?{saleSignalId:v.saleSignalId}:{})};
+   }
    else if(prefix==='sales.facts.'&&validRecord(v)){
     const facts={};for(const name of FACTS){const f=v[name];if(validRecord(f)&&validRevision(f.revision)&&renderConfirmedFact(name,f.value))facts[name]={value:f.value,revision:f.revision};}
     out[key]=facts;

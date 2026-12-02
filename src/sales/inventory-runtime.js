@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const key=id=>'sales.availability.'+id;
 const saleKey=id=>'sales.confirmed-sold.'+id;
 const saleRecordKey=id=>'sales.sale-record.'+id;
@@ -10,11 +12,11 @@ export function setPublicationHold(store,held,productId=null){
  store.audit('sales.publication.hold',{productId,held:Boolean(held)});
 }
 export function availabilityIntent(store,id){return store.getSetting(key(id),null);}
-export function requestAvailability(store,listingId,availability,{reason='seller',force=false}={}){
+export function requestAvailability(store,listingId,availability,{reason='seller',force=false,reopen=false}={}){
  if(!Object.hasOwn(states,availability))throw Error('Disponibilidade inválida.');
  return store.transaction(()=>{
   const listing=store.getListing(listingId);if(!listing)throw Error('Anúncio não encontrado.');
-  if(availability==='active'&&(store.getSetting(saleKey(listing.productId),false)||listing.status==='sold'))throw Error('Produto vendido não pode ser reativado.');
+  if(availability==='active'&&(store.getSetting(saleKey(listing.productId),false)||listing.status==='sold'&&!reopen&&availabilityIntent(store,listing.id)?.reason!=='sale-reopened'))throw Error('Produto vendido não pode ser reativado.');
   const previous=availabilityIntent(store,listingId);
   if(previous?.availability===availability&&!force){
    const job=previous.jobId?store.getJob(previous.jobId):null;
@@ -55,7 +57,7 @@ export function reapplyCurrentAvailabilityAfterStaleEffect(store,staleJob){
   return repaired.jobId?{status:'queued',jobId:repaired.jobId,revision:availabilityIntent(store,listing.id)?.revision??null}:null;
  });
 }
-export function confirmProductSale(store,productId,{soldPlatform=null}={}){
+export function confirmProductSale(store,productId,{soldPlatform=null,saleSignalId=null}={}){
  if(soldPlatform!==null&&!['olx','facebook','lab'].includes(soldPlatform))throw Error('Plataforma da venda inválida.');
  return store.transaction(()=>{
   const product=store.getProduct(productId);if(!product)throw Error('Produto não encontrado.');
@@ -68,13 +70,55 @@ export function confirmProductSale(store,productId,{soldPlatform=null}={}){
   if(inFlightNotice)return {blocked:true,reason:'seller_notification_in_progress'};
   const old=store.getSetting(saleRecordKey(productId),null);
   if(old&&old.soldPlatform!==soldPlatform)throw Error('Venda já confirmada em outra origem.');
-  if(!old)store.setSetting(saleRecordKey(productId),{soldPlatform,confirmedAt:new Date().toISOString()});
+  const productListings=store.listListings().filter(l=>l.productId===productId);
+  if(!old){
+   const previousListings=productListings.map(listing=>({
+    id:listing.id,status:listing.status,
+    availability:availabilityIntent(store,listing.id)?.availability??(listing.status==='published'?'active':listing.status==='paused'?'paused':null)
+   }));
+   store.setSetting(saleRecordKey(productId),{soldPlatform,confirmedAt:new Date().toISOString(),previousListings,...(saleSignalId?{saleSignalId}:{})});
+  }
   store.setSetting(saleKey(productId),true);
   for(const approval of store.listApprovals({status:'pending'}))if(approval.productId===productId)store.resolveApproval(approval.id,{status:'expired',decisionNote:'Venda confirmada.'});
   for(const job of store.listJobs({status:'queued'}))if(job.productId===productId&&['prepare-listing','publish-listing','reply-buyer','edit-listing'].includes(job.kind))store.setJobStatus(job.id,'cancelled','Venda confirmada.');
-  const listings=store.listListings().filter(l=>l.productId===productId).map(l=>requestAvailability(store,l.id,l.platform===soldPlatform?'sold':'paused',{reason:'confirmed-sale'}));
+  const listings=productListings.map(l=>requestAvailability(store,l.id,l.platform===soldPlatform?'sold':'paused',{reason:'confirmed-sale'}));
   store.audit('product.sold',{productId,soldPlatform,listingsUpdated:listings.length});
   return {product,listings,duplicate:Boolean(old)};
+ });
+}
+
+export function reopenProductSale(store,productId,{idempotencyKey,expectedSignalId=null}={}){
+ if(typeof idempotencyKey!=='string'||!/^[a-zA-Z0-9:_-]{1,160}$/.test(idempotencyKey))throw Error('Informe uma chave de idempotência válida.');
+ const receipt='sales.reopen.'+createHash('sha256').update(JSON.stringify([productId,idempotencyKey])).digest('hex');
+ return store.transaction(()=>{
+  const previous=store.getSetting(receipt,null);
+  if(previous)return {...previous,duplicate:true};
+  if(!store.getProduct(productId))throw Error('Produto não encontrado.');
+  const sale=store.getSetting(saleRecordKey(productId),null);
+  if(!store.getSetting(saleKey(productId),false)||expectedSignalId&&sale?.saleSignalId!==expectedSignalId)throw Error('Venda ativa não encontrada.');
+  const pending=store.listJobs().some(job=>job.productId===productId&&
+   ['update-listing','publish-listing','reply-buyer','edit-listing'].includes(job.kind)&&
+   ['running','awaiting_verification'].includes(job.status));
+  if(pending)return {blocked:true,reason:'external_effect_unresolved'};
+  store.deleteSetting(saleKey(productId));store.deleteSetting(saleRecordKey(productId));
+  const snapshot=new Map((sale?.previousListings??[]).map(entry=>[entry.id,entry]));
+  const held=isPublicationHeld(store,productId);
+  const listings=store.listListings().filter(listing=>listing.productId===productId).map(listing=>{
+   const previous=snapshot.get(listing.id);
+   if(!listing.externalUrl&&['draft','prepared','error'].includes(previous?.status)){
+    store.deleteSetting(key(listing.id));
+    store.updateListingStatus(listing.id,previous.status);
+    return {id:listing.id,jobId:null,requestedStatus:previous.status};
+   }
+   const restoreActive=previous?previous.availability==='active':listing.platform===sale?.soldPlatform&&Boolean(listing.externalUrl);
+   const target=restoreActive&&!held?'active':'paused';
+   const result=requestAvailability(store,listing.id,target,{reason:'sale-reopened',reopen:true});
+   return {id:listing.id,jobId:result.jobId,requestedStatus:result.requestedStatus};
+  });
+  const result={productId,listings,saleSignalId:sale?.saleSignalId??null};
+  store.setSetting(receipt,result);
+  store.audit('product.sale_reopened',{productId,listings:listings.length});
+  return result;
  });
 }
 // A publish may finish after the seller has confirmed the sale; never leave that listing active.

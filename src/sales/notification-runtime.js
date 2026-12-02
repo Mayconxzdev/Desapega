@@ -42,6 +42,12 @@ export class NotificationRuntime {
      this.store.cancelOutbox(item.id,'Proposta resolvida antes da entrega.',{claimed:true});
      continue;
     }
+    const saleId=item.idempotencyKey?.startsWith('sale-signal:')?item.idempotencyKey.slice('sale-signal:'.length):null;
+    const sale=saleId?this.store.db.prepare('SELECT product_id,state FROM sale_signal WHERE id=?').get(saleId):null;
+    if(saleId&&(sale?.state!=='RESERVED'||this.store.getSetting('sales.confirmed-sold.'+sale.product_id,false))){
+     this.store.cancelOutbox(item.id,'Verificação de venda encerrada.',{claimed:true});
+     continue;
+    }
     const route=this._resolve(item.payload.route);
     if(!route?.ready){this.store.markOutboxFailed(item.id,route?'Canal autorizado temporariamente desconectado.':'Destinatário original não disponível; aguardando revisão.',{retryable:!item.payload.route||Boolean(route)});continue;}
     try{

@@ -43,6 +43,8 @@ import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
+import { SaleSignalRuntime } from './sales/sale-signal.js';
+import { scanUploadedPixReceipt } from './sales/proof-ocr.js';
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
@@ -321,7 +323,8 @@ export function createApplication(config = appConfig(), deps = {}) {
     deps.telegram ??
     new TelegramChannel({ store, security, dataDir:config.dataDir });
   const notifications=new NotificationRuntime({store,whatsapp,telegram});
-  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents });
+  const saleSignals=new SaleSignalRuntime({store,notifications,level:()=>autonomy.status({ready:autonomyReady()}).expandedAutonomy?'A4':'A0'});
+  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents, saleSignals });
 
   const adapterCache = new Map();
   const activeConnectPromises = new Map();
@@ -529,7 +532,7 @@ export function createApplication(config = appConfig(), deps = {}) {
 
   const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy,agents });
   const workerConcurrency=()=>engine.hardwareProfile?.maxConcurrentBrowsers>=2&&os.freemem()>=2500*1024**2?2:1;
-  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents });
+  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents,saleSignals });
   const scheduleInbox=(platform,trigger)=>agents.runSync('inbox.schedule',()=>scheduleInboxPolls({store,config,worker,authorize:browserPolicy,onlyPlatform:platform,trigger}),{platform});
   const mobileCompanion = deps.mobileCompanion ?? new MobileCompanionGateway({ store, eventHub, nlp, negotiation, notifications, scheduleInbox });
   const emailIntake = deps.emailIntake ?? new EmailIntakeParser({ store, eventHub, scheduleInbox });
@@ -1335,6 +1338,22 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // Anúncios (pause / sold)
+        const reopenSale=route.match(/^\/api\/sales\/([^/]+)\/reopen$/);
+        if(reopenSale){
+          const outcome=saleSignals.reopen(reopenSale[1],b.idem_key,{falseSale:b.reason==='false_sale'});
+          return json(res,outcome.blocked?409:200,outcome);
+        }
+        const saleReceipt=route.match(/^\/api\/sales\/([^/]+)\/receipt$/);
+        if(saleReceipt){
+          if(typeof b.idem_key!=='string'||!/^[a-zA-Z0-9:_-]{1,160}$/.test(b.idem_key))throw new HttpError('Informe uma chave de idempotência válida.',400);
+          const signal=saleSignals.find(saleReceipt[1]);
+          if(!signal)throw new HttpError('Sinal de venda não encontrado.',404);
+          const previous=saleSignals.receiptRequest(signal.id,b.idem_key);
+          if(previous)return json(res,200,previous);
+          const proof=await scanUploadedPixReceipt({mime:b.mime,base64:b.base64});
+          const outcome=saleSignals.attachReceipt(signal.id,proof,{idempotencyKey:b.idem_key});
+          return json(res,200,{id:outcome.id,state:outcome.state,score:outcome.score});
+        }
         const listEdit=route.match(/^\/api\/listings\/([^/]+)\/edit$/);
         if(listEdit)return json(res,200,requestListingEdit(store,listEdit[1],b.patch??b));
         const listAvailability=route.match(/^\/api\/listings\/([^/]+)\/(pause|resume)$/);
@@ -1653,7 +1672,7 @@ export function createApplication(config = appConfig(), deps = {}) {
                     await agents.run('runtime.reconcile',()=>worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()}));
                   }
                 }
-                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();autonomy.tick({ready:autonomyReady()});}
+                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();autonomy.tick({ready:autonomyReady()});saleSignals.tick();}
                 });
               } catch {
                 // Supervisor registra a falha sem reexecutar mutações incertas.

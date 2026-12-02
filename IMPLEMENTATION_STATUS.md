@@ -1,3 +1,11 @@
+# W3 — sinais de venda verificados em QA
+
+A migração v8 cria a tabela de sinais. O teste restaura a cópia v7 em outro diretório e confirma a preservação dos produtos. A pontuação combina intenção, último valor negociado, recibo, retirada, relato do vendedor e silêncio. A pergunta com ✅/❌ tem código por proposta e deduplicação. A pontuação intermediária não altera disponibilidade. O backup portátil preserva a venda e as intenções anteriores dos anúncios. Perguntas pendentes são descartadas na restauração.
+
+`POST /api/sales/{id}/reopen` recebe `idem_key` e só enfileira a reabertura após a reconciliação de escritas incertas. `POST /api/sales/{id}/receipt` recebe `idem_key`, MIME de JPG/PNG e base64. A imagem é processada pelo OCR do Windows em diretório temporário e descartada. Uma imagem sintética retornou R$ 1.840,00 no Windows. As 12 combinações de pontuação passaram, sem falso positivo nos cenários negativos. A4 pode concluir com evidência autenticada do vendedor e pontuação suficiente. O runtime atual precisa de uma integração com fonte independente de liquidação para fechar sem relato do vendedor. O relist em conta real e o volume de vendas da definição de pronto também precisam de comprovação.
+
+Em 02/12/2026, `npm run qualify:autonomy` aprovou **554/554** testes em 142 arquivos, com zero falhas, cancelamentos ou skips. Python e Rust/MSVC passaram 3/3 cada. Auditorias npm de produção registraram zero vulnerabilidades nas duas árvores. O sidecar passou smoke de HTTP, UI e MCP, com importação do artefato técnico em banco isolado. Revisão SHA-256 `11640978378e205066fb033784e0c4beb9ac2de6dbb26ac2d93db4b056bda22a`.
+
 # W2 — negociação verificada em QA
 
 O motor de ofertas toma decisões de aceite, contraproposta, recusa e revisão. A configuração de 10% funciona em produto sem piso próprio, inclusive nos dados legados. O envio revalida a faixa, o preço publicado e a mensagem de origem. Uma revisão de risco não autoriza aprovar valor abaixo do piso. A matriz de 14 casos e os testes focados passaram (45/45, incluindo envio sintético e invalidação por mudança de desconto). O motor aceita um sinal de risco quando fornecido pelo chamador. O inbox atual não produz esse sinal.

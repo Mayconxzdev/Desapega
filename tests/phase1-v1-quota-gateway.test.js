@@ -11,23 +11,23 @@ import { FreeGateway } from '../src/ai/free-gateway.js';
 
 test('v7 backs up and upgrades an existing v6 database, preserving data', () => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-v7-'));
+  let store;
   try {
-    let store=new Store(dir);
+    store=new Store(dir);
     store.setSetting('test.v6','preserved');
-    store.db.exec('DROP TABLE quota_reservation; DROP TABLE quota; DELETE FROM schema_migrations WHERE version=7');
+    store.db.exec('DROP TABLE sale_signal; DROP TABLE quota_reservation; DROP TABLE quota; DELETE FROM schema_migrations WHERE version>=7');
     store.close();
     store=new Store(dir);
-    assert.equal(store.getSchemaVersion(),7);
+    assert.equal(store.getSchemaVersion(),8);
     assert.equal(store.getSetting('test.v6'),'preserved');
-    const backups=fs.readdirSync(path.join(dir,'migration-backups'));
+    const backups=fs.readdirSync(path.join(dir,'migration-backups')).filter(name=>name.startsWith('before-v7-'));
     assert.equal(backups.length,1);
     const original=new DatabaseSync(path.join(dir,'migration-backups',backups[0]),{readOnly:true});
     try {
       assert.equal(original.prepare('SELECT MAX(version) v FROM schema_migrations').get().v,6);
       assert.equal(original.prepare("SELECT value FROM settings WHERE key='test.v6'").get().value,'preserved');
     } finally { original.close(); }
-    store.close();
-  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+  } finally {try{store?.close()}finally{fs.rmSync(dir,{recursive:true,force:true});}}
 });
 
 test('quota rejects paid/duplicate calls, charges uncertain attempts, and shares caps across models', () => {

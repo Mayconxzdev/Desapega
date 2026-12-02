@@ -111,3 +111,31 @@ test('worker sends a configured counter and blocks a queued quote after discount
   assert.equal(app.store.getJobCommit(app.store.getJob(stale.replyJob.id)),null);
  }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('seller sale-signal confirmation and reopen use the authenticated API and preserve idempotency',async()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'desapega-http-sale-signal-'));
+ const app=createApplication(appConfig({port:0,dataDir:dir,disableBackgroundWorker:true,disableAutoRestore:true}));
+ try{
+  await app.listen();
+  const base='http://127.0.0.1:'+app.server.address().port;
+  const init=await fetch(base+'/');const cookie=init.headers.get('set-cookie').split(';')[0];
+  const product=app.store.addProduct({title:'iPhone 13',price:1900});
+  const listing=app.store.saveListingDraft(product.id,'olx',{title:product.title,priceCents:product.priceCents});
+  app.store.updateListingStatus(listing.id,'published','https://www.olx.com.br/d/fixture-123456789');
+  app.store.setSetting('sales.rules',{defaultDiscountPercent:10});
+  await app.negotiation.processIncomingBuyerMessage({platform:'olx',productId:product.id,listingId:listing.id,conversationExternalId:'thread-signal',messageExternalId:'offer',text:'Fecho por R$ 1.840 e vou buscar às 15h.'});
+  const ask=app.store.listOutbox().find(item=>item.idempotencyKey.startsWith('sale-signal:'));
+  assert.ok(ask);
+  assert.equal(app.store.listOutbox().filter(item=>item.idempotencyKey.startsWith('approval:')).length,0);
+  const id=ask.idempotencyKey.slice('sale-signal:'.length);
+  await app.nlp.handleSellerMessage({senderKey:'wa:owner',messageId:'unrelated',isFromMe:true,text:'✅'});
+  assert.equal(app.store.getSetting('sales.confirmed-sold.'+product.id,false),false);
+  const confirmed=await app.nlp.handleSellerMessage({senderKey:'wa:owner',messageId:'confirm',isFromMe:true,text:'✅ #'+id.slice(0,8)});
+  assert.equal(confirmed.action,'sale_confirmed');
+  const reopen=(headers)=>fetch(base+'/api/sales/'+id+'/reopen',{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify({idem_key:'restore-test'})});
+  assert.equal((await reopen({})).status,401);
+  assert.equal((await reopen({cookie})).status,200);
+  assert.equal((await (await reopen({cookie})).json()).duplicate,true);
+  assert.equal(app.store.listJobs({kind:'update-listing',status:'queued'}).filter(job=>job.payload.availability==='active').length,1);
+ }finally{await app.close();rmSync(dir,{recursive:true,force:true});}
+});

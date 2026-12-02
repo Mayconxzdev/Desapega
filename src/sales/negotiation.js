@@ -45,12 +45,13 @@ export function extractBuyerOfferCents(text) { return buyerOfferCents(text); }
  * - Atualização de disponibilidade pós-venda
  */
 export class NegotiationEngine {
-  constructor({ store, whatsapp = null, aiRouter = null, notifications = null, agents=null } = {}) {
+  constructor({ store, whatsapp = null, aiRouter = null, notifications = null, agents=null, saleSignals=null } = {}) {
     this.store = store;
     this.agents=agents;
     this.whatsapp = whatsapp;
     this.aiRouter = aiRouter;
     this.notifications = notifications;
+    this.saleSignals = saleSignals;
     this._ensureTables();
   }
 
@@ -230,8 +231,11 @@ export class NegotiationEngine {
       if(recorded.duplicated)return {duplicated:true,conversation,message:recorded.message};
       if(this.store.getSetting('sales.confirmed-sold.'+productId,false))return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido.'};
       if(injectionCheck.isInjection)this.store.audit('buyer.prompt_injection.blocked',{conversationId:conversation.id,platform});
+      const offerEscalated=offerAssessment?.decision==='escalate_human';
+      const saleSignal=injectionCheck.isInjection?null:this.saleSignals?.observeBuyer({conversation,text:bodyToStore,offeredCents,suppressPrompt:offerEscalated});
+      if(saleSignal?.state==='confirmed')return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido.'};
       let approval=null;
-      if(requiresApproval){
+      if(requiresApproval&&(offerEscalated||saleSignal?.state!=='RESERVED')){
         const summary=buyerName+' ofereceu '+formatBRL(offeredCents)+' no '+product.title+' ('+platform+')';
         approval=this._createApproval({type:offeredCents>=product.priceCents?'closing':'discount',productId:product.id,conversationId:conversation.id,listingId,summary,payload:{offeredCents,buyerName,platform,sourceMessageId:messageExternalId,reason:offerAssessment.reason??'Comprador propôs fechar'}});
         const notice='Nova proposta: '+summary+'. Para aprovar, responda "Pode aceitar proposta #'+approval.id.slice(0,8)+'". Aprovar não confirma a venda.';
