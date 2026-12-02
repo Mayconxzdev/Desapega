@@ -216,3 +216,33 @@ jobs:
           name: qa-core-linux
           path: qa-ci/
           if-no-files-found: warn
+
+  openclaw-contract-linux:
+    name: OpenClaw upstream real (laboratório sem credenciais)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Instalar release fixada em diretório temporário
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/desapega-openclaw" qa-ci
+          npm install --prefix "$RUNNER_TEMP/desapega-openclaw" --omit=dev --save-exact --no-audit --no-fund openclaw@2026.11.13 2>&1 | tee qa-ci/openclaw-install.log
+      - name: Validar relay e gateway upstream com dados sintéticos
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/v1-openclaw-bridge.test.js 2>&1 | tee qa-ci/openclaw-contract.log
+          node scripts/smoke-openclaw.mjs "$(command -v node)" "$RUNNER_TEMP/desapega-openclaw/node_modules/openclaw/openclaw.mjs" 2>&1 | tee qa-ci/openclaw-upstream.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-openclaw-contract
+          path: qa-ci/
+          if-no-files-found: warn

@@ -134,6 +134,12 @@ export const api = {
 
   // IA & Backups
   aiStatus: () => request('/api/ai/status'),
+  startFreeCloudOAuth: consent=>request('/api/ai/free-cloud/oauth/start',{method:'POST',body:JSON.stringify({consent})}),
+  freeCloudOAuthStatus: ()=>request('/api/ai/free-cloud/oauth/status'),
+  cancelFreeCloudOAuth: ()=>request('/api/ai/free-cloud/oauth/cancel',{method:'POST',body:'{}'}),
+  connectFreeCloud: (apiKey,consent) => request('/api/ai/free-cloud/connect',{method:'POST',body:JSON.stringify({apiKey,consent})}),
+  testFreeCloud: () => request('/api/ai/free-cloud/test',{method:'POST',body:'{}'}),
+  disconnectFreeCloud: () => request('/api/ai/free-cloud/disconnect',{method:'POST',body:'{}'}),
   aiProvisionStatus: () => request('/api/ai/provision/status'),
   aiProvision: (payload = {}) => request('/api/ai/provision', {method:'POST',body:JSON.stringify(payload)}),
   aiConfig: (payload) =>
