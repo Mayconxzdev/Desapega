@@ -220,7 +220,8 @@
           };
         })
         .filter(Boolean);
-      return { ok: true, verified: true, count: threads.length, threads };
+      // Previews are not verified messages or proof of thread identity.
+      return { ok: true, verified: false, identityVerified: false, count: threads.length, threads };
     }
     if (command.kind === 'send_message') {
       // A generic composer is not proof of the buyer/thread identity.
@@ -279,30 +280,34 @@
     }).catch?.(() => {});
   }
 
-  // Wake-up only: never collect text, names, unread badges or conversation identifiers.
-  // Restrict observation to the marketplace inbox, not unrelated personal chats.
-  function inboxPage() {
+  // Scoped wake-up only, never relay buyer content or identities.
+  function inboxUrl() {
     const u = new URL(location.href);
-    return (u.protocol==='https:' && !u.port &&
-      ((u.hostname==='chat.olx.com.br') ||
-       (u.hostname==='www.facebook.com' && /^\/marketplace\/inbox(?:\/|$)/.test(u.pathname))));
+    if (u.protocol!=='https:' || u.port || u.username || u.password) return null;
+    if (u.hostname==='chat.olx.com.br' && u.pathname==='/') return 'https://chat.olx.com.br/';
+    if (u.hostname==='www.facebook.com' && /^\/marketplace\/inbox\/?$/.test(u.pathname)) return 'https://www.facebook.com/marketplace/inbox';
+    return null;
   }
   let inboxTimer = null;
   let lastWake = 0;
-  if (api?.runtime?.sendMessage && typeof MutationObserver === 'function') {
-    const observer = new MutationObserver(() => {
-      if (!inboxPage() || inboxTimer || Date.now()-lastWake<10000) return;
+  if (api?.runtime?.sendMessage && typeof MutationObserver === 'function' && document.body) {
+    const selector='[data-thread-id],[data-conversation-id],[data-message-id],[data-testid*="thread"],[data-testid*="conversation"],[data-testid*="message"]';
+    const matches=node=>node?.nodeType===1&&(node.matches?.(selector)||node.closest?.(selector)||node.querySelector?.(selector));
+    const observer = new MutationObserver(records => {
+      if (!inboxUrl() || inboxTimer || Date.now()-lastWake<10000 ||
+          !records.some(r=>matches(r.target?.nodeType===3?r.target.parentElement:r.target)||Array.from(r.addedNodes||[]).some(matches))) return;
       inboxTimer = setTimeout(() => {
         inboxTimer = null;
-        if (!inboxPage() || detectExternalRestriction().restricted) return;
+        const url=inboxUrl();
+        if (!url || detectExternalRestriction().restricted) return;
         lastWake = Date.now();
-        api.runtime.sendMessage({type:'desapega_page_event',payload:{
-          platform:detectPlatform(location.href),eventType:'InboxWakeRequested',
-          url:location.origin+location.pathname,restricted:false,
-        }}).catch?.(()=>{});
+        Promise.resolve(api.runtime.sendMessage({type:'desapega_page_event',payload:{
+          platform:detectPlatform(location.href),eventType:'InboxChangedHint',url,restricted:false,
+        }})).catch(()=>{});
       },400);
     });
-    if (document.body) observer.observe(document.body,{childList:true,subtree:true});
+    observer.observe(document.body,{childList:true,subtree:true,characterData:true});
+    window.addEventListener('pagehide',()=>{observer.disconnect();if(inboxTimer)clearTimeout(inboxTimer);},{once:true});
   }
 
   // Isolated custom-event bridge for local verification and Playwright cooperative tests.
