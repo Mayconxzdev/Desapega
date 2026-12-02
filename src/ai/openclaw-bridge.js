@@ -49,8 +49,8 @@ export class OpenClawBridge {
    if(!job||job.used||job.controller.signal.aborted)return json(res,409,{error:'no_active_job'});
    let body;try{body=await readBody(req);}catch{return json(res,400,{error:'invalid_body'});}
    if(this.pending!==job||job.used||job.controller.signal.aborted)return json(res,409,{error:'no_active_job'});
-   const last=Array.isArray(body?.messages)?body.messages.filter(m=>m?.role==='user').at(-1):null;
-   const text=contentText(last?.content);
+   const userTexts=Array.isArray(body?.messages)?body.messages.filter(m=>m?.role==='user').map(m=>contentText(m.content)):[];
+   const text=userTexts.join('\n');
    // The model-facing message is reconstructed from the trusted pending job, not the agent prompt.
    if(body?.model!==MODEL||!Array.isArray(body.messages))return json(res,400,{error:'invalid_job_model'});
    if((Array.isArray(body.tools)&&body.tools.length)||body.messages.some(m=>m?.role==='tool'||m?.tool_calls?.length))return json(res,400,{error:'invalid_job_tools'});
@@ -61,7 +61,7 @@ export class OpenClawBridge {
    const offset=text.indexOf(marker);
    if(offset<0||text.indexOf(marker,offset+marker.length)>=0||
       (offset>0&&/[A-Za-z0-9_:-]/.test(text[offset-1]))||
-      /[A-Za-z0-9_-]/.test(text[offset+marker.length]||''))return json(res,400,{error:'invalid_job_marker'});
+      /[A-Za-z0-9_-]/.test(text[offset+marker.length]||''))return json(res,400,{error:'invalid_job_marker',diagnostic:{roles:body.messages.map(m=>typeof m?.role==='string'?m.role.slice(0,16):'unknown').slice(0,20),userLengths:userTexts.map(t=>t.length).slice(0,20),prefixPresent:text.includes(markerPrefix),markerPresent:offset>=0,duplicate:offset>=0&&text.indexOf(marker,offset+marker.length)>=0,boundaryBefore:offset>0&&/[A-Za-z0-9_:-]/.test(text[offset-1]),boundaryAfter:offset>=0&&/[A-Za-z0-9_-]/.test(text[offset+marker.length]||'')}});
    job.used=true;
    try{
      const result=await this.infer(job.messages,{signal:job.controller.signal,timeoutMs:12000});
