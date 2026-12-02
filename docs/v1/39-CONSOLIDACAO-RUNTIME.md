@@ -36,3 +36,15 @@ Worktree: `desapega-v1-qa`; branch `feat/v1-commercial-consolidation`; base `bf6
 ## Gates externos ainda não realizados
 
 C01–C06 em contas comerciais OLX e Facebook, WhatsApp/Telegram no aparelho do titular, autenticação e políticas atuais, inferência cloud real com chave gratuita aprovada, integração segura OpenClaw/OmniRoute, VM Windows limpa D01/D02, assinatura Authenticode. Testes interceptados não são homologação de marketplace. Não se considera concluído um anúncio sem confirmação externa; não se contornam desafios de segurança nem se enviam mensagens a compradores em QA.
+
+## Fechamento validado — 02/12/2026
+
+- Código da rodada: commit local `cf6cbca`, 24 arquivos alterados. Branch `feat/v1-commercial-consolidation`.
+- Regressão integral Windows, 138 arquivos de teste, Chromium real e FlaUI: **485/485**, 0 falhas, 0 skips, 0 cancelamentos, 749.470,92 ms. TAP: `%TEMP%/desapega-v1-consolidation-regression.tap`. O teste utiliza fixtures/dados temporários e publicação comercial desativada no ambiente; as jornadas interceptam a rede e simulam os efeitos externamente.
+- Rust/Tauri x64 MSVC: **3/3**. Python: **3/3**. npm audit de produção: raiz e frontend, 0 vulnerabilidades reportadas.
+- Instalador NSIS x64: `releases/Desapega-V1-QA-20261202-111011-candidate.exe`, 42.206.055 bytes (40,25 MiB), SHA-256 `1873A442786FA269265E96E128D4BAF01C702EB2A6B9C15D345242AB1F0B5F1D`, Authenticode `NotSigned`. Versão interna 0.2.1, evolução V1 QA.
+- Extração 7-Zip: 2.636 arquivos; **2.628/2.628** hashes dos arquivos do sidecar conferidos contra a origem. Smoke do sidecar extraído: `{"ok":true,"mode":"draft-only","agents":7,"authRequired":true,"uiVerified":true,"commercialProof":false}`. Script reproduzível: `scripts/verify-v1-installer.ps1 -Installer <caminho-do-exe>`.
+- Projeto original preservado em `14f09e3` (main local, três commits à frente do remoto e alterações pré-existentes intactas). Nenhum push, merge, instalação sobre a existente ou mudança nas contas.
+- A CLI Codex respondeu HTTP 401; as alterações foram feitas diretamente via Desktop Commander.
+
+**Conclusão:** aprovado como candidato técnico QA. Não é homologação comercial, não ativa OpenClaw/OmniRoute em produção, não representa transcrição de áudio nem prova de publicação/negociação em contas reais. A validação com titular e o gate de segurança das dependências experimentais permanecem obrigatórios.
