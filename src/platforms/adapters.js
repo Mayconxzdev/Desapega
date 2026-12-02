@@ -1413,7 +1413,7 @@ export class MarketplaceAdapter {
       throw new Error('Helper de segurança DPAPI obrigatório para salvar sessão criptografada.');
     }
     fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
-    const encrypted = await encryptFn.call(this.security, JSON.stringify(stateObj));
+    const encrypted = await encryptFn.call(this.security, JSON.stringify(stateObj), { dataDir: this.dataDir });
     fs.writeFileSync(targetPath, encrypted, { mode: 0o600 });
     return targetPath;
   }
@@ -1424,7 +1424,7 @@ export class MarketplaceAdapter {
       throw new Error('Helper de segurança DPAPI obrigatório para ler sessão criptografada.');
     }
     const cipherText = fs.readFileSync(targetPath, 'utf8');
-    const plain = await decryptFn.call(this.security, cipherText);
+    const plain = await decryptFn.call(this.security, cipherText, { dataDir: this.dataDir });
     return JSON.parse(plain);
   }
 
