@@ -22,8 +22,8 @@
   function detectPlatform(urlStr) {
     try {
       const u = new URL(urlStr);
-      if (u.hostname === 'www.olx.com.br') return 'olx';
-      if (u.hostname === 'www.facebook.com' && u.pathname.startsWith('/marketplace')) return 'facebook';
+      if (u.protocol==='https:' && !u.port && !u.username && !u.password && ['www.olx.com.br','chat.olx.com.br'].includes(u.hostname)) return 'olx';
+      if (u.protocol==='https:' && !u.port && !u.username && !u.password && u.hostname === 'www.facebook.com' && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'facebook';
       if (['127.0.0.1', 'localhost'].includes(u.hostname)) return 'lab';
       return null;
     } catch {
@@ -277,6 +277,32 @@
         fieldCount: restriction.restricted ? 0 : collectSemanticFields().count,
       },
     }).catch?.(() => {});
+  }
+
+  // Wake-up only: never collect text, names, unread badges or conversation identifiers.
+  // Restrict observation to the marketplace inbox, not unrelated personal chats.
+  function inboxPage() {
+    const u = new URL(location.href);
+    return (u.protocol==='https:' && !u.port &&
+      ((u.hostname==='chat.olx.com.br') ||
+       (u.hostname==='www.facebook.com' && /^\/marketplace\/inbox(?:\/|$)/.test(u.pathname))));
+  }
+  let inboxTimer = null;
+  let lastWake = 0;
+  if (api?.runtime?.sendMessage && typeof MutationObserver === 'function') {
+    const observer = new MutationObserver(() => {
+      if (!inboxPage() || inboxTimer || Date.now()-lastWake<10000) return;
+      inboxTimer = setTimeout(() => {
+        inboxTimer = null;
+        if (!inboxPage() || detectExternalRestriction().restricted) return;
+        lastWake = Date.now();
+        api.runtime.sendMessage({type:'desapega_page_event',payload:{
+          platform:detectPlatform(location.href),eventType:'InboxWakeRequested',
+          url:location.origin+location.pathname,restricted:false,
+        }}).catch?.(()=>{});
+      },400);
+    });
+    if (document.body) observer.observe(document.body,{childList:true,subtree:true});
   }
 
   // Isolated custom-event bridge for local verification and Playwright cooperative tests.

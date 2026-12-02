@@ -52,3 +52,18 @@ test('disabled, paused, unauthorised or disconnected accounts cannot schedule re
  store.upsertAccount({platform:'olx',status:'session_unverified'});
  const jobs=tick();assert.equal(jobs.length,1);assert.equal(jobs[0].platform,'facebook');
 });
+
+test('extension wake-up is scoped to one platform and still requires existing authorization',t=>{
+ const {store,config,worker}=fixture(t);
+ const at=Date.now();
+ const wake=(authorize,when=at)=>scheduleInboxPolls({store,config,worker,authorize,at:when,onlyPlatform:'olx',trigger:'extension_push'});
+ assert.deepEqual(wake(()=>({allowed:false})),[]);
+ const jobs=wake(()=>({allowed:true}));
+ assert.equal(jobs.length,1);assert.equal(jobs[0].platform,'olx');
+ assert.equal(jobs[0].payload.trigger,'extension_push');
+ assert.deepEqual(wake(()=>({allowed:true}),at+100),[]);
+ store.setJobStatus(jobs[0].id,'completed');
+ assert.deepEqual(wake(()=>({allowed:true}),at+1000),[]);
+ assert.equal(wake(()=>({allowed:true}),at+12000).length,1);
+ assert.equal(store.listJobs({platform:'facebook'}).length,0);
+});

@@ -1440,7 +1440,22 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (headerToken && !extensionBridge.validateToken(headerToken)) {
             throw new HttpError('Token da extensão inválido.', 403);
           }
-          return json(res, 200, security.redactSecrets(extensionBridge.ingestExtensionEvent(b)));
+          const eventResult=extensionBridge.ingestExtensionEvent(b);
+          const signal=b.payload;
+          if(eventResult.ok===true && eventResult.hub?.accepted===true && headerToken && extensionBridge.validateToken(headerToken) &&
+             signal?.eventType==='InboxWakeRequested' && signal.restricted===false && ['olx','facebook'].includes(signal.platform)){
+            const client=extensionBridge.activeClients().find(c=>c.clientId===b.clientId);
+            let valid=false;
+            try{
+              const address=new URL(signal.url);
+              valid=address.protocol==='https:'&&!address.port&&!address.username&&!address.password&&
+                ((signal.platform==='olx'&&address.hostname==='chat.olx.com.br')||
+                 (signal.platform==='facebook'&&address.hostname==='www.facebook.com'&&/^\/marketplace\/inbox(?:\/|$)/.test(address.pathname)))&&
+                client?.marketplaceTabs?.some(t=>{try{const tab=new URL(t.url);return tab.origin===address.origin&&tab.pathname===address.pathname;}catch{return false;}});
+            }catch{}
+            if(valid)scheduleInboxPolls({store,config,worker,authorize:browserPolicy,onlyPlatform:signal.platform,trigger:'extension_push'});
+          }
+          return json(res, 200, security.redactSecrets(eventResult));
         }
 
         if (route === '/api/extension/register-manifests') {

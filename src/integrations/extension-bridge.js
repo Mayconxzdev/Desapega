@@ -13,7 +13,7 @@ function platformForUrl(address) {
     const u = new URL(address);
     if (u.username || u.password) return null;
     if (u.protocol === 'https:' && !u.port) {
-      if (u.hostname === 'www.olx.com.br') return 'olx';
+      if (['www.olx.com.br','chat.olx.com.br'].includes(u.hostname)) return 'olx';
       if (u.hostname === 'www.facebook.com' && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'facebook';
     }
     if (u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname)) return 'lab';

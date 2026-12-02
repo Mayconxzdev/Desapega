@@ -14,10 +14,11 @@ export function inboxJobCurrent(store,config,job){
  const current=scope(store,config,job.platform);
  return Boolean(current&&current.accountId===job.payload.accountId&&current.sessionDigest===job.payload.sessionDigest&&hasActiveInventory(store,job.platform));
 }
-export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}){
+export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),onlyPlatform=null,trigger='poll'}){
  if(!config.livePublishingEnabled||worker.isPaused()||!Number.isSafeInteger(at))return [];
  const created=[];
  for(const platform of PLATFORMS){
+  if(onlyPlatform!==null&&platform!==onlyPlatform)continue;
   try{
    store.transaction(()=>{
     const current=scope(store,config,platform);
@@ -31,11 +32,12 @@ export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now()}
     const previous=remaining.find(j=>j.payload?.scheduled===true&&j.payload.accountId===current.accountId&&j.payload.sessionDigest===current.sessionDigest&&j.status!=='cancelled');
     // A missing/ambiguous inbox isn't evidence of success. Avoid a tight loop on
     // structural failures, while allowing the other platform to keep working.
-    const interval=Math.max(1000,config.syncInboxIntervalMs||45000);
+    const interval=trigger==='extension_push'?Math.max(10000,Math.min(45000,config.syncInboxIntervalMs||45000)):Math.max(1000,config.syncInboxIntervalMs||45000);
+    if(trigger==='extension_push'&&previous&&at-Date.parse(previous.updatedAt)<10000)return;
     if(previous&&previous.status!=='completed'&&at-Date.parse(previous.updatedAt)<Math.max(60000,interval*4))return;
     const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/interval);
     if(store.getJobByIdempotencyKey(key))return;
-    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current}}));
+    created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current,trigger:trigger==='extension_push'?'extension_push':'poll'}}));
    });
   }catch(error){
    // One platform's local failure must not prevent the other's schedule.
