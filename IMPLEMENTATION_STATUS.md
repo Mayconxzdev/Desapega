@@ -1,3 +1,9 @@
+# W4 — preservação de mensagens verificada em QA
+
+A conversa registra a mensagem original com redação de credenciais e evidência `injection_suspected` vinculada à mensagem. A leitura monetária examina o original e resolve divergências pelo trecho conversacional. O comando suspeito fica fora do contexto de resposta. A oferta de R$ 1.800 no cenário misto permanece registrada e recebe avaliação local. O trecho suspeito não abre aprovação, dispara atendimento ou altera o estado do anúncio. Os testes focados cobrem comandos quebrados em linhas, valores presentes somente no comando, quantidade não monetária e credenciais sintéticas em português.
+
+`npm run qualify:autonomy` aprovou **559/559** testes em 143 arquivos, sem falhas, cancelamentos ou skips. Python e Rust/MSVC passaram 3/3 cada. As auditorias npm registraram zero vulnerabilidades em ambas as árvores. O sidecar passou no smoke isolado de HTTP, UI e MCP após expiração do primeiro smoke MCP sob carga. A evidência técnica foi importada em banco isolado. Revisão SHA-256 `101a38fbfaa9adbe3f4e9cbf310e17bb7dc6b9f9dee80f25dcef6638c03be9de`.
+
 # W3 — sinais de venda verificados em QA
 
 A migração v8 cria a tabela de sinais. O teste restaura a cópia v7 em outro diretório e confirma a preservação dos produtos. A pontuação combina intenção, último valor negociado, recibo, retirada, relato do vendedor e silêncio. A pergunta com ✅/❌ tem código por proposta e deduplicação. A pontuação intermediária não altera disponibilidade. O backup portátil preserva a venda e as intenções anteriores dos anúncios. Perguntas pendentes são descartadas na restauração.
