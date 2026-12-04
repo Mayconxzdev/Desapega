@@ -1,3 +1,7 @@
+# W7 — runtime nativo e recuperação em QA
+
+O mesmo job/lease compartilha uma única execução, inclusive despacho reentrante e falha. Um processo filho real interrompido após o registro de commit foi recuperado em awaiting_verification, sem replay. MCP permanece somente leitura, por escopo e lease. 27/27 focados; 573/573 integrais em 145 arquivos, zero falhas/skips; auditorias 0/0; frontend e sidecar leve HTTP/UI/MCP aprovados, sete papéis, commercialProof=false. Release e20802166bfc11b2b1dd97b911db78e715b6e98429964d9d7eb5bdd29546f23f; artefato 5bf9abb2e630f3b4958b73507e1702fd5457796c6ccb4b146c3555a9196ead51. Evidências em %LOCALAPPDATA%/Desapega-QA-W7-Continuation-47dbdfec27254f539501c33091ebf116/qualification. OpenClaw não é requisito do perfil leve. Python/Rust desta revisão ainda não reexecutados. Próximo W8.1.
+
 # W6 — conexão de provedor em QA
 
 A tela reaproveita a conexão gratuita do OpenRouter e a verificação da chave. Após consentimento, colar uma chave completa no campo inicia a conexão. O navegador entrega apenas a colagem feita nesse campo. Desconectar ou revogar o uso da nuvem invalida a verificação que estiver em andamento.

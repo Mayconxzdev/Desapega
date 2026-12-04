@@ -105,3 +105,68 @@ test('supervisor MCP scope is bound to the reconciliation lease and never implie
  store.releaseReconciliation(next);
  await team.close();
 });
+
+test('same durable claim dispatched twice executes only once, including after handler returns',async t=>{
+ const store=fixture(t),team=new AgentTeam({store});
+ store.addJob({kind:'sync-inbox',platform:'olx',idempotencyKey:'duplicate-agent-claim'});
+ const job=store.claimNextJob();let calls=0,release,entered;
+ const gate=new Promise(r=>release=r),ready=new Promise(r=>entered=r);
+ const handler=async()=>{calls++;entered();await gate;return {status:'completed'};};
+ const first=team.runJob(job,handler);await ready;
+ const second=team.runJob(job,()=>assert.fail('duplicate handler'));
+ release();assert.deepEqual(await first,await second);
+ assert.deepEqual(await team.runJob(job,()=>assert.fail('replayed handler')),{status:'completed'});
+ assert.equal(calls,1);
+ store.setClaimedJobStatus(job,'completed');
+ await assert.rejects(team.runJob(job,()=>assert.fail('stale handler')));
+ await team.close();
+});
+test('a failed handler cannot be retried on the same claim',async t=>{
+ const store=fixture(t),team=new AgentTeam({store});
+ store.addJob({kind:'sync-inbox',platform:'olx',idempotencyKey:'agent-claim-failure'});
+ const job=store.claimNextJob();let calls=0;
+ await assert.rejects(team.runJob(job,()=>{calls++;throw Error('fixture failure');}),/fixture failure/);
+ await assert.rejects(team.runJob(job,()=>assert.fail('blind retry')),/fixture failure/);
+ assert.equal(calls,1);store.setClaimedJobStatus(job,'queued');
+ const next=store.claimNextJob();
+ await team.runJob(next,()=>store.setClaimedJobStatus(next,'completed'));
+ await team.close();
+});
+test('abrupt child death preserves commit and receipt; restart reconciles without replay', {timeout:30000}, async t=>{
+ const {spawn}=await import('node:child_process');
+ const {once}=await import('node:events');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'desapega-agent-crash-'));
+ const code="import {Store} from './src/store.js';import {AgentTeam} from './src/runtime/agent-team.js';const s=new Store(process.env.QA_DIR);const a=new AgentTeam({store:s});s.addJob({kind:'publish-listing',platform:'olx',idempotencyKey:'crash-proof'});const j=s.claimNextJob();await a.runJob(j,async()=>{s.beginJobCommit(j,{});console.log('COMMIT_READY');await new Promise(()=>{setInterval(()=>{},1000)});});";
+ const child=spawn(process.execPath,['--input-type=module','-e',code],{cwd:process.cwd(),env:{...process.env,QA_DIR:dir},stdio:['ignore','pipe','pipe']});
+ const exited=once(child,'exit');let stderr='',stdout='';
+ child.stderr.on('data',c=>stderr+=c);
+ let store;
+ try{
+  await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('child readiness timeout: '+stderr)),15000);
+   const done=()=>{clearTimeout(timer);resolve();};
+   child.stdout.on('data',c=>{stdout+=c;if(stdout.includes('COMMIT_READY'))done();});
+   child.once('error',e=>{clearTimeout(timer);reject(e);});
+   child.once('exit',()=>{clearTimeout(timer);if(!stdout.includes('COMMIT_READY'))reject(Error('child exited: '+stderr));});
+  });
+  child.kill('SIGKILL');await exited;
+  store=new Store(dir);const team=new AgentTeam({store});
+  const j=store.getJobByIdempotencyKey('crash-proof');
+  assert.equal(j.status,'running');assert.ok(store.getJobCommit(j));
+  team.recover();store.recoverInterruptedJobs();team.recover();
+  assert.equal(store.getJob(j.id).status,'awaiting_verification');
+  assert.equal(store.claimNextJob(),null);
+  assert.equal(action(team,'publicador','listing.publish').interrupted,1);
+  assert.equal(store.listJobs({kind:'publish-listing'}).length,1);
+  await team.close();
+ }finally{if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}store?.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('synchronous reentrant dispatch shares the claim before invoking a handler',async t=>{
+ const store=fixture(t),team=new AgentTeam({store});
+ store.addJob({kind:'sync-inbox',platform:'olx',idempotencyKey:'agent-reentrant'});
+ const job=store.claimNextJob();let nested;
+ const result=await team.runJob(job,()=>{nested=team.runJob(job,()=>assert.fail('reentrant duplicate'));return {status:'completed'};});
+ assert.deepEqual(await nested,result);
+ store.setClaimedJobStatus(job,'completed');await team.close();
+});

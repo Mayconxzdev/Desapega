@@ -98,8 +98,8 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W4 | [x] QA_OK | Preservar oferta, injeção não executa | 986f752; 559/559 |
 | W5 | [x] QA_OK | Gateway, L3 sem chave/Ollama, Chromium interceptado | 3633580; 564/564 |
 | W6 | [x] QA_OK | OpenRouter PKCE, consentimento e health | fa30bed; 569/569 |
-| W7.1 | [ ] PARCIAL | AgentTeam/Action Hub: escopo/idem/crash integrados | docs/v1/39,40 |
-| W7.2 | [ ] PARCIAL | OpenClaw opcional: provar ganho ou dispensar perfil leve | laboratório |
+| W7.1 | [x] QA_OK | AgentTeam/Action Hub: escopo, dedup de lease, crash real e reconciliação | 573/573; release e2080216; lease liberado |
+| W7.2 | [x] DISPENSADO | OpenClaw não obrigatório no perfil leve; manter laboratório existente, core nativo validado | sidecar leve 7 papéis, HTTP/UI/MCP; sem ativar OpenClaw |
 | W8.1 | [ ] PARCIAL | Verificador status/ID/URL/conta/preço | listing-evidence/adapters |
 | W8.2 | [ ] PENDENTE | Retomar mesmo rascunho e reconciliar | provar sem duplicata |
 | W8.3 | [ ] PARCIAL | Browser/extensão por operação, ambas plataformas | FB histórico |

@@ -41,6 +41,7 @@ export class AgentTeam {
     if(!store)throw Error('AgentTeam requires Store');
     this.store=store;this.clock=clock;this.closed=false;this.closing=false;this.telemetryFailures=0;
     this.queues=new Map(roles.map(role=>[role,new PQueue({concurrency:CONCURRENCY[role]})]));
+    this.claimRuns=new Map();
   }
   read(){
     const state=this.store.getSetting(KEY,null);
@@ -87,7 +88,22 @@ export class AgentTeam {
     const role=Object.hasOwn(AGENT_ACTIONS,action)?AGENT_ACTIONS[action]:null;
     if(this.closing||this.closed||!role||typeof fn!=='function'||!VALID_PLATFORM.has(platform))throw Error('agent_action_scope_denied');
     if(job&&(JOB_ACTIONS[job.kind]!==action||job.platform!==platform))throw Error('agent_job_scope_mismatch');
-    return this.queues.get(role).add(async()=>{
+    // A claim can be delivered twice inside the host. Share its result, even
+    // after the handler returns while the lease is still current. The durable
+    // job and commit marker (not this cache) remain authoritative on restart.
+    let claimKey=null;
+    if(job){
+      this.store.assertJobLease(job);
+      for(const [key,entry] of this.claimRuns){
+        try{this.store.assertJobLease(entry.job);}catch{this.claimRuns.delete(key);}
+      }
+      claimKey=job.id+":"+job.leaseToken;
+      const existing=this.claimRuns.get(claimKey);
+      if(existing)return existing.promise;
+    }
+    const receipt=claimKey?Promise.withResolvers():null;
+    if(receipt)this.claimRuns.set(claimKey,{job:{...job},promise:receipt.promise});
+    const promise=this.queues.get(role).add(async()=>{
       if(job)this.store.assertJobLease(job);
       const row=this.start(action,platform);
       try{
@@ -97,6 +113,8 @@ export class AgentTeam {
         return result;
       }catch(error){this.finish(row,'failed');throw error;}
     });
+    if(receipt){promise.then(receipt.resolve,receipt.reject);return receipt.promise;}
+    return promise;
   }
   jobContext(role,job){
     if(AGENT_ACTIONS[JOB_ACTIONS[job?.kind]]!==role)throw Error('action_hub_role_mismatch');
@@ -164,6 +182,7 @@ export class AgentTeam {
     // Finish accepted work before closing the Store; do not start new work.
     this.closing=true;
     await Promise.all([...this.queues.values()].map(q=>q.onIdle()));
+    this.claimRuns.clear();
     this.closed=true;
   }
 }
