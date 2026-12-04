@@ -1073,6 +1073,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                 Revise as diretrizes pré-configuradas que protegem você durante o atendimento automático e publicações.
               </p>
               <div className="card stack">
+                <div className="field"><label htmlFor="rules-inbox-interval">Verificar novas mensagens</label><select id="rules-inbox-interval" className="input" value={rules.inboxIntervalMinutes??20} onChange={e=>setRules({...rules,inboxIntervalMinutes:Number(e.target.value)})}>{[5,10,15,20,30,60].map(n=><option key={n} value={n}>A cada {n} minutos{n===20?" (recomendado)":""}</option>)}</select><small className="muted">A verificacao so ocorre enquanto houver anuncios ativos. Nao precisa deixar um modelo de IA instalado.</small></div>
                 <label className="row"><input type="checkbox" checked={rules.publicMeetingOnly} onChange={(e) => setRules({ ...rules, publicMeetingOnly: e.target.checked })} /> Somente encontro em local público e movimentado</label>
                 <label className="row"><input type="checkbox" checked={rules.noTradeIns} onChange={(e) => setRules({ ...rules, noTradeIns: e.target.checked })} /> Recusar trocas (somente Pix ou dinheiro)</label>
                 <label className="row"><input type="checkbox" checked={rules.noPaidBoosts} onChange={(e) => setRules({ ...rules, noPaidBoosts: e.target.checked })} /> Nunca contratar anúncios pagos ou impulsionamentos</label>

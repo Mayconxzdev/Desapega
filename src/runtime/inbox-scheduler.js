@@ -1,6 +1,17 @@
 import {browserSessionDigest} from '../platforms/marketplace-permission-records.js';
 
 const PLATFORMS=['olx','facebook'];
+export const INBOX_INTERVAL_MINUTES=Object.freeze([5,10,15,20,30,60]);
+export const DEFAULT_INBOX_INTERVAL_MINUTES=20;
+export function inboxPreferences(store){
+ const value=store.getSetting('sales.inbox-interval-minutes',DEFAULT_INBOX_INTERVAL_MINUTES);
+ return {inboxIntervalMinutes:INBOX_INTERVAL_MINUTES.includes(value)?value:DEFAULT_INBOX_INTERVAL_MINUTES};
+}
+export function inboxIntervalMs(store,config){
+ const saved=store.getSetting('sales.inbox-interval-minutes',null);
+ if(INBOX_INTERVAL_MINUTES.includes(saved))return saved*60000;
+ return Number.isSafeInteger(config.syncInboxIntervalMs)&&config.syncInboxIntervalMs>=1000?config.syncInboxIntervalMs:DEFAULT_INBOX_INTERVAL_MINUTES*60000;
+}
 export function hasActiveInventory(store,platform){
  return store.listListings({platform,status:'published'}).some(l=>l.externalUrl&&l.productId&&!store.getSetting('sales.confirmed-sold.'+l.productId,false));
 }
@@ -18,6 +29,9 @@ export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),
  if(!config.livePublishingEnabled||worker.isPaused()||!Number.isSafeInteger(at))return [];
  if(platformHint!==null){if(!PLATFORMS.includes(platformHint)||onlyPlatform!==null&&onlyPlatform!==platformHint)return [];onlyPlatform=platformHint;trigger='extension_hint';}
  const wake=['extension_push','extension_hint','mobile_notification','email_intake'].includes(trigger);
+ // In periodic mode, notifications remain passive hints. Only the regular
+ // scheduler may open the marketplace. Internal QA may enable eager hints.
+ if(wake&&config.inboxWakeOnHints!==true)return [];
  const created=[];
  for(const platform of PLATFORMS){
   if(onlyPlatform!==null&&platform!==onlyPlatform)continue;
@@ -34,9 +48,14 @@ export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),
     const previous=remaining.find(j=>j.payload?.scheduled===true&&j.payload.accountId===current.accountId&&j.payload.sessionDigest===current.sessionDigest&&j.status!=='cancelled');
     // A missing/ambiguous inbox isn't evidence of success. Avoid a tight loop on
     // structural failures, while allowing the other platform to keep working.
-    const interval=wake?10000:Math.max(1000,config.syncInboxIntervalMs||45000);
-    if(wake&&previous&&at-Date.parse(previous.updatedAt)<10000)return;
-    if(previous&&previous.status!=='completed'&&at-Date.parse(previous.updatedAt)<Math.max(60000,interval*4))return;
+    const interval=wake?10000:inboxIntervalMs(store,config);
+    if(previous){
+     const elapsed=at-Date.parse(previous.updatedAt);
+     // Bucket keys alone allow two reads across a boundary a few ms apart.
+     // Enforce the full interval since the last durable completed read.
+     if(!Number.isFinite(elapsed)||elapsed<interval)return;
+     if(previous.status!=='completed'&&elapsed<Math.max(60000,interval*4))return;
+    }
     const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/interval);
     if(store.getJobByIdempotencyKey(key))return;
     created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current,trigger:wake?trigger:'poll'}}));

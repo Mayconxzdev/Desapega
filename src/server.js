@@ -6,7 +6,7 @@ import { RuntimeSupervisor } from './runtime/supervisor.js';
 import { AgentTeam } from './runtime/agent-team.js';
 import {AutonomyLevel} from './autonomy/level.js';
 import {runtimeReleaseId} from './autonomy/evidence.js';
-import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
+import { scheduleInboxPolls,inboxJobCurrent,inboxPreferences,INBOX_INTERVAL_MINUTES } from './runtime/inbox-scheduler.js';
 import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
@@ -867,7 +867,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         // Canais
         if (route === '/api/whatsapp/status') return json(res, 200, whatsapp.getStatus());
         if (route === '/api/telegram/status') return json(res, 200, telegram.getStatus());
-        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),livePublishingEnabled:isLiveMarketplaceEnabled()});
+        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),...inboxPreferences(store),livePublishingEnabled:isLiveMarketplaceEnabled()});
 
         // Conversas e aprovações
         if (route === '/api/conversations') {
@@ -1056,6 +1056,8 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, { completed: true });
         }
         if (route === '/api/setup/rules') {
+          if(b?.inboxIntervalMinutes!==undefined&&!INBOX_INTERVAL_MINUTES.includes(b.inboxIntervalMinutes))throw new HttpError('Escolha um intervalo de atendimento valido.');
+          if(b?.inboxIntervalMinutes!==undefined)store.setSetting('sales.inbox-interval-minutes',b.inboxIntervalMinutes);
           store.setSetting('setup_rules_confirmed', 'true');
           if (b && Object.keys(b).length > 0) {
             store.setSetting('commercial_rules_json', JSON.stringify(b));
@@ -1208,8 +1210,9 @@ export function createApplication(config = appConfig(), deps = {}) {
 
         if(route==='/api/sales/config'){
           if(typeof b.autoReplyEnabled!=='boolean'||!['auto','whatsapp','telegram'].includes(b.primaryChannel))throw new HttpError('Configuração comercial inválida.');
-          store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel});});
-          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,livePublishingEnabled:isLiveMarketplaceEnabled()});
+          if(b.inboxIntervalMinutes!==undefined&&!INBOX_INTERVAL_MINUTES.includes(b.inboxIntervalMinutes))throw new HttpError('Escolha um intervalo de atendimento valido.');
+          store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);if(b.inboxIntervalMinutes!==undefined)store.setSetting('sales.inbox-interval-minutes',b.inboxIntervalMinutes);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,...inboxPreferences(store)});});
+          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,...inboxPreferences(store),livePublishingEnabled:isLiveMarketplaceEnabled()});
         }
         if (route === '/api/sales/live-mode') {
           if (b.enabled === false) {
@@ -1687,7 +1690,8 @@ export function createApplication(config = appConfig(), deps = {}) {
             }, workerIntervalMs);
             workerTimer.unref?.();
 
-            const syncIntervalMs = Number(config.syncInboxIntervalMs || 45_000);
+            // Cheap local scheduler tick; actual browser reads respect the persisted interval.
+            const syncIntervalMs = Math.min(30000, Number(config.syncInboxIntervalMs || 1200000));
             syncTimer = setInterval(() => {
               if (worker.isPaused()) return;
               try {
