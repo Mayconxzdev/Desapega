@@ -28,3 +28,6 @@ Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branc
 - [Main consolidada e recuperação pré-envio](41-MAIN-E-CONTINUIDADE.md)
 
 - [W1: níveis de autonomia e qualificação](42-W1-AUTONOMIA.md)
+
+- [Instalação em outro PC e primeiro uso](43-PRIMEIRO-USO-OUTRO-PC.md)
+- [Protocolo de homologação C01–C06/D01–D04](35-HOMOLOGACAO.md)
