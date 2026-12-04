@@ -12,7 +12,7 @@ Base: 75ca4fa1553a0f9f1b4a8602d630e6a7ecab59e7. Dossiê v1 recebido em 01/12/202
 
 ## Pendências normativas e gates
 1. Exercitar credenciais reais em conta gratuita, validar cotas e política de dados. Completar testes de ledger, erros, fallback e privacidade.
-2. Provider Connect visual + OAuth PKCE oficial, confirmação de origem e estado, sem leitura contínua de clipboard.
+2. W6 reaproveita a tela de conexão e o OAuth PKCE do OpenRouter. O retorno valida origem, estado e porta efêmera. Colar uma chave completa no campo inicia a conexão depois do consentimento. Cinco falhas consecutivas suspendem a triagem cloud por cinco minutos, preservando o atendimento por regras.
 3. Avaliar OmniRoute/alternativa leve em processo isolado, autenticação loopback e política fail-closed independente. Integrar OpenClaw versão fixada com ferramentas tipadas, sandbox/políticas de privilégio mínimo; validar esquema oficial antes de gerar config. Nenhum sidecar é declarado instalado neste incremento.
 4. Incluir vigia de inbox via eventos autorizados, reconciliação e identificador externo (não deduplicar mensagens legítimas só por semelhança de texto).
 5. Publicação e fechamento reais com evidências externas, sem contornar CAPTCHA, MFA, WAF ou limites. Nenhuma rotina deve reportar rascunho como anúncio publicado.

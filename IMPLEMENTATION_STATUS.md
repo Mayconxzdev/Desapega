@@ -1,3 +1,11 @@
+# W6 — conexão de provedor em QA
+
+A tela reaproveita a conexão gratuita do OpenRouter e a verificação da chave. Após consentimento, colar uma chave completa no campo inicia a conexão. O navegador entrega apenas a colagem feita nesse campo. Desconectar ou revogar o uso da nuvem invalida a verificação que estiver em andamento.
+
+O OAuth PKCE recebe a autorização na porta efêmera do loopback. A resposta de sucesso deve trazer o estado da autorização. Um identificador separado valida o endereço de retorno, inclusive quando a pessoa recusa. A pausa após cinco falhas consecutivas é visível na configuração de IA e a triagem determinística permanece disponível. O teste de navegador usa o servidor real e uma resposta simulada do provedor. A troca de código e a cobrança da conta real ainda precisam de evidência própria. O parâmetro OAuth `limit=0` é enviado conforme o requisito e a aplicação valida separadamente a elegibilidade gratuita e o preço do modelo.
+
+Em 04/12/2026, a homologação técnica passou **569/569** em 145 arquivos, sem skips ou falhas. As auditorias npm registraram zero vulnerabilidades na raiz e no frontend. Python e Rust/MSVC passaram 3/3 cada. O sidecar com OmniRoute passou pelos testes de HTTP, interface, MCP e autenticação local. O utilitário empacotado importou a evidência em banco temporário. Revisão SHA-256 `772ebaa73eec2f71aa7115c9fb7f41f9ed6c3ebd355d6789f6f86b362f6c5335`.
+
 # W5 — gateway cloud e modo determinístico em QA
 
 O gateway usa o catálogo do OpenRouter para triagem mediante consentimento e cota. A consulta ao modelo leva apenas vocabulário permitido. A política local calcula as ofertas e monta as mensagens com fatos verificados. A sincronização do catálogo suspende a rota cloud se o preço zero deixar de ser comprovado. O modo L3 usa regras determinísticas e funciona sem chave ou Ollama. Ollama pode ser configurado como opção L5.

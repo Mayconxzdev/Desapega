@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {OpenRouterOAuth} from '../src/ai/openrouter-oauth.js';
 const wait=async(o)=>{for(let i=0;i<100;i++){if(!['awaiting','exchanging','starting'].includes(o.status().state))return o.status();await new Promise(r=>setTimeout(r,10));}throw Error('authorization timeout');};
-const callback=(auth,overrides={})=>{const u=new URL(auth),c=new URL(u.searchParams.get('callback_url'));c.search=new URLSearchParams({state:u.searchParams.get('state'),code:'synthetic-code',...overrides});return c;};
+const callback=(auth,overrides={})=>{const u=new URL(auth),c=new URL(u.searchParams.get('callback_url'));for(const [key,value] of Object.entries({state:u.searchParams.get('state'),code:'synthetic-code',...overrides}))c.searchParams.append(key,value);return c;};
 test('PKCE loopback exchanges once, validates state and never exposes secret',async t=>{
  let exchanges=0,connects=0,verifier;
  const o=new OpenRouterOAuth({connect:async(key)=>{connects++;assert.equal(key,'test-secret');return {state:'eligible'}},fetcher:async(url,req)=>{exchanges++;assert.equal(url,'https://openrouter.ai/api/v1/auth/keys');const body=JSON.parse(req.body);verifier=body.code_verifier;assert.equal(body.code,'synthetic-code');assert.equal(body.code_challenge_method,'S256');return {ok:true,json:async()=>({key:'test-secret'})}}});t.after(()=>o.cancel());

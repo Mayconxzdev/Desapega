@@ -1,6 +1,7 @@
 import { encryptSecret, decryptSecret } from '../security.js';
 import {createHmac,randomBytes} from 'node:crypto';
 import {cloudClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
+import {providerKey} from './provider-connect.js';
 
 export const FREE_CLOUD_MODEL = 'openrouter/free';
 const KEY = 'ai.freeCloud.openrouter.key';
@@ -33,11 +34,12 @@ export class FreeCloudGateway {
       this.store.deleteSetting(HEALTH);
       return;
     }
-    if (typeof rawKey !== 'string' || !/^sk-or-v1-[A-Za-z0-9_-]{16,200}$/.test(rawKey.trim())) {
+    const key=providerKey(rawKey);
+    if (!key) {
       throw new Error('Chave OpenRouter inválida');
     }
     this.generation++;this.cache.clear();this.inFlight.clear();
-    this.store.setSetting(KEY, encryptSecret(rawKey.trim(), {dataDir:this.dataDir}));
+    this.store.setSetting(KEY, encryptSecret(key, {dataDir:this.dataDir}));
     this.store.deleteSetting(HEALTH);
   }
   status() {
@@ -68,8 +70,8 @@ export class FreeCloudGateway {
     } catch {return {state:'unavailable'};}
   }
   async connect(rawKey,{signal=null}={}) {
-    if(typeof rawKey!=='string'||!/^sk-or-v1-[A-Za-z0-9_-]{16,200}$/.test(rawKey.trim()))return {state:'invalid_key'};
-    const key=rawKey.trim();
+    const key=providerKey(rawKey);
+    if(!key)return {state:'invalid_key'};
     const timeout=AbortSignal.timeout(8000);
     const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
     const check=await this.#inspect(key,requestSignal);
@@ -114,7 +116,7 @@ export class FreeCloudGateway {
     this.cache.set(id,{category,expires:this.clock()+300000});
     while(this.cache.size>128)this.cache.delete(this.cache.keys().next().value);
   }
-  async chat(messages,{signal,timeoutMs=12000,cacheClassification=false,mayDispatch=()=>true}={}) {
+  async chat(messages,{signal,timeoutMs=12000,cacheClassification=false,mayDispatch=()=>true,onAttempt}={}) {
     const request=cloudClassificationRequest(messages);
     if(!request)return null;
     if(signal?.aborted||!mayDispatch())return null;
@@ -127,6 +129,7 @@ export class FreeCloudGateway {
     const flightId=cacheId&&!signal?cacheId+":"+String(timeoutMs):null;
     if(flightId&&this.inFlight.has(flightId))return this.inFlight.get(flightId);
     if(!this.#hasBudget())return null;
+    onAttempt?.();
     const work=this.#infer(request,key,{signal,timeoutMs,cacheId,generation,mayDispatch});
     if(!flightId)return work;
     this.inFlight.set(flightId,work);

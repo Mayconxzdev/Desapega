@@ -1,6 +1,7 @@
 import { commercialClassificationRequest, parseBuyerCategory } from './buyer-agent-contract.js';
 import { FREE_CLOUD_MODEL } from './free-cloud.js';
 import { selectDegradation } from './degrade.js';
+import { providerHealth } from './provider-connect.js';
 
 const CATALOG_URL='https://openrouter.ai/api/v1/models';
 const CATALOG_KEY='ai.gateway.catalog.openrouter';
@@ -17,6 +18,10 @@ export class CommercialGateway {
 
   catalog(){
     return this.store?.getSetting(CATALOG_KEY,null);
+  }
+
+  resetHealth(){
+    this.store?.deleteSetting(HEALTH_KEY);
   }
 
   async syncProvider({consent=false,signal}={}){
@@ -50,7 +55,8 @@ export class CommercialGateway {
     const configured=consent===true&&direct.configured===true&&catalog?.free===true&&catalog.checkedAt<=at&&catalog.nextCheckAt>at;
     const utilization=direct.dailyLimit>0?direct.dailyRequests/direct.dailyLimit:0;
     const quotaState=direct.cooldownUntil>at||utilization>=0.95?'cutoff':utilization>=0.8?'last_resort':'normal';
-    const failures=health.retryAt>at?health.failures||0:Math.min(health.failures||0,4);
+    const connectionHealth=providerHealth(health,at);
+    const {failures}=connectionHealth;
     const latencies=Array.isArray(health.latencies)?health.latencies.filter(Number.isFinite).sort((a,b)=>a-b):[];
     const p95Ms=latencies.length?latencies[Math.ceil(latencies.length*0.95)-1]:0;
     const degradation=selectDegradation({consent,configured,failures,quotaState,p95Ms,localFallbackAvailable});
@@ -58,7 +64,7 @@ export class CommercialGateway {
       provider:['L0','L1'].includes(degradation)?'openrouter':degradation==='L5-local'?'ollama':null,
       eligible:configured,
       degradation,
-      quotaState,p95Ms,checkedAt:catalog?.checkedAt??null,nextCheckAt:catalog?.nextCheckAt??null,
+      quotaState,p95Ms,health:connectionHealth,checkedAt:catalog?.checkedAt??null,nextCheckAt:catalog?.nextCheckAt??null,
     };
   }
 
@@ -76,13 +82,19 @@ export class CommercialGateway {
     if(degradation==='L3'||degradation==='L4'||quotaState==='last_resort'&&!lastResort)return null;
     const cloudBudget=previousCatalog?.free===true&&previousCatalog.nextCheckAt>started
       ? budget : Math.max(1,budget-(this.clock()-started));
-    const result=await this.cloud.chat(input,{signal,timeoutMs:cloudBudget,cacheClassification:true,mayDispatch});
-    if(signal?.aborted||!mayDispatch())return null;
+    const generation=this.cloud.generation;
+    let attempted=false;
+    const result=await this.cloud.chat(input,{
+      signal,timeoutMs:cloudBudget,cacheClassification:true,mayDispatch,onAttempt:()=>{attempted=true;},
+    });
+    if(signal?.aborted||!mayDispatch()||this.cloud.generation!==generation)return null;
     const text=requestSignal.aborted?null:parseBuyerCategory(result?.text);
-    const previous=this.store.getSetting(HEALTH_KEY,{})||{};
-    const failures=text?0:Math.min(100,(previous.failures||0)+1);
-    const latencies=[...(Array.isArray(previous.latencies)?previous.latencies.slice(-19):[]),Math.max(0,this.clock()-started)];
-    this.store.setSetting(HEALTH_KEY,{failures,latencies,retryAt:failures>=5?this.clock()+RETRY:0});
+    if(attempted){
+      const previous=this.store.getSetting(HEALTH_KEY,{})||{};
+      const failures=text?0:Math.min(100,(previous.failures||0)+1);
+      const latencies=[...(Array.isArray(previous.latencies)?previous.latencies.slice(-19):[]),Math.max(0,this.clock()-started)];
+      this.store.setSetting(HEALTH_KEY,{failures,latencies,retryAt:failures>=5?this.clock()+RETRY:0});
+    }
     return text?{...result,text,logicalModel:policy.name,degradation}:null;
   }
 }

@@ -58,13 +58,18 @@ test('falhas consecutivas abrem pausa com recuperação pelo caminho comercial',
  const store=new Store(null,{memory:true});t.after(()=>store.close());
  store.setSetting('ai.config',{preferredMode:'free-cloud',cloudOptIn:true});
  const router=new AiRouter({store});
- let calls=0,at=Date.UTC(2026,11,2);
- const cloud={status:()=>({configured:true,dailyRequests:0,dailyLimit:45,cooldownUntil:0}),chat:async()=>{
+ let calls=0,at=Date.UTC(2026,11,2),budgetBlocked=true;
+ const cloud={status:()=>({configured:true,dailyRequests:0,dailyLimit:45,cooldownUntil:0}),chat:async(messages,{onAttempt})=>{
+  if(budgetBlocked)return null;
+  onAttempt();
   calls++;return calls>5?{provider:'free-cloud',text:'availability'}:null;
  }};
  router.commercialGateway=new CommercialGateway({store,cloud,registry:router.registry,clock:()=>at,
   fetcher:async()=>({ok:true,json:async()=>({data:[{id:'openrouter/free',pricing:{prompt:'0',completion:'0'}}]})})});
  const ask=()=>router.chat(buyerClassificationMessages('Você ainda tem esse aparelho?'),{commercialModel:'desapega-triage'});
+ for(let i=0;i<5;i++)assert.equal((await ask()).provider,'deterministic');
+ assert.equal(router.commercialGateway.status(true).health.disabled,false);
+ budgetBlocked=false;
  for(let i=0;i<5;i++)assert.equal((await ask()).provider,'deterministic');
  assert.equal(calls,5);
  assert.equal((await ask()).degradation,'L3');assert.equal(calls,5);

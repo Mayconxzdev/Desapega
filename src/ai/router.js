@@ -12,6 +12,7 @@ import { InferenceGate } from './inference-gate.js';
 import { FreeGateway } from './free-gateway.js';
 import { FreeCloudGateway } from './free-cloud.js';
 import { OpenRouterOAuth } from './openrouter-oauth.js';
+import { PROVIDER_CONNECT } from './provider-connect.js';
 import { CommercialGateway } from './gateway.js';
 import {buyerClassificationMessages,cloudClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
 
@@ -341,6 +342,10 @@ export class AiRouter {
     if (resolvedMode && resolvedMode !== 'auto' && !PROVIDERS.includes(resolvedMode)) throw new Error('Modo de IA inválido.');
     if (models.llamaCppUrl !== undefined && !isLoopbackEndpoint(models.llamaCppUrl)) throw new Error('llama.cpp deve usar endpoint local.');
     if (models.llamaCppModel !== undefined && (typeof models.llamaCppModel !== 'string' || models.llamaCppModel.length > 200)) throw new Error('Identificador de modelo inválido.');
+    if(cloudOptIn===false||(resolvedMode&&resolvedMode!=='free-cloud')||Object.hasOwn(apiKeys,'openrouter')){
+      this.providerConnection?.abort();
+      this.freeCloudOAuth.cancel();
+    }
     const next = {
       ...current,
       ...(resolvedMode ? { preferredMode: resolvedMode } : {}),
@@ -370,16 +375,28 @@ export class AiRouter {
 
   async connectFreeCloud(rawKey,{signal=null}={}) {
     if (!this.store) throw new Error('Store necessário.');
-    const check=await this.freeCloud.connect(rawKey,{signal});
-    if (!['eligible','quota_exhausted'].includes(check.state)) return check;
-    const previous=this.store.getSetting('ai.config',{})||{};
-    this.store.setSetting('ai.config',{...previous,preferredMode:'free-cloud',cloudOptIn:true});
-    return check;
+    this.providerConnection?.abort();
+    const connection=new AbortController();
+    this.providerConnection=connection;
+    const requestSignal=signal?AbortSignal.any([signal,connection.signal]):connection.signal;
+    try{
+      const check=await this.freeCloud.connect(rawKey,{signal:requestSignal});
+      if(requestSignal.aborted)return {state:'unavailable'};
+      if(!['eligible','quota_exhausted'].includes(check.state))return check;
+      const previous=this.store.getSetting('ai.config',{})||{};
+      this.store.setSetting('ai.config',{...previous,preferredMode:'free-cloud',cloudOptIn:true});
+      this.commercialGateway.resetHealth();
+      return check;
+    }finally{
+      if(this.providerConnection===connection)this.providerConnection=null;
+    }
   }
 
   async disconnectFreeCloud() {
+    this.providerConnection?.abort();
     this.freeCloudOAuth.cancel();
     this.freeCloud.configure(null);
+    this.commercialGateway.resetHealth();
     const previous=this.store.getSetting('ai.config',{})||{};
     if(previous.preferredMode==='free-cloud')this.store.setSetting('ai.config',{...previous,cloudOptIn:false});
     return this.freeCloud.status();
@@ -452,7 +469,7 @@ export class AiRouter {
       llamaCppModel: cfg.llamaCppModel || null,
       local: { ollama, lmstudio, llamacpp },
       configuredCloudProviders: Object.keys(cfg.keys),
-      freeCloud: {...this.freeCloud.status(),localFallbackQualified:Boolean(this._qualifiedLocalClassification(cfg,totalRamBytes))},
+      freeCloud: {...this.freeCloud.status(),connectCatalog:PROVIDER_CONNECT,localFallbackQualified:Boolean(this._qualifiedLocalClassification(cfg,totalRamBytes))},
     };
   }
 
