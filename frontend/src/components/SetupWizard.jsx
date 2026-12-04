@@ -13,6 +13,7 @@ import { api } from '../api.js';
 import { StatusBadge } from './StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from './AiProvisionProgress.jsx';
 import { FreeCloudConnect } from './FreeCloudConnect.jsx';
+import {GroqSpeechConnect} from './GroqSpeechConnect.jsx';
 
 const STEPS = [
   { id: 'A', title: 'Diagnóstico', icon: Cpu },
@@ -778,6 +779,7 @@ export function SetupWizard({ onFinished, initialRules }) {
               </div>
 
               <FreeCloudConnect />
+              <GroqSpeechConnect />
               <details className="card stack" aria-label="IA local opcional">
                 <summary>Alternativa local (avançado e opcional)</summary>
                 <strong>Preparação inteligente do modelo local (opcional)</strong>

@@ -149,3 +149,7 @@ Referências não são obrigação de instalar. Verificar licença, versão, man
 ## 8. Checkpoint inicial
 
 04/12/2026: local e origin/desapega-nuvem em fa30bed, main 0eccdbe. Apenas .serena/ não rastreada antes da documentação, preservada. W1–W6 não repetir. Patch periódico anterior em worktree temporária não integrado nem aprovado integralmente; conferir e reaproveitar se válido. Próximo ID W7.1; depois W8.1/W8.2. A4 e C/D reais não comprovados. Este documento não executou testes, migração, instalação ou promoção. Atualize registro antes de editar, depois evidência e checkpoint. O proprietário não precisa explicar novamente o objetivo a cada sessão.
+
+## Voz opcional W6+.2 (candidata QA)
+
+Entrada Telegram/WhatsApp para voz autorizada adicionada com transcrição Groq Whisper apenas após consentimento de envio e declaração explícita de conta gratuita sem faturamento. Chave DPAPI, 20 transcrições ou 900 segundos/dia locais, áudio <= 8 MiB e <=90 s, cooldown em 429. Sem chave, o usuário recebe pedido de texto; nenhuma publicação é iniciada com conteúdo inventado. Há formulário opcional na configuração inicial e nas preferências. Prova de plano gratuito do provedor não é automática: status freePlanVerified=false; uso real e preço da conta requerem validação antes da homologação C01/D03. Não há segundo modelo nem transcrição local obrigatória. Testes de gateways e canais são sintéticos, não comprovam áudio real no WhatsApp/Telegram.

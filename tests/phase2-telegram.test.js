@@ -37,3 +37,26 @@ test('offset stays unchanged on handler failure; invalid photo path or content n
 test('send rejects unauthorized destination and unverifiable confirmation',async t=>{
  const f=fixture(t),c=f.channel;c.configure({botToken:token,enabled:true,allowedChatIds:['42']});await assert.rejects(c.sendMessage('99','hello'),/não autorizado/);assert.equal(f.calls.length,0);assert.equal((await c.sendMessage('42','hello')).message_id,100);f.setSendChat('99');await assert.rejects(c.sendMessage('42','hello'),/sem confirmação/);
 });
+
+test('authorized private seller voice uses consented speech and never persists raw audio',async t=>{
+ const f=fixture(t),c=f.channel;c.configure({botToken:token,enabled:true,allowedChatIds:['42']});
+ let calls=0;c.speechGateway={enabled:()=>true,transcribe:async({bytes,mime,durationSec})=>{
+  calls++;assert.equal(bytes.length,512);assert.equal(mime,'audio/ogg');assert.equal(durationSec,8);
+  return 'Vender Samsung Galaxy S23 por mil e oitocentos reais';
+ }};
+ f.setFile('voice/note01.oga');f.setDownload(Buffer.alloc(512,17));
+ f.setUpdates([update(11,{voice:{file_id:'voice-11',duration:8,file_size:512}})]);
+ const messages=await c.pollOnce();
+ assert.equal(messages.length,1);assert.equal(messages[0].voiceUnsupported,false);
+ assert.match(messages[0].text,/Samsung Galaxy S23/);assert.equal(calls,1);
+ assert.equal(messages[0].media.length,0);assert.equal(c.offset,12);
+});
+test('without STT key a voice is explicitly unsupported and never made into a product command',async t=>{
+ const f=fixture(t),c=f.channel;c.configure({botToken:token,enabled:true,allowedChatIds:['42']});
+ c.speechGateway={enabled:()=>false,transcribe:()=>assert.fail('must not dispatch')};
+ f.setUpdates([update(13,{voice:{file_id:'voice-13',duration:8,file_size:512}})]);
+ const messages=await c.pollOnce();
+ assert.equal(messages.length,1);assert.equal(messages[0].voiceUnsupported,true);
+ assert.equal(messages[0].text,'');assert.equal(c.offset,14);
+ assert.equal(f.calls.filter(v=>v.route==='getFile').length,0);
+});

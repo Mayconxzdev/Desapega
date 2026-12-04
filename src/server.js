@@ -41,6 +41,7 @@ import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
+import {GroqSpeechGateway} from './ai/groq-speech.js';
 import {guardBuyerReply} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
@@ -317,12 +318,13 @@ export function createApplication(config = appConfig(), deps = {}) {
     });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
   const localMcp = new LocalMcpIntegrations({dataDir:config.dataDir,enabled:config.localMcpEnabled===true});
+  const speechGateway=new GroqSpeechGateway({store,dataDir:config.dataDir});
   const whatsapp =
     deps.whatsapp ??
-    new WhatsAppChannel({ store, security, dataDir: config.dataDir });
+    new WhatsAppChannel({ store, security, dataDir: config.dataDir,speechGateway });
   const telegram =
     deps.telegram ??
-    new TelegramChannel({ store, security, dataDir:config.dataDir });
+    new TelegramChannel({ store, security, dataDir:config.dataDir,speechGateway });
   const notifications=new NotificationRuntime({store,whatsapp,telegram});
   const saleSignals=new SaleSignalRuntime({store,notifications,level:()=>autonomy.status({ready:autonomyReady()}).expandedAutonomy?'A4':'A0'});
   const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents, saleSignals });
@@ -570,6 +572,10 @@ export function createApplication(config = appConfig(), deps = {}) {
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
   whatsapp.onMessage(async (msg) => {
     if (!msg.isAuthorizedSeller) return;
+    if(msg.voiceUnsupported){
+      if(!msg.text&&!msg.media?.length){await whatsapp.sendMessage(msg.from,'N?o consegui transcrever esse ?udio. Envie as informa??es por texto, ou conecte a transcri??o opcional nas configura??es.').catch(()=>{});return;}
+      await whatsapp.sendMessage(msg.from,'O ?udio n?o foi transcrito. Envie os detalhes por texto; s? usarei as informa??es recebidas com clareza.').catch(()=>{});
+    }
     const result = await nlp.handleSellerMessage({
       senderKey: `wa:${whatsapp.dedicatedMode===false?whatsapp.connectedPhone:whatsapp.authorizedSellerPhone}`,
       text: msg.text,
@@ -585,6 +591,10 @@ export function createApplication(config = appConfig(), deps = {}) {
   });
 
   telegram.onMessage(async (msg) => {
+    if(msg.voiceUnsupported){
+      await telegram.sendMessage(msg.chatId,'O ?udio n?o foi transcrito. Envie os dados em texto ou conecte a transcri??o opcional nas configura??es.').catch(()=>{});
+      if(!msg.text&&!msg.media?.length)return;
+    }
     const result = await nlp.handleSellerMessage({
       senderKey: `tg:${msg.chatId}`,
       replyTarget:{channel:'telegram',recipient:String(msg.chatId)},
@@ -889,6 +899,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // IA e Backups
+        if (route === '/api/ai/groq-speech/status') return json(res,200,speechGateway.status());
         if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
         if (route === '/api/ai/gateway/status') {
@@ -1389,6 +1400,8 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
+        if (route === '/api/ai/groq-speech/connect') return json(res,200,await speechGateway.connect({apiKey:b.apiKey,consent:b.consent,freePlanAttested:b.freePlanAttested}));
+        if (route === '/api/ai/groq-speech/disconnect') return json(res,200,speechGateway.disconnect());
         if (route === '/api/ai/free-cloud/oauth/start') {
           if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
           return json(res,200,await aiRouter.freeCloudOAuth.start());

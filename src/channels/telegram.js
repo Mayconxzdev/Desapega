@@ -8,8 +8,8 @@ const tokenPattern=/^\d{1,20}:[A-Za-z0-9_-]{3,100}$/;
 const MAX_IMAGE=5*1024*1024;
 const tokenScope=token=>createHash('sha256').update(token).digest('hex');
 export class TelegramChannel {
- constructor({store=null,security=null,dataDir=store?.dataDir,fetchImpl=globalThis.fetch,pollTimeoutSec=25}={}){
-  Object.assign(this,{store,security,dataDir,fetch:fetchImpl,pollTimeoutSec:Math.min(25,Math.max(0,pollTimeoutSec)),enabled:false,botToken:'',allowedChatIds:[],running:false,offset:0,botUsername:null,lastError:null,lastPollAt:null,abortController:null,handlers:new Set(),generation:0,polling:false});
+ constructor({store=null,security=null,dataDir=store?.dataDir,fetchImpl=globalThis.fetch,pollTimeoutSec=25,speechGateway=null}={}){
+  Object.assign(this,{store,security,dataDir,speechGateway,fetch:fetchImpl,pollTimeoutSec:Math.min(25,Math.max(0,pollTimeoutSec)),enabled:false,botToken:'',allowedChatIds:[],running:false,offset:0,botUsername:null,lastError:null,lastPollAt:null,abortController:null,handlers:new Set(),generation:0,polling:false});
   this._loadConfig();
  }
  _getSetting(key,fallback=null){return this.store?.getSetting?.(key,fallback)??fallback;}
@@ -64,6 +64,20 @@ export class TelegramChannel {
   const bytes=Buffer.concat(chunks),extension=info.file_path.split('.').pop().toLowerCase();
   return uploadImage(this.dataDir,{mime:extension==='png'?'image/png':extension==='webp'?'image/webp':'image/jpeg',base64:bytes.toString('base64')});
  }
+ async _voice(voice,signal){
+  if(!voice||!this.speechGateway?.enabled?.()||typeof voice.file_id!=='string'||!Number.isSafeInteger(voice.duration)||voice.duration<1||voice.duration>90||
+    voice.file_size>8*1024*1024)return null;
+  const info=await this._callApi('getFile',{file_id:voice.file_id},signal);
+  if(typeof info?.file_path!=='string'||!/^voice\/[A-Za-z0-9_-]+\.(?:oga|ogg|mp3|m4a)$/i.test(info.file_path)||
+     info.file_size>8*1024*1024)return null;
+  const response=await this.fetch('https://api.telegram.org/file/bot'+this.botToken+'/'+info.file_path,{
+   redirect:'error',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000)});
+  if(!response.ok||!response.body||Number(response.headers.get('content-length')||0)>8*1024*1024)return null;
+  const chunks=[];let size=0;
+  for await(const data of response.body){size+=data.length;if(size>8*1024*1024)throw Error('voice_size_limit');chunks.push(Buffer.from(data));}
+  const ext=info.file_path.split('.').at(-1).toLowerCase(),mime=ext==='mp3'?'audio/mpeg':ext==='m4a'?'audio/mp4':'audio/ogg';
+  return this.speechGateway.transcribe({bytes:Buffer.concat(chunks),mime,durationSec:voice.duration,signal});
+ }
  _authorized(msg){
   const id=String(msg?.chat?.id??'');
   return msg?.chat?.type==='private'&&positiveId(id)&&String(msg.from?.id??'')===id&&msg.from?.is_bot!==true&&this.allowedChatIds.includes(id);
@@ -84,17 +98,18 @@ export class TelegramChannel {
     // Group contiguous photos from the same authorized private album within the returned batch.
     while(group&&this._authorized(msg)&&i+1<updates.length&&updates[i+1].message?.media_group_id===group&&String(updates[i+1].message?.chat?.id)===String(msg.chat.id)&&this._authorized(updates[i+1].message)){items.push(updates[++i]);}
     if(this._authorized(msg)&&Number.isSafeInteger(msg.message_id)){
-     const media=[],texts=[],ids=[];
+     const media=[],texts=[],ids=[];let voiceUnsupported=false;
      for(const item of items){
       const m=item.message;if(!Number.isSafeInteger(m.message_id))throw Error('Identificador Telegram inválido.');
       ids.push(String(m.message_id));
       const text=String(m.text??m.caption??'').trim();if(text)texts.push(text);
       const photo=Array.isArray(m.photo)?m.photo.at(-1):null;
       if(photo)media.push(await this._photo(photo,controller.signal));
+      if(m.voice){const spoken=await this._voice(m.voice,controller.signal);if(spoken)texts.push(spoken);else voiceUnsupported=true;}
      }
      if(!current())break;
-     if(texts.length||media.length){
-      const payload={id:ids.join(','),messageIds:ids,chatId:String(msg.chat.id),senderName:[msg.from.first_name,msg.from.last_name].filter(Boolean).join(' '),username:msg.from.username||'',text:texts.join('\n'),media,timestamp:msg.date?new Date(msg.date*1000).toISOString():now()};
+     if(texts.length||media.length||voiceUnsupported){
+      const payload={id:ids.join(','),messageIds:ids,chatId:String(msg.chat.id),senderName:[msg.from.first_name,msg.from.last_name].filter(Boolean).join(' '),username:msg.from.username||'',text:texts.join('\n'),media,voiceUnsupported,timestamp:msg.date?new Date(msg.date*1000).toISOString():now()};
       for(const handler of this.handlers)await handler(payload,this);
       processed.push(payload);
      }

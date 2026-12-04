@@ -4,6 +4,7 @@ import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from '../components/AiProvisionProgress.jsx';
 import { FreeCloudConnect } from '../components/FreeCloudConnect.jsx';
+import {GroqSpeechConnect} from '../components/GroqSpeechConnect.jsx';
 
 export function SettingsView({ data, onRefresh }) {
   const [aiMode, setAiMode] = useState(null);
@@ -339,6 +340,7 @@ export function SettingsView({ data, onRefresh }) {
           )}
           <button className="btn btn-primary" type="submit"><Save size={14} /> Salvar IA</button>
           <FreeCloudConnect onChange={s=>{setAiInfo(s);setAiMode(s.preferredMode||'auto');setCloudOptIn(s.cloudOptIn===true);}} />
+              <GroqSpeechConnect />
           <div className="stack">
             <strong>Preparar IA local automaticamente</strong>
             <p className="muted" style={{fontSize:12,margin:0}}>Detecta o Ollama, seleciona um modelo leve compatível, verifica sua identidade e testa antes de ativar. O modo atual continua disponível.</p>
