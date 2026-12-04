@@ -61,3 +61,28 @@ test('fotos do vendedor persistem após reinício e intenção respeita homologa
     assert.equal(jobs[0].status,'queued');
   } finally {store.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+import {inspectListingCard,resolveNewListing,listingStatus} from '../src/platforms/listing-evidence.js';
+test('explicit inactive status wins even with an active flag and conflicting same-id cards never verify',()=>{
+ const platform='facebook',expectedUrl='https://www.facebook.com/marketplace/item/123456789',title='iPhone 13',priceCents=190000;
+ const card={url:expectedUrl,title,text:'R$ 1.900,00',active:true,status:'Ativo'};
+ for(const [badge,state] of [['Rascunho','draft'],['Em análise','review'],['Reprovado','rejected'],['Vendido','sold'],['Pausado','paused']]){
+  const negative={...card,status:badge};
+  assert.deepEqual(inspectListingCard({platform,expectedUrl,title,priceCents,cards:[negative]}),{verified:false,status:state,id:'123456789',url:expectedUrl});
+  assert.equal(verifyListingCard({platform,expectedUrl,title,priceCents,cards:[card,negative]}),null);
+ }
+ assert.equal(listingStatus('não publicado'),'draft');
+ assert.equal(verifyListingCard({platform,expectedUrl,title,priceCents,cards:[card,{...card,text:'R$ 2.000,00'}]}),null);
+});
+test('URL-less submission requires unique new active external identity, not a matching old title',()=>{
+ const platform='facebook',title='iPhone 13',priceCents=190000;
+ const card=id=>({url:'https://www.facebook.com/marketplace/item/'+id,title,text:'R$ 1.900,00',active:true,status:'Em estoque'});
+ const old=card('123456789'),fresh=card('123456790'),other=card('123456791');
+ const resolve=(beforeCards,afterCards)=>resolveNewListing({platform,title,priceCents,beforeCards,afterCards});
+ assert.equal(resolve(null,[fresh]),null);
+ assert.equal(resolve([old],[old]),null);
+ assert.equal(resolve([{...old,url:null}],[old,fresh]),null);
+ assert.equal(resolve([old],[old,fresh,other]),null);
+ assert.equal(resolve([old],[old,{...fresh,status:'Rascunho'}]),null);
+ assert.equal(resolve([old],[old,fresh]).id,'123456790');
+});

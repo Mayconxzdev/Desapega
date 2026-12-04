@@ -13,7 +13,7 @@ import { runFacebookMarketplacePublishFlow } from './facebook-marketplace-flow.j
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
 import {updateVerifiedEdit,inspectVerifiedEdit} from './edit-runtime.js';
-import { listingIdentity, verifyListingCard } from './listing-evidence.js';
+import { listingIdentity, verifyListingCard, inspectListingCard, listingStatus, cardMatchesProduct, resolveNewListing } from './listing-evidence.js';
 import { createMarketplaceAutomationPolicy } from './automation-policy.js';
 
 export const CONNECT_STATES = Object.freeze({
@@ -812,6 +812,21 @@ export class MarketplaceAdapter {
 
     const params={title:resolvedDraft?.title,price:resolvedDraft?.priceCents/100,description:resolvedDraft?.description,location:resolvedDraft?.location,photos:resolvedDraft?.photos,condition:resolvedDraft?.condition??product?.condition,brand:resolvedDraft?.brand??product?.brand,category:resolvedDraft?.category??product?.category};
     let discovered=false,procedureSource=null,learnedIR=null,wizardPrelude=null,learningMemory=this.publishProcedureMemory;
+    let beforeCards=null;
+    const originalCommit=beforeCommit;
+    if(this.platform.id==='facebook'&&typeof originalCommit==='function'){
+      beforeCommit=async()=>{
+        // Snapshot before the durable commit. Failure to observe is not proof
+        // of absence, and will disable URL-less post-submit identification.
+        let observer;
+        try{
+          observer=await page.context().newPage();
+          await observer.goto(this.platform.sellingUrl,{waitUntil:'domcontentloaded',timeout:30000});
+          if(!(await detectSecurityChallenge(observer)).detected&&await this.#hasAuthIndicator(observer))beforeCards=await this.collectListingEvidence(observer);
+        }catch{beforeCards=null;}finally{await observer?.close().catch(()=>{});}
+        await originalCommit();
+      };
+    }
     if(this.platform.id!=='lab'&&!skill?.steps?.length){
       if(!this.operationAuthorizationPolicy(this.platform.id,'prepareForm').allowed||!this.operationAuthorizationPolicy(this.platform.id,'uploadPhotos').allowed)return {status:'assisted_required',reason:'Preparação ou fotos não habilitadas.'};
       if(typeof page?.locator==='function'){
@@ -836,7 +851,7 @@ export class MarketplaceAdapter {
           }).catch(err=>({status:'assisted_required',reason:String(err?.message||err)}));
           if(spaRes?.status==='replayed'){
             procedureSource=spaRes.procedureSource||'facebook-marketplace-spa-v1';
-            const evidence=await this.#verifyPublishedEvidence(page,resolvedDraft);
+            const evidence=await this.#verifyPublishedEvidence(page,resolvedDraft,beforeCards);
             if(!evidence.verified){
               return {
                 status:'awaiting_verification',
@@ -895,7 +910,7 @@ export class MarketplaceAdapter {
       }
     }
 
-    const evidence = await this.#verifyPublishedEvidence(page, resolvedDraft);
+    const evidence = await this.#verifyPublishedEvidence(page, resolvedDraft,beforeCards);
     if (!evidence.verified) {
       return {
         status: 'awaiting_verification',
@@ -933,35 +948,27 @@ export class MarketplaceAdapter {
       const links=[...(card.matches('a[href]')?[card]:[]),...card.querySelectorAll('a[href]')];
       const title=card.querySelector('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3')?.innerText || '';
       const status=card.getAttribute('data-status') || card.querySelector('[data-testid="listing-status"],[data-testid="ad-status"]')?.innerText || '';
-      return {links:links.map(a=>a.href),title,text:card.innerText||'',status:status.trim(),active:/^(ativo|active|disponível|disponivel)$/i.test(status.trim())};
+      return {links:links.map(a=>a.href),title,text:card.innerText||'',status:status.trim(),active:false};
     }));
-    const mapped = rows.map(({links,...row})=>{const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];return {...row,url:identities.length===1?identities[0]:null};});
+    const mapped = rows.map(({links,...row})=>{const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];return {...row,active:listingStatus(row.status)==='active',url:identities.length===1?identities[0]:null};});
     const hasMeaningfulCards = mapped.some((r) => Boolean(r.url || r.status));
     if (hasMeaningfulCards || this.platform.id !== 'facebook') return mapped;
 
-    // Fallback read-only para cartões React do Facebook (/marketplace/you/selling)
-    return page.evaluate(() => {
-      const cards = [...document.querySelectorAll('[aria-label*="Anunciado no Marketplace"], [aria-label*="Em estoque"], [aria-label*="Vendido"]')];
-      const out = [];
-      const seen = new Set();
-      for (const card of cards) {
-        const aria = String(card.getAttribute('aria-label') || '');
-        const text = String(card.innerText || aria || '').trim();
-        const title = aria ? aria.split(',')[0].trim() : text.split('\n')[0].trim();
-        if (!title || seen.has(title.toLowerCase())) continue;
-        seen.add(title.toLowerCase());
-        const isSold = /\bvendido\b/i.test(aria || text);
-        const isActive = !isSold && /\bem estoque\b/i.test(aria || text);
-        const link = card.querySelector('a[href*="/marketplace/item/"]')?.href || null;
-        out.push({
-          title,
-          text,
-          status: isSold ? 'Vendido' : isActive ? 'Em estoque' : '',
-          active: isActive,
-          url: link,
-        });
-      }
-      return out;
+    // Do not collapse different items with the same title. Read status from
+    // the structured aria fields, not from arbitrary description text.
+    const fallback=await page.evaluate(() => {
+      const cards=[...document.querySelectorAll('[aria-label*="Anunciado no Marketplace"],[aria-label*="Em estoque"],[aria-label*="Vendido"],[aria-label*="Rascunho"],[aria-label*="Em análise"],[aria-label*="Reprovado"],[aria-label*="Pausado"]')];
+      return cards.filter(card=>!cards.some(parent=>parent!==card&&parent.contains(card))).map(card=>{
+        const aria=String(card.getAttribute('aria-label')||'');
+        const fields=aria.split(',').map(x=>x.trim());
+        return {title:fields[0],text:String(card.innerText||aria).trim(),statuses:fields.slice(1),links:[...card.querySelectorAll('a[href*="/marketplace/item/"]')].map(a=>a.href)};
+      });
+    });
+    return fallback.map(({statuses,links,...card})=>{
+      const states=[...new Set(statuses.map(listingStatus).filter(s=>s!=='unknown'))];
+      const status=states.length===1?states[0]:'unknown';
+      const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];
+      return {...card,status:status==='active'?'Em estoque':status==='sold'?'Vendido':status,active:status==='active',url:identities.length===1?identities[0]:null};
     });
   }
 
@@ -1431,8 +1438,8 @@ export class MarketplaceAdapter {
   async #extractFacebookItemUrlFromMenu(page, title) {
     if (!title) return null;
     try {
-      const moreBtn = page.locator(`[aria-label="Mais opções para ${String(title).replace(/"/g, '\\"')}"]`).first();
-      if ((await moreBtn.count()) === 0) return null;
+      const moreBtn = page.locator(`[aria-label="Mais opções para ${String(title).replace(/"/g, '\\"')}"]`);
+      if ((await moreBtn.count()) !== 1) return null;
       await moreBtn.scrollIntoViewIfNeeded().catch(() => {});
       await moreBtn.click({ timeout: 5000 });
       await page.waitForSelector('[role="menu"] a[href*="/marketplace/item/"], a[href*="/marketplace/item/"]', { timeout: 5000 }).catch(() => {});
@@ -1448,7 +1455,7 @@ export class MarketplaceAdapter {
     }
   }
 
-  async #verifyPublishedEvidence(page, draft) {
+  async #verifyPublishedEvidence(page, draft,beforeCards=null) {
     const url = page.url();
     if (this.platform.id !== 'lab') {
       let expected=listingIdentity(this.platform.id,url);
@@ -1463,19 +1470,19 @@ export class MarketplaceAdapter {
           return {verified:false,listingId:expected?.id??null,listingUrl:expected?.url??null,screenshotPath};
         }
         const cards=await this.collectListingEvidence(verifier);
-        if (!expected && this.platform.id === 'facebook') {
-          const titleNorm = String(draft.title || '').trim().toLowerCase();
-          const matchedCard = cards.find((c) => c.title && c.title.trim().toLowerCase().includes(titleNorm));
-          let resolvedUrl = matchedCard?.url || null;
-          if (!resolvedUrl && matchedCard) {
-            resolvedUrl = await this.#extractFacebookItemUrlFromMenu(verifier, matchedCard.title);
-            if (resolvedUrl) matchedCard.url = resolvedUrl;
+        if (!expected && this.platform.id === 'facebook' && Array.isArray(beforeCards)) {
+          // Only resolve a menu on a single matching, newly observed card.
+          // An old card with no ID prevents a reliable comparison.
+          const matches=cards.filter(c=>cardMatchesProduct(c,draft));
+          if(matches.length===1&&!matches[0].url&&!beforeCards.some(c=>cardMatchesProduct(c,draft))){
+            const resolved=await this.#extractFacebookItemUrlFromMenu(verifier,matches[0].title);
+            if(resolved)matches[0].url=resolved;
           }
-          if (resolvedUrl) expected = listingIdentity(this.platform.id, resolvedUrl);
+          expected=resolveNewListing({platform:this.platform.id,title:draft.title,priceCents:draft.priceCents,beforeCards,afterCards:cards});
         }
-        if (!expected) return {verified:false,listingId:null,listingUrl:null,screenshotPath};
-        const confirmed=verifyListingCard({platform:this.platform.id,expectedUrl:expected.url,title:draft.title,priceCents:draft.priceCents,cards});
-        return {verified:!!confirmed,listingId:expected.id,listingUrl:expected.url,screenshotPath};
+        if (!expected) return {verified:false,listingId:null,listingUrl:null,screenshotPath,listingStatus:'unknown'};
+        const result=inspectListingCard({platform:this.platform.id,expectedUrl:expected.url,title:draft.title,priceCents:draft.priceCents,cards});
+        return {verified:result.verified,listingId:expected.id,listingUrl:expected.url,screenshotPath,listingStatus:result.status};
       } catch {
         return {verified:false,listingId:expected?.id??null,listingUrl:expected?.url??null,screenshotPath};
       } finally { await verifier?.close().catch(()=>{}); }

@@ -100,7 +100,7 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W6 | [x] QA_OK | OpenRouter PKCE, consentimento e health | fa30bed; 569/569 |
 | W7.1 | [x] QA_OK | AgentTeam/Action Hub: escopo, dedup de lease, crash real e reconciliação | 573/573; release e2080216; lease liberado |
 | W7.2 | [x] DISPENSADO | OpenClaw não obrigatório no perfil leve; manter laboratório existente, core nativo validado | sidecar leve 7 papéis, HTTP/UI/MCP; sem ativar OpenClaw |
-| W8.1 | [ ] PARCIAL | Verificador status/ID/URL/conta/preço | listing-evidence/adapters |
+| W8.1 | [x] QA_OK | Status/identidade exata; rascunho nunca é ativo; item novo só com baseline e ID único | 575/575, release 4871f21fd561; Chromium interceptado, não conta real |
 | W8.2 | [ ] PENDENTE | Retomar mesmo rascunho e reconciliar | provar sem duplicata |
 | W8.3 | [ ] PARCIAL | Browser/extensão por operação, ambas plataformas | FB histórico |
 | W9.1 | [ ] PARCIAL | 20 min ajustável, persistido, sem hints fora de intervalo | patch isolado anterior não integrado |
