@@ -5,6 +5,7 @@ import { formatBRL } from './nlp.js';
 import {buyerOfferCents} from './seller-intake.js';
 import {confirmProductSale} from './inventory-runtime.js';
 import {safeBuyerReply,missingBuyerFact} from './buyer-reply.js';
+import {guardedGeneratedReply} from './guard-text.js';
 import {confirmedFacts,questionFact,renderConfirmedFact,registerFactQuestion} from './fact-runtime.js';
 
 const INJECTION_COMMANDS = [
@@ -233,7 +234,9 @@ export class NegotiationEngine {
     const factName=!offeredCents&&!suspected?questionFact(buyerText):null;
     const knownFact=factName?confirmedFacts(this.store,productId)[factName]:null;
     const confirmedReply=knownFact?renderConfirmedFact(factName,knownFact.value):null;
-    const reply=alreadySold?null:suspected?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText,conversationHistory,offerAssessment,offeredCents,requiresApproval});
+    const generated=alreadySold?null:suspected?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText,conversationHistory,offerAssessment,offeredCents,requiresApproval});
+    const guarded=generated?guardedGeneratedReply({text:generated,product,listing,quoteCents:negotiationQuoteCents??null,buyerText,requireCurrentModel:true}):null;
+    const reply=guarded?.text??null;
     let directNotice=null;
     const result=this.store.transaction(()=>{
       const current=this.store.listConversations({platform}).find(c=>c.externalId===String(conversationExternalId));
@@ -255,6 +258,7 @@ export class NegotiationEngine {
       }
       const missing=!confirmedReply&&!offeredCents&&!suspected?missingBuyerFact(buyerText,product):null;
       if(missing)registerFactQuestion(this.store,{productId,missing,conversation,sourceMessageId:messageExternalId,notifications:this.notifications,enqueueReply});
+      if(guarded?.fallback)this.store.audit('reply.guard_fallback',{platform,conversationId:conversation.id,reason:guarded.reason});
       const replyRecord=reply?this._recordMessage({conversationId:conversation.id,externalId:'out:'+messageExternalId,direction:'outbound',sender:'Desapega',body:reply,status:'suggested'}):null;
       let replyJob=null;
       if(enqueueReply&&!approval&&reply&&!suspected){

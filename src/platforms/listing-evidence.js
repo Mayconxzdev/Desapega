@@ -15,7 +15,7 @@ export function listingIdentity(platform, raw) {
 }
 const normalized = s=>String(s??'').normalize('NFKC').replace(/\s+/g,' ').trim().toLocaleLowerCase('pt-BR');
 export function displayedPrices(text) {
-  return [...String(text??'').matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{2}))?(?![\d.,])/gi)]
+  return [...String(text??'').matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{2}))?(?!\d|[.,]\d)/gi)]
     .map(m=>Number(m[1].replaceAll('.',''))*100+Number(m[2]||0));
 }
 export function listingStatus(status) {

@@ -41,6 +41,7 @@ import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
+import {guardBuyerReply} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
 import { SaleSignalRuntime } from './sales/sale-signal.js';
@@ -507,11 +508,14 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(!factReplyCurrent(store,job))return {status:'assisted_required',reason:'Informação do vendedor substituída.'};
       if(!quoteCurrent())return {status:'assisted_required',reason:'Proposta de preço substituída ou fora da faixa vigente.'};
       if(!approvalReplyCurrent(store,job))return {status:'assisted_required',reason:'Decisão do vendedor substituída ou não confirmada.'};
-      try{validateOutboundText(job.payload?.body??job.payload?.text);}catch(e){return {status:'assisted_required',reason:e.message};}
+      const sourceCurrent=()=>!sourceMessageId||!conv||store.listMessages(conv.id,500).filter(m=>m.direction==='inbound').at(-1)?.externalId===sourceMessageId;
+      const guardCurrent=()=>guardBuyerReply({text:job.payload?.body??job.payload?.text,product:store.getProduct(job.productId),listing:conv?.listingId?store.getListing(conv.listingId):null,quoteCents:job.payload?.negotiationQuoteCents??job.payload?.sellerCounterCents??null,maxDiscountPct:getEffectivePolicy(store).maxDiscountPct??null});
+      if(!sourceCurrent())return {status:'assisted_required',reason:'Conversa mudou depois que esta resposta foi preparada.'};
+      try{guardCurrent();}catch(e){return {status:'assisted_required',reason:e.message};}
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       const previousReply=previousFactReply(store,job);
       if(job.payload?.priorReplyJobId&&!previousReply)return {status:'assisted_required',reason:'Envio anterior não confirmado.'};
-      const replyBeforeCommit = async()=>{if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
+      const replyBeforeCommit = async()=>{if(!sourceCurrent())throw Error('Outra mensagem chegou antes do envio.');guardCurrent();if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
       const replyText = job.payload?.body ?? job.payload?.text ?? '';
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
         listingUrl:listing?.externalUrl,sourceMessageId,text:replyText,beforeCommit:replyBeforeCommit});
@@ -1307,7 +1311,11 @@ export function createApplication(config = appConfig(), deps = {}) {
           const conversationId = convReply[1];
           const conv = store.getConversation(conversationId);
           if (!conv) throw new HttpError('Conversa não encontrada', 404);
-          const text=validateOutboundText(b.text??b.body);if(store.getSetting('sales.confirmed-sold.'+conv.productId,false))throw new HttpError('Venda já confirmada; atendimento encerrado.',409);
+          const listingForReply=conv.listingId?store.getListing(conv.listingId):null;
+          let text;
+          try{text=guardBuyerReply({text:validateOutboundText(b.text??b.body),product:store.getProduct(conv.productId),listing:listingForReply});}
+          catch{throw new HttpError('Resposta não passou na conferência comercial.',422);}
+          if(store.getSetting('sales.confirmed-sold.'+conv.productId,false))throw new HttpError('Venda já confirmada; atendimento encerrado.',409);
           const source=store.listMessages(conversationId,500).filter(m=>m.direction==='inbound').at(-1);
           if(conv.platform!=='lab'&&!source)throw new HttpError('Mensagem original não identificada',409);
           const externalId = `manual:${Date.now()}:${randomBytes(4).toString('hex')}`;
