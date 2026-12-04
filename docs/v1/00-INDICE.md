@@ -1,5 +1,7 @@
 # Desapega v1 — evolução incremental
 
+**Ponto de entrada:** [Plano mestre de execução e registro canônico](../DESAPEGA-V1-EXECUCAO.md). Este índice é histórico/técnico; tarefas atuais no registro mestre.
+
 Este índice registra as entregas verificáveis da evolução proposta no dossiê de 01/12/2026. Os documentos normativos [DESAPEGA](../DESAPEGA.md) e [Contratos](../CONTRATOS_E_ARQUITETURA.md) continuam prevalecendo.
 
 - [Decisões de compatibilidade e status](37-ADRS.md)
