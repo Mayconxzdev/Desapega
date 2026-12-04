@@ -66,6 +66,7 @@ const wizard=true,background=true;test('fact confirmation after external acknowl
   store.setSetting('homologation.platforms',{olx:{homologatedOperations:ops},facebook:{homologatedOperations:ops}});
   app=createApplication(config,{store,getAdapter:id=>adapters.get(id)});
   assert.equal(config.disableBackgroundWorker,!background);assert.equal(config.disableAutoRestore,true);
+  assert.equal((await app.aiRouter.getStatus({skipProbes:true})).commercialGateway.degradation,'L3');
   // Multiple independent browser operations share one QA machine. Measure
   // elapsed time monotonically, track durable progress and keep an absolute
   // deadline: a blocked/failed/uncertain job is not treated as success.

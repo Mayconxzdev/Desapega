@@ -887,7 +887,10 @@ export function createApplication(config = appConfig(), deps = {}) {
         // IA e Backups
         if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
-        if (route === '/api/ai/gateway/status') return json(res,200,aiRouter.freeGateway?.status(store.getSetting('ai.config',{})?.cloudOptIn===true) ?? {configured:false});
+        if (route === '/api/ai/gateway/status') {
+          const status=await aiRouter.getStatus({skipProbes:true});
+          return json(res,200,{...(status.freeGateway??{configured:false}),commercial:status.commercialGateway??null});
+        }
         if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
           const status = await aiRouter.getStatus({ skipProbes: true });
@@ -1672,7 +1675,11 @@ export function createApplication(config = appConfig(), deps = {}) {
                     await agents.run('runtime.reconcile',()=>worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()}));
                   }
                 }
-                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();autonomy.tick({ready:autonomyReady()});saleSignals.tick();}
+                if(Date.now()>=nextAgentAuditAt){
+                  nextAgentAuditAt=Date.now()+60_000;
+                  agents.audit();autonomy.tick({ready:autonomyReady()});saleSignals.tick();
+                  aiRouter.syncCommercialProvider?.().catch(()=>{});
+                }
                 });
               } catch {
                 // Supervisor registra a falha sem reexecutar mutações incertas.
@@ -1692,7 +1699,10 @@ export function createApplication(config = appConfig(), deps = {}) {
             syncTimer.unref?.();
           }
 
-          if (!config.disableAutoRestore) aiRouter.restoreManagedRuntime?.().catch(()=>{});
+          if (!config.disableAutoRestore) {
+            aiRouter.restoreManagedRuntime?.().catch(()=>{});
+            aiRouter.syncCommercialProvider?.().catch(()=>{});
+          }
           if(!config.disableAutoRestore&&telegram.getStatus().enabled)telegram.start().catch(()=>{});
           if (!config.disableAutoRestore && whatsapp.hasSavedSession()) {
             whatsapp.autoRestoreIfSaved().catch(() => {});

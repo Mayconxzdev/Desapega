@@ -12,6 +12,7 @@ import { InferenceGate } from './inference-gate.js';
 import { FreeGateway } from './free-gateway.js';
 import { FreeCloudGateway } from './free-cloud.js';
 import { OpenRouterOAuth } from './openrouter-oauth.js';
+import { CommercialGateway } from './gateway.js';
 import {buyerClassificationMessages,cloudClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
 
 const LOW_RAM_BYTES = 8 * 1024 * 1024 * 1024; // 8 GB
@@ -21,6 +22,7 @@ const LOCAL_PROVIDERS = ['ollama', 'lmstudio', 'llamacpp'];
 const PROVIDERS = ['ollama', 'lmstudio', 'llamacpp', 'openai', 'gemini', 'anthropic', 'cloud', 'free-cloud', 'deterministic'];
 const normalizeDigest = value => String(value ?? '').toLowerCase().replace(/^sha256:/, '');
 const isSha256Digest = value => /^[a-f0-9]{64}$/.test(normalizeDigest(value));
+const commercialCloudAllowed=cfg=>cfg.cloudOptIn===true&&cfg.preferredMode==='free-cloud';
 
 /**
  * Seleciona o modo de IA mais adequado ao hardware disponível e às chaves configuradas.
@@ -247,6 +249,7 @@ export class AiRouter {
     this.evalEngine = evalEngine || new EvalEngine();
     this.inferenceGate = new InferenceGate();
     this.freeCloud = new FreeCloudGateway({store, dataDir:this.dataDir});
+    this.commercialGateway = new CommercialGateway({store,cloud:this.freeCloud,registry:this.registry});
     this.freeCloudOAuth=new OpenRouterOAuth({connect:(key,options)=>this.connectFreeCloud(key,options)});
     this.managedRuntime = this.dataDir ? new ManagedOllama({dataDir:this.dataDir,alternatePort:11435}) : null;
     this.modelProvisioner = new LocalModelProvisioner({registry:this.registry,store,dataDir:this.dataDir,endpoint:()=>this._effectiveConfig().ollamaUrl,benchmark:opts=>this.runBenchmark(opts),resolveManifest:resolveOfficialManifest,runtimeOwned:()=>this.isManagedRuntimeOwned(),managedFetcher:this.managedRuntime?.fetch||null});
@@ -273,9 +276,13 @@ export class AiRouter {
   }
   async restoreManagedRuntime() {
     const cfg=this._loadConfig();
-    if(os.totalmem()>=LOW_RAM_BYTES && (['auto','ollama'].includes(cfg.preferredMode)||(cfg.preferredMode==='free-cloud'&&this._qualifiedLocalClassification(cfg))) && cfg.ollamaUrl===DEFAULT_MANAGED_OLLAMA_ENDPOINT)await this.managedRuntime?.restore();
+    if(os.totalmem()>=LOW_RAM_BYTES && cfg.preferredMode==='ollama' && cfg.ollamaUrl===DEFAULT_MANAGED_OLLAMA_ENDPOINT)await this.managedRuntime?.restore();
   }
   async closeManagedRuntime(){this.freeCloudOAuth.cancel();await this.managedRuntime?.close();}
+
+  syncCommercialProvider(){
+    return this.commercialGateway.syncProvider({consent:commercialCloudAllowed(this._loadConfig())});
+  }
 
   getRegistry() {
     return this.registry;
@@ -380,9 +387,10 @@ export class AiRouter {
 
   async testFreeCloud() {
     const cfg=this._loadConfig();
-    if(cfg.cloudOptIn!==true||cfg.preferredMode!=='free-cloud')return {state:'consent_required'};
-    const result=await this.chat(buyerClassificationMessages('Ainda está disponível?'),{provider:'free-cloud',strictProvider:true,timeoutMs:12000});
-    return {state:result.provider==='free-cloud'&&result.text.trim().toLowerCase()==='availability'?'inference_ok':'not_verified',status:this.freeCloud.status()};
+    if(!commercialCloudAllowed(cfg))return {state:'consent_required'};
+    const result=await this.chat(buyerClassificationMessages('Ainda está disponível?'),{commercialModel:'desapega-triage',timeoutMs:12000});
+    return {state:['free-cloud','free-cloud-cache'].includes(result.provider)&&result.text==='availability'?'inference_ok':'not_verified',
+      status:this.freeCloud.status(),commercial:this.commercialGateway.status(commercialCloudAllowed(this._loadConfig()))};
   }
 
   listModels({
@@ -404,7 +412,7 @@ export class AiRouter {
 
   async getStatus({ skipProbes = false, totalRamBytes = os.totalmem() } = {}) {
     const cfg = this._effectiveConfig();
-    const canProbeOllama=!usesDefaultOllamaPort(cfg.ollamaUrl)||await this.isManagedRuntimeOwned();
+    const canProbeOllama=!skipProbes&&cfg.preferredMode!=='free-cloud'&&(!usesDefaultOllamaPort(cfg.ollamaUrl)||await this.isManagedRuntimeOwned());
     const [ollama, lmstudio, llamacpp] = (skipProbes || cfg.preferredMode === 'free-cloud')
       ? Array.from({length:3},()=>({available:false,models:[]}))
       : await Promise.all([
@@ -429,6 +437,9 @@ export class AiRouter {
       activeMode: activeProvider,
       cloudOptIn: cfg.cloudOptIn,
       freeGateway: this.freeGateway.status(cfg.cloudOptIn),
+      commercialGateway: this.commercialGateway.status(commercialCloudAllowed(cfg),{
+        localFallbackAvailable:cfg.preferredMode==='ollama'&&ollama.available&&Boolean(this._qualifiedLocalClassification(cfg,totalRamBytes)),
+      }),
       recommendedLocalModel: this.registry.selectCandidate({ totalMemoryMb: Math.floor(totalRamBytes / (1024 * 1024)) }),
       activeModelId: this.registry.getActiveModelId(),
       lowRamDevice: totalRamBytes < LOW_RAM_BYTES,
@@ -520,6 +531,26 @@ export class AiRouter {
 
   async _chat(messages, opts = {}) {
     const cfg = this._effectiveConfig();
+    if(opts.commercialModel){
+      const policy=this.registry.resolveGatewayModel(opts.commercialModel);
+      const consent=commercialCloudAllowed(cfg);
+      const mayDispatch=()=>commercialCloudAllowed(this._loadConfig());
+      const cloud=await this.commercialGateway.classify(opts.commercialModel,messages,{consent,signal:opts.signal,timeoutMs:opts.timeoutMs,mayDispatch});
+      if(cloud&&mayDispatch())return cloud;
+      if(policy?.contract==='buyer-category'&&cfg.preferredMode==='ollama'&&!opts.signal?.aborted){
+        const canonical=cloudClassificationRequest(messages);
+        const qualified=this._qualifiedLocalClassification(cfg,opts.totalRamBytes);
+        if(canonical&&qualified){
+          const timeoutMs=Math.max(1,Math.min(12000,Number(opts.timeoutMs)||3500));
+          const deadline=AbortSignal.timeout(timeoutMs);
+          const signal=opts.signal?AbortSignal.any([opts.signal,deadline]):deadline;
+          const local=await this._classifyVerifiedLocal(canonical,cfg,qualified,{signal,timeoutMs,totalRamBytes:opts.totalRamBytes});
+          if(local&&!signal.aborted&&this._loadConfig().preferredMode==='ollama')
+            return {...local,degradation:'L5-local',attempted:['ollama']};
+        }
+      }
+      return {...deterministicChat(messages),degradation:policy?.fallback==='deterministic'?'L3':'L4'};
+    }
     if (cfg.preferredMode === 'free-cloud') {
       if (opts.requireVerifiedModel===true||(opts.provider&&opts.provider!=='free-cloud')||(opts.model&&opts.model!=='openrouter/free'))return deterministicChat(messages);
       const canonical=cloudClassificationRequest(messages);
@@ -659,6 +690,7 @@ export class AiRouter {
   async _suggestSelector({step,snapshot,screenshotBase64,platform,signal=null}) {
     if (signal?.aborted || !screenshotBase64 || screenshotBase64.length > 8_000_000 || step?.critical || !['fill','select','upload'].includes(step?.kind)) return null;
     const cfg=this._effectiveConfig();
+    if(platform!=='lab'&&cfg.preferredMode!=='ollama')return null;
     if(usesDefaultOllamaPort(cfg.ollamaUrl)&&await this.isManagedRuntimeOwned()!==true)return null;
     const saved=this.store?.getSetting('ai.config',{}) || {};
     if (['deterministic','free-cloud'].includes(cfg.preferredMode)) return null;

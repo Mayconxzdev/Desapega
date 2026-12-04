@@ -114,10 +114,10 @@ export class FreeCloudGateway {
     this.cache.set(id,{category,expires:this.clock()+300000});
     while(this.cache.size>128)this.cache.delete(this.cache.keys().next().value);
   }
-  async chat(messages,{signal,timeoutMs=12000,cacheClassification=false}={}) {
+  async chat(messages,{signal,timeoutMs=12000,cacheClassification=false,mayDispatch=()=>true}={}) {
     const request=cloudClassificationRequest(messages);
     if(!request)return null;
-    if(signal?.aborted)return null;
+    if(signal?.aborted||!mayDispatch())return null;
     const key=this.#key();
     if(typeof key!=='string'||!key)return null;
     const cacheId=cacheClassification?this.#cacheKey(request[1].content,key):null;
@@ -127,12 +127,12 @@ export class FreeCloudGateway {
     const flightId=cacheId&&!signal?cacheId+":"+String(timeoutMs):null;
     if(flightId&&this.inFlight.has(flightId))return this.inFlight.get(flightId);
     if(!this.#hasBudget())return null;
-    const work=this.#infer(request,key,{signal,timeoutMs,cacheId,generation});
+    const work=this.#infer(request,key,{signal,timeoutMs,cacheId,generation,mayDispatch});
     if(!flightId)return work;
     this.inFlight.set(flightId,work);
     try{return await work;}finally{if(this.inFlight.get(flightId)===work)this.inFlight.delete(flightId);}
   }
-  async #infer(request,key,{signal,timeoutMs,cacheId,generation}){
+  async #infer(request,key,{signal,timeoutMs,cacheId,generation,mayDispatch}){
     try {
       const timeout=AbortSignal.timeout(Math.max(1,Math.min(15000,Number(timeoutMs)||12000)));
       const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
@@ -144,13 +144,13 @@ export class FreeCloudGateway {
         else this.#cooldown(60000);
         return null;
       }
-      if(requestSignal.aborted||!this.#reserve())return null;
+      if(requestSignal.aborted||!mayDispatch()||!this.#reserve())return null;
       const res=await this.fetcher(URL,{method:'POST',redirect:'error',
         headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
         signal:requestSignal,
         body:JSON.stringify({model:FREE_CLOUD_MODEL,messages:request,max_tokens:MAX_OUTPUT,
           temperature:0,provider:{max_price:{prompt:0,completion:0,request:0},data_collection:'deny'}})});
-      if(this.generation!==generation||this.#key()!==key)return null;
+      if(this.generation!==generation||this.#key()!==key||!mayDispatch())return null;
       if(!res.ok){ if(res.status===429)this.#cooldown(60000);else if([401,402,403].includes(res.status))this.#cooldown(3600000);else if(res.status>=500)this.#cooldown(15000);return null; }
       const body=await res.json();
       if(this.generation!==generation||this.#key()!==key)return null;

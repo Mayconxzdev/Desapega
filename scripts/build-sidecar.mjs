@@ -5,10 +5,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import {sourceReleaseId} from '../src/autonomy/evidence.js';
 import {agentBrowserInstalled,agentBrowserBinary} from '../src/automation/agent-browser-observer.js';
+import {copyOmniRouteSidecar} from './copy-omniroute-sidecar.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -148,11 +150,22 @@ async function main() {
     console.log('[sidecar] Agent Browser 0.44.0 audited binary and licenses included.');
   }
 
+  const omniRoot=process.env.DESAPEGA_OMNIROUTE_BUILD_ROOT;
+  if(omniRoot){
+    copyOmniRouteSidecar(omniRoot,path.join(sidecarDir,'omniroute'));
+    console.log('[sidecar] Build standalone auditado do OmniRoute incluído.');
+  }
+
   // 5. Copia package.json mínimo (type: module) para ESM
   fs.writeFileSync(
     path.join(sidecarDir, 'package.json'),
     JSON.stringify({ name: 'desapega-sidecar', private: true, type: 'module' }, null, 2)
   );
+  if(omniRoot){
+    execFileSync(process.execPath,[path.join(__dirname,'smoke-omniroute-sidecar.mjs'),sidecarDir],{
+      stdio:'inherit',timeout:50_000,windowsHide:true,
+    });
+  }
   console.log('[sidecar] Concluído com sucesso.');
 }
 
