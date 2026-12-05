@@ -39,6 +39,7 @@ test('Windows browser onboarding UI selects browsers, registers host, opens trus
     activeClients:[{extensionId:'mmgfcmjffmmedlccbcbjgakpmlgljdmh',marketplaceTabs:[{url:'https://www.olx.com.br/'}]},
       {extensionId:legacyClient?'bbmojjknpiacfmedgggffoeiokdilbpn':'mmgfcmjffmmedlccbcbjgakpmlgljdmh',marketplaceTabs:[{url:'https://www.facebook.com/marketplace/'}]}],
     nativeMessagingRegistrations:[]})}));
+  await page.route('**/api/extension/probe',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({commercialProof:false,checks:[{platform:'olx',state:'page_observable',fieldCount:2},{platform:'facebook',state:'not_reachable',fieldCount:null}]})}));
   await page.route('**/api/extension/open-browser',route=>{
     opened.push(JSON.parse(route.request().postData()));
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({launched:true})});
@@ -49,6 +50,8 @@ test('Windows browser onboarding UI selects browsers, registers host, opens trus
   await page.locator('nav[aria-label="Navegação principal"]').getByRole('button',{name:'Configurações'}).click();
   const setup=page.getByRole('region',{name:'Preparação automática dos navegadores'});
   await setup.getByLabel('Onde uso a OLX?').waitFor();
+  assert.equal(await setup.getByLabel('Onde uso a OLX?').inputValue(),'','Não escolher navegador sem o titular informar onde está logado.');
+  assert.equal(await setup.getByRole('button',{name:'Preparar e salvar meus navegadores'}).isDisabled(),true);
   await setup.getByLabel('Onde uso a OLX?').selectOption('brave');
   await setup.getByLabel('Onde uso o Facebook?').selectOption('chrome');
   await setup.getByLabel('Abrir automaticamente minhas páginas de venda',{exact:false}).check();
@@ -62,6 +65,9 @@ test('Windows browser onboarding UI selects browsers, registers host, opens trus
   assert.deepEqual(opened.map(x=>[x.browser,x.kind]),[['brave','extensions'],['brave','olx'],['chrome','facebook']]);
   assert.ok(opened.every(x=>x.confirm===true));
   assert.equal(await setup.getByRole('alert').count(),0,'Brave + Chrome com a mesma extensão são duas pontes válidas.');
+  await setup.getByRole('button',{name:'Testar acesso OLX e Facebook (somente leitura)'}).click();
+  await setup.getByText('Extensão leu 2 campos',{exact:false}).waitFor();
+  await setup.getByText('A aba ainda não respondeu ao teste',{exact:false}).waitFor();
   legacyClient=true;
   await setup.getByRole('button',{name:'Verificar conexão'}).click();
   await setup.getByText('Há uma extensão antiga',{exact:false}).waitFor();

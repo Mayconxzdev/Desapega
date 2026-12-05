@@ -11,6 +11,7 @@ function readableTab(url){
 export function BrowserCompanionSetup({compact=false}){
   const [setup,setSetup]=useState(null);
   const [bridge,setBridge]=useState(null);
+  const [probe,setProbe]=useState(null);
   const [olx,setOlx]=useState('');
   const [facebook,setFacebook]=useState('');
   const [autoOpen,setAutoOpen]=useState(false);
@@ -22,18 +23,16 @@ export function BrowserCompanionSetup({compact=false}){
     const [s,b]=await Promise.all([api.getCompanionSetup(),api.getExtensionStatus()]);
     setSetup(s);setBridge(b);
     if(!keepChoice){
-      const defaultId=s.detectedBrowsers?.[0]?.id||'';
-      setOlx(s.choices?.olx||defaultId);
-      setFacebook(s.choices?.facebook||defaultId);
+      setOlx(s.choices?.olx||'');
+      setFacebook(s.choices?.facebook||'');
       setAutoOpen(s.choices?.autoOpen===true);
       setPrepared(Boolean(s.choices?.olx&&s.choices?.facebook));
     }
   }
   useEffect(()=>{let active=true;Promise.all([api.getCompanionSetup(),api.getExtensionStatus()])
     .then(([s,b])=>{if(!active)return;setSetup(s);setBridge(b);
-      const first=s.detectedBrowsers?.[0]?.id||'';
-      setOlx(s.choices?.olx||first);
-      setFacebook(s.choices?.facebook||first);
+      setOlx(s.choices?.olx||'');
+      setFacebook(s.choices?.facebook||'');
       setAutoOpen(s.choices?.autoOpen===true);
       setPrepared(Boolean(s.choices?.olx&&s.choices?.facebook));
     }).catch(()=>{if(active)setError('Não foi possível detectar os navegadores. Confira o Desapega.');});
@@ -77,6 +76,14 @@ export function BrowserCompanionSetup({compact=false}){
       await load({keepChoice:true});
     });
   }
+  async function probeTabs(){
+    await perform(async()=>{
+      const result=await api.probeExtension();
+      setProbe(result);
+      await load({keepChoice:true});
+      setMessage('Consulta somente de leitura concluída. Campo observado não comprova login nem publicação.');
+    });
+  }
   const browsers=setup?.detectedBrowsers||[];
   const configured=prepared&&Boolean(setup?.choices?.olx&&setup?.choices?.facebook);
   const clients=Array.isArray(bridge?.activeClients)?bridge.activeClients:[];
@@ -94,13 +101,15 @@ export function BrowserCompanionSetup({compact=false}){
     <div className="grid-2">
       <label className="field">Onde uso a OLX?
         <select className="input" value={olx} disabled={busy||!browsers.length}
-          onChange={e=>{setOlx(e.target.value);setPrepared(false)}}>
+          onChange={e=>{setOlx(e.target.value);setPrepared(false);setProbe(null)}}>
+          <option value="">Selecione navegador com sua conta</option>
           {browsers.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}
         </select>
       </label>
       <label className="field">Onde uso o Facebook?
         <select className="input" value={facebook} disabled={busy||!browsers.length}
-          onChange={e=>{setFacebook(e.target.value);setPrepared(false)}}>
+          onChange={e=>{setFacebook(e.target.value);setPrepared(false);setProbe(null)}}>
+          <option value="">Selecione navegador com sua conta</option>
           {browsers.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}
         </select>
       </label>
@@ -126,7 +135,14 @@ export function BrowserCompanionSetup({compact=false}){
       <div className="row" style={{flexWrap:'wrap'}}>
         <button className="btn btn-primary" type="button" disabled={busy} onClick={openBoth}>Abrir OLX e Facebook escolhidos</button>
         <button className="btn" type="button" disabled={busy} onClick={()=>perform(()=>load({keepChoice:true}))}>Verificar conexão</button>
+        <button className="btn" type="button" disabled={busy||!bridge?.connected} onClick={probeTabs}>Testar acesso OLX e Facebook (somente leitura)</button>
       </div>
+    </div>}
+    {probe?.checks?.length>0&&<div className="stack" role="status" aria-label="Resultado do último teste das abas">
+      <strong>Último teste das abas (somente leitura)</strong>
+      {probe.checks.map(item=><div className="muted" key={item.platform}>
+        {item.platform==='olx'?'OLX':'Facebook Marketplace'}: {item.state==='page_observable'?'Extensão leu '+String(item.fieldCount??0)+' campos, sem comprovação de login ou anúncio':item.state==='external_restriction'?'A plataforma restringiu o acesso':'A aba ainda não respondeu ao teste'}
+      </div>)}
     </div>}
     {(duplicates||legacyClients||identityUnverified)&&<p className="alert alert-danger" role="alert">Há uma extensão antiga, duplicada ou sem identidade verificável comunicando com o Desapega. Abra a página de extensões do navegador escolhido, remova a versão antiga, recarregue somente o Companion instalado desta pasta e verifique novamente. Não executaremos duas pontes em paralelo.</p>}
     <div className="muted" role="status">
