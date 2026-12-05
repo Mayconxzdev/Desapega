@@ -42,7 +42,7 @@ import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
 import {GroqSpeechGateway} from './ai/groq-speech.js';
-import {guardBuyerReply} from './sales/guard-text.js';
+import {guardBuyerReply,sellerAuthorizedQuote} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
 import { SaleSignalRuntime } from './sales/sale-signal.js';
@@ -1323,8 +1323,11 @@ export function createApplication(config = appConfig(), deps = {}) {
           const conv = store.getConversation(conversationId);
           if (!conv) throw new HttpError('Conversa não encontrada', 404);
           const listingForReply=conv.listingId?store.getListing(conv.listingId):null;
+          const sellerProduct=store.getProduct(conv.productId);
+          const candidateText=validateOutboundText(b.text??b.body);
+          const sellerCounterCents=sellerAuthorizedQuote({text:candidateText,product:sellerProduct,listing:listingForReply});
           let text;
-          try{text=guardBuyerReply({text:validateOutboundText(b.text??b.body),product:store.getProduct(conv.productId),listing:listingForReply});}
+          try{text=guardBuyerReply({text:candidateText,product:sellerProduct,listing:listingForReply,quoteCents:sellerCounterCents});}
           catch{throw new HttpError('Resposta não passou na conferência comercial.',422);}
           if(store.getSetting('sales.confirmed-sold.'+conv.productId,false))throw new HttpError('Venda já confirmada; atendimento encerrado.',409);
           const source=store.listMessages(conversationId,500).filter(m=>m.direction==='inbound').at(-1);
@@ -1345,7 +1348,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             platform: conv.platform,
             kind: 'reply-buyer',
             idempotencyKey: `manual-reply:${conversationId}:${externalId}`,
-            payload: { conversationId, body: text, messageId: added.message?.id || null,sourceMessageId:source?.externalId },
+            payload: { conversationId, body: text, messageId: added.message?.id || null,sourceMessageId:source?.externalId,manualSellerReply:true,...(sellerCounterCents!==null?{sellerCounterCents}:{}) },
           });
           return {added,job};});
           return json(res, 201, { ...added.message, job });

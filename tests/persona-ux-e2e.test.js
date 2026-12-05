@@ -293,9 +293,9 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       );
 
       // Responde ao comprador via formulário da UI
-      await page.getByPlaceholder('Escreva uma resposta para o comprador...').fill('Consigo fechar por R$ 2.700 no Pix.');
+      await page.getByPlaceholder('Escreva uma resposta para o comprador...').fill('Consigo fechar por R$ 1.300 no Pix.');
       await page.getByRole('button', { name: 'Enviar' }).click();
-      await page.getByText('Consigo fechar por R$ 2.700 no Pix.').waitFor({ state: 'visible' });
+      await page.getByText('Consigo fechar por R$ 1.300 no Pix.').waitFor({ state: 'visible' });
 
       // Aprova a solicitação pendente via botão UI
       await page.getByRole('button', { name: 'Aprovar' }).first().click();

@@ -50,3 +50,13 @@ test('guard fails closed for missing product, unknown price and unsafe text',()=
  assert.throws(()=>guardBuyerReply({text:'O valor é R$ 1.400,00.',product,listing}),/conferência comercial/);
  assert.equal(inspect('Tudo certo.').ok,true);
 });
+
+test('authenticated seller can propose a unique value above private floor, never below or equal',async()=>{
+ const {sellerAuthorizedQuote}=await import('../../src/sales/guard-text.js');
+ const product={title:'iPhone 13',priceCents:280000,minPriceCents:260000};
+ assert.equal(sellerAuthorizedQuote({text:'Consigo fechar por R$ 2.700 no Pix.',product}),270000);
+ assert.equal(sellerAuthorizedQuote({text:'Consigo fechar por R$ 2.500 no Pix.',product}),null);
+ assert.equal(sellerAuthorizedQuote({text:'Consigo fechar por R$ 2.600 no Pix.',product}),null);
+ assert.equal(sellerAuthorizedQuote({text:'R$ 2.700?',product}),null);
+ assert.equal(sellerAuthorizedQuote({text:'Consigo fechar por R$ 2.700 ou R$ 2.800.',product}),null);
+});

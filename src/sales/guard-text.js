@@ -61,3 +61,15 @@ export function guardedGeneratedReply(args){
  const alternative=safeReplyFallback(args);
  return {text:alternative,fallback:true,reason:first.reason};
 }
+
+export function sellerAuthorizedQuote({text,product,listing=null}={}){
+ const body=String(text||'').trim();
+ if(!/\b(?:consigo\s+(?:fechar|fazer)|fecho|fa[cç]o|aceito)\s+(?:por|em)\s*r\$\s*\d/i.test(body))return null;
+ const values=[...new Set(displayedPrices(body))];
+ if(values.length!==1)return null;
+ const value=values[0],current=listing?.data?.priceCents??product?.priceCents;
+ if(value===current||!Number.isSafeInteger(current)||value>current)return null;
+ const floor=resolveOfferFloor(current,product?.minPriceCents??null,null);
+ if(floor!==null&&value===floor)return null;
+ return inspectBuyerReply({text:body,product,listing,quoteCents:value}).ok?value:null;
+}

@@ -13,7 +13,7 @@ test('manual reply route rejects a quote below the current price without negotia
   await app.listen();const base='http://127.0.0.1:'+app.server.address().port;
   const session=await fetch(base+'/'),cookie=session.headers.get('set-cookie').split(';')[0];
   const post=(path,body)=>fetch(base+path,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(body)});
-  const product=app.store.addProduct({title:'iPhone 13 128 GB',price:1800,minPriceCents:165000});
+  const product=app.store.addProduct({title:'iPhone 13 128 GB',price:1800,minPrice:1650});
   const draft=app.store.saveListingDraft(product.id,'lab',{title:product.title,priceCents:180000});
   const conv=app.store.upsertConversation({platform:'lab',externalId:'thread-guard',productId:product.id,listingId:draft.id});
   app.store.addMessage({conversationId:conv.id,externalId:'buyer-1',direction:'inbound',sender:'Comprador',body:'Oi, quanto custa?',status:'received'});
