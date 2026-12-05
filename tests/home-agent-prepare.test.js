@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -35,7 +36,7 @@ test('home agent status is non-mutating and reports checked-out branch',()=>{
   const output=JSON.parse(r.stdout.trim());
   assert.equal(output.headLocal,head);
   assert.equal(output.repo,'Mayconxzdev/Desapega');
-  assert.ok(['desapega-nuvem','main'].includes(output.branchAtual));
+  assert.ok(['desapega-nuvem','main',''].includes(output.branchAtual)); // GitHub Actions runs on detached HEAD
   assert.equal(spawnSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).stdout,before);
 });
 
@@ -66,4 +67,24 @@ test('PR-only artifacts bind the owner branch SHA and independently record the v
   assert.match(code,/\$run\.conclusion -ne 'success'/);
   assert.match(code,/\$manifest\.ci\.sha -cne \$sha/);
   assert.match(code,/\$manifest\.ci\.runId -cne \$runId/);
+});
+test('status supports detached HEAD in Github Actions without modifying checkout',t=>{
+  if(process.platform!=='win32') return;
+  const dir=mkdtempSync(path.join(os.tmpdir(),'desapega-detached-qa-'));
+  const git=(args)=>spawnSync('git',['-C',dir,...args],{encoding:'utf8',timeout:8000});
+  try{
+    assert.equal(spawnSync('git',['init','-q',dir],{encoding:'utf8'}).status,0);
+    writeFileSync(path.join(dir,'README.md'),'synthetic checkout fixture\n');
+    assert.equal(git(['add','README.md']).status,0);
+    assert.equal(git(['-c','user.name=Desapega QA','-c','user.email=qa@example.invalid','commit','-qm','fixture']).status,0);
+    assert.equal(git(['remote','add','origin','https://github.com/Mayconxzdev/Desapega.git']).status,0);
+    assert.equal(git(['switch','-q','--detach','HEAD']).status,0);
+    const before=git(['rev-parse','HEAD']).stdout.trim();
+    const r=powershell(['-Action','status','-RepoDir',dir]);
+    assert.equal(r.status,0,r.stderr||r.stdout);
+    const result=JSON.parse(r.stdout.trim());
+    assert.equal(result.headLocal,before);
+    assert.equal(result.branchAtual,'');
+    assert.equal(git(['rev-parse','HEAD']).stdout.trim(),before);
+  }finally{rmSync(dir,{recursive:true,force:true,maxRetries:3,retryDelay:150})}
 });

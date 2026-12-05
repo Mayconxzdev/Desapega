@@ -34,7 +34,8 @@ if($LASTEXITCODE -ne 0 -or $origin -notmatch '^(https://github\.com/|git@github\
  throw 'Origin não corresponde ao repositório oficial Mayconxzdev/Desapega.'
 }
 if($Branch -notin @('desapega-nuvem','main')){throw 'Somente branches aprovadas: desapega-nuvem ou main.'}
-$current=(& git -C $root branch --show-current).Trim()
+$current=(& git -C $root branch --show-current)
+if($null -eq $current){$current=''}else{$current=([string]$current).Trim()}
 $dirty=@(& git -C $root status --porcelain --untracked-files=normal)
 $head=(& git -C $root rev-parse HEAD).Trim()
 if($LASTEXITCODE -ne 0){throw 'Não foi possível identificar HEAD.'}
@@ -55,8 +56,10 @@ function TrustedVerifier([string]$sha,[string]$downloadFolder){
  return $source
 }
 if($Action -eq 'status'){
- $remoteRef=(& git -C $root rev-parse "refs/remotes/origin/$Branch" 2>$null)
- $remoteRef=if($LASTEXITCODE -eq 0){([string]$remoteRef).Trim()}else{'não encontrado; execute git fetch origin'}
+ $refName="refs/remotes/origin/$Branch"
+ & git -C $root show-ref --verify --quiet $refName
+ if($LASTEXITCODE -eq 0){$remoteRef=(& git -C $root rev-parse $refName).Trim()}
+ else{$remoteRef='não encontrado; execute git fetch origin'}
  [pscustomobject]@{
   repo=$repo;branchAtual=$current;headLocal=$head;branchDesejada=$Branch;refRemotaLocal=$remoteRef
   alteracoesLocais=$dirty.Count;ghDisponivel=[bool](Get-Command gh -ErrorAction SilentlyContinue)
