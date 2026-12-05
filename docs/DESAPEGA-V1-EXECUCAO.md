@@ -101,19 +101,19 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W7.1 | [x] QA_OK | AgentTeam/Action Hub: escopo, dedup de lease, crash real e reconciliação | 573/573; release e2080216; lease liberado |
 | W7.2 | [x] DISPENSADO | OpenClaw não obrigatório no perfil leve; manter laboratório existente, core nativo validado | sidecar leve 7 papéis, HTTP/UI/MCP; sem ativar OpenClaw |
 | W8.1 | [x] QA_OK | Status/identidade exata; rascunho nunca é ativo; item novo só com baseline e ID único | 575/575, release 4871f21fd561; Chromium interceptado, não conta real |
-| W8.2 | [ ] PENDENTE | Retomar mesmo rascunho e reconciliar | provar sem duplicata |
+| W8.2 | [ ] PARCIAL | Nova intenção de disponibilidade pode ativar mesmo rascunho com ID/URL/título/preço confirmados, 6/6 Chromium; automático pós-commit original ainda falta | d12074b; conta real C02 pendente |
 | W8.3 | [ ] PARCIAL | Browser/extensão por operação, ambas plataformas | FB histórico |
-| W9.1 | [ ] PARCIAL | 20 min ajustável, persistido, sem hints fora de intervalo | patch isolado anterior não integrado |
-| W9.2 | [ ] PARCIAL | Inbox, IDs, não lidas, dedup/reconciliação | scheduler existente |
-| W10.1 | [ ] PARCIAL | Guard final integrado e matriz negativa | validateOutboundText |
-| W10.2 | [ ] PARCIAL | Revalidação/eco/incidentes | worker existente |
-| W11 | [ ] PARCIAL | Variação PT-BR sem disfarce | renderNaturalBuyerReply |
+| W9.1 | [ ] PARCIAL | Intervalo de inbox 20min ajustável 5–60min e preferência UI, 12/12 focal; regressão final em curso | 4794689 |
+| W9.2 | [ ] PARCIAL | Inbox/IDs/dedup e reconciliação existentes; leitura real nas duas contas não demonstrada | scheduler e conversation-runtime |
+| W10.1 | [ ] PARCIAL | Guard comercial em respostas automáticas/manuais; sellerCounter só pelo titular e piso revalidado; 19/19 focal | f03715d, 36385af |
+| W10.2 | [ ] PARCIAL | Mensagem de origem e preço/fatos revalidados pré-commit, eco/reconciliação externa ainda exige conta real | f03715d, 36385af |
+| W11 | [ ] PARCIAL | Cinco variantes PT-BR e similaridade das últimas 3, sem inferência extra; teste focal verde | 608d453 |
 | W6+.1 | [ ] PENDENTE | Multiconexão e rotas gratuitas comprovadas | W6 OpenRouter somente |
-| W6+.2 | [ ] PENDENTE | Áudio vendedor e privacidade, testes canais | inspecionar intake |
+| W6+.2 | [ ] PARCIAL | Voz WhatsApp/Telegram com Groq opcional consentido e cotas locais; 19/19 focal, sem transcrição real confirmada | 7aef9a6 |
 | W6+.3 | [ ] PARCIAL | OmniRoute opcional com rota real zero custo ou dispensar | standalone/smoke W5 |
-| W12.1 | [ ] PARCIAL | Sete indicadores locais e UI simplificada, testes focados 10/10; suíte final pendente | preparação QA 04/12 |
-| W12.2 | [ ] PARCIAL | Setup leve, login/QR, upgrade/uninstall/benchmark | candidato antigo |
-| W12.3 | [ ] PENDENTE | Consolidar main quando autorizado, CI, NSIS/hash | main 0eccdbe |
+| W12.1 | [ ] PARCIAL | Sete métricas com denominador, sem amostra=null e UI recolhida; 10/10 focal, suite final em curso | 23fe548 |
+| W12.2 | [ ] PARCIAL | Setup Windows legado verificado, guia físico e script de release com SHA/manifesto; candidato da revisão final pendente de QA | docs/v1/43; scripts/build-installer.ps1 |
+| W12.3 | [ ] PARCIAL | PR #15 aberta para main; origin/desapega-nuvem em 23fe548, CI ainda executando, sem merge | https://github.com/Mayconxzdev/Desapega/pull/15 |
 | C01 | [ ] PENDENTE | Entrada real WhatsApp/Telegram, mídia | fixtures |
 | C02 | [ ] PENDENTE | Dois anúncios genuínos e verificados | FB histórico |
 | C03 | [ ] PENDENTE | Inbox/resposta real em ambas | Chromium interceptado |
@@ -123,7 +123,7 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | D01 | [ ] PENDENTE | Instalação limpa em PC destino, login/QR | histórico parcial |
 | D02 | [ ] PENDENTE | NSIS final, hash, upgrade/uninstall | antigo setup |
 | D03 | [ ] PENDENTE | Inferência real gratuita, L3 sem chave/Ollama | W5/W6 QA |
-| D04 | [ ] PENDENTE | Regressão/audit/sidecar da revisão final | 569/569 é baseline |
+| D04 | [ ] PARCIAL | Suite integral anterior 597/599; cenário persona e guard corrigidos e 19/19 focal; nova suite 23fe548 em curso | QA Final 40a382... |
 | A4 | [ ] PENDENTE | 72h reais, gates e amostra comercial | nunca fixture |
 
 Formato de transição: ID | estado anterior → novo | agente | UTC | base/commit | arquivos | teste/comando n/n + falhas/skips | tipo de prova | artefato e SHA256 | risco | próximo ID | lease liberado. Subitem novo só por lacuna independente comprovada, sem renumerar. Não marcar feito por mera instalação de biblioteca.
