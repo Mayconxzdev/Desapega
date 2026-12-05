@@ -5,6 +5,8 @@ Assistente pessoal para vender celulares usados na OLX Brasil e Facebook Marketp
 
 ![Arquitetura-alvo](docs/ilustracoes/03-arquitetura.svg)
 
+**Revisão corretiva atual (05/12/2026):** código [`c62617c`](https://github.com/Mayconxzdev/Desapega/commit/c62617c08e2077171e13c1def632c85d652fe011) na branch `desapega-nuvem`; QA local **642/642 testes em 167 arquivos**, Python/Rust 3/3 cada, auditorias de dependências de produção com 0 vulnerabilidades. Kit Windows portátil validado em `releases/Desapega-PC-Casa-20261205-c62617c-validado.zip` (SHA-256 `6E80BB6B49EF82863732289E6F5D636DFB5CA4BF99C6E0121AEF011175ABA612`) com instalador, manifesto, relatório de integridade e guias. Exe SHA-256 `0862D8B338CEDE630862F5C7C6F7C2405727888FB7D424E0D27C57836A397460`, `NotSigned`, 2653/2653 arquivos internos conferidos. Agora existe recuperação de WhatsApp inativo após backup, armazenamento cifrado de chave Groq não elegível como `pending`, diagnóstico por plataforma de abas do Companion e motivos seguros de erro de IA. **NÃO é lançamento comercial pronto:** o app pessoal não foi atualizado com este pacote; ainda não foram verificadas publicação e respostas reais. Facebook tem sessão verificada no build antigo, OLX bloqueia a automação externa, WhatsApp precisa QR, e OpenRouter respondeu `not_verified` em uma inferência real apesar da chave elegível. [CI desta revisão: 4/4 jobs aprovados, instalador disponível em Artifacts](https://github.com/Mayconxzdev/Desapega/actions/runs/47578631777) e [provas e pendências](IMPLEMENTATION_STATUS.md). API keys e cookies são locais/cifrados, nunca entram no Git ou ZIP.
+
 ## Documentação oficial
 | Documento | Finalidade |
 |---|---|
