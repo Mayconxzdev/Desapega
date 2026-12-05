@@ -21,6 +21,8 @@ Use Windows 10/11 x64, com espaço livre, internet e um navegador compatível (C
 | F. Regras | Revisar pagamento Pix/dinheiro, local público, sem troca/impulsionamento, descontos e intervalo de inbox | Padrão de consulta **20 minutos**, alterável a 5/10/15/20/30/60 |
 | G. Conclusão | Conferir o diagnóstico final e abrir o painel | O painel indica separadamente cada plataforma, canal, próxima ação e pendência |
 
+**Autorização única da operação comercial:** depois de verificar os logins e confirmar as regras, abra **Configurações → Ativar postagem e atendimento real**. Essa ação exige confirmação do proprietário, registra as contas e permissões vinculadas à sessão atual e pode falhar se a sessão não estiver comprovada. Não é uma aprovação por anúncio. Ao voltar ao painel, confira o resultado separado por plataforma. O botão não comprova que a OLX/Facebook realmente publicou — só a verificação independente confirma cada efeito.
+
 **IA gratuita:** a conexão OpenRouter aparece na etapa B; crie uma chave pelo link apresentado, autorize e clique em testar. Sem chave, o Desapega preserva o modo de regras locais; sem Ollama. A transcrição de voz pelo Groq é **opcional**, em um bloco separado: só ative com consentimento para enviar áudio e após conferir que sua conta não tem faturamento habilitado. O software limita o uso local mas **não pode verificar sozinho** se sua conta Groq é realmente gratuita. Sem transcrição, mande texto ou legenda com as fotos.
 
 ## Como pedir uma venda
