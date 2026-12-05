@@ -102,7 +102,7 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W7.2 | [x] DISPENSADO | OpenClaw não obrigatório no perfil leve; manter laboratório existente, core nativo validado | sidecar leve 7 papéis, HTTP/UI/MCP; sem ativar OpenClaw |
 | W8.1 | [x] QA_OK | Status/identidade exata; rascunho nunca é ativo; item novo só com baseline e ID único | 575/575, release 4871f21fd561; Chromium interceptado, não conta real |
 | W8.2 | [ ] PARCIAL | Nova intenção de disponibilidade pode ativar mesmo rascunho com ID/URL/título/preço confirmados, 6/6 Chromium; automático pós-commit original ainda falta | d12074b; conta real C02 pendente |
-| W8.3 | [ ] PARCIAL | Companion incluído e status do host nativo melhorado; registro Brave local aponta para manifesto ausente. Sem ID de extensão real/heartbeat nem leitura/escrita por conta legítima | PC-casa 05/12: extensão conectada=false, bridge clients=0; nenhuma evasão de bloqueio |
+| W8.3 | [ ] PARCIAL | UI agora mostra estado de registro por Brave/Chrome/Edge e permite registro assistido somente com autorização e ID real. Sem ID carregado, heartbeat, sessão ou leitura/escrita em conta legítima | Revisão local sobre eeecab; handshake e autorização do titular pendentes |
 | W9.1 | [ ] PARCIAL | Intervalo de inbox 20min ajustável 5–60min e preferência UI, 12/12 focal; regressão final em curso | 4794689 |
 | W9.2 | [ ] PARCIAL | Inbox/IDs/dedup e reconciliação existentes; leitura real nas duas contas não demonstrada | scheduler e conversation-runtime |
 | W10.1 | [ ] PARCIAL | Guard comercial em respostas automáticas/manuais; sellerCounter só pelo titular e piso revalidado; 19/19 focal | f03715d, 36385af |
@@ -113,7 +113,7 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W6+.3 | [ ] PARCIAL | OmniRoute opcional com rota real zero custo ou dispensar | standalone/smoke W5 |
 | W12.1 | [x] QA_OK | Sete métricas com denominador e sem sucesso vazio; 609/609 regressão, ainda sem amostra comercial real | 23fe548, f00d359; commercialProof=false |
 | W12.2 | [x] QA_OK | Setup A–G e ativação expressa; NSIS 42.261.386B NotSigned, 2630/2630 hashes, UI nativa isolada, 609/609 e manifesto técnico; D01/D02 ainda exigem PC de casa | f00d359; SHA256 27FC9864B387C7EAA1783F205B4AD08305BF341C7182F70E80581CC54223DCE7 |
-| W12.3 | [ ] PARCIAL | PR #15 com base CI f00d359 4/4 verde; novo workflow gera kit com manifesto e verificador, aguarda CI da revisão do workflow e integração sem perder trabalhos locais | https://github.com/Mayconxzdev/Desapega/pull/15 |
+| W12.3 | [ ] EM_EXECUCAO | Base `eeecab65`; implementação local de ZIP diagnóstico redigido, reparo WhatsApp com backup íntegro e snapshot DPAPI de todos os registros, UI e registro nativo assistidos. Suíte local 640/640; novo commit, CI e candidato de distribuição pendentes | Worktree local 05/12/2026; execução antiga 47559013620 valida somente `eeecab65`, não estas mudanças |
 | C01 | [ ] PARCIAL | Teste de ida e volta pelo canal e cadastro por texto com fotos. Confirmar em sessão real do titular. | Base 94fd128, canais simulados e SQLite temporário |
 | C02 | [ ] PENDENTE | Dois anúncios genuínos e verificados | FB histórico |
 | C03 | [ ] PENDENTE | Inbox/resposta real em ambas | Chromium interceptado |
@@ -121,9 +121,9 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | C05 | [ ] PENDENTE | Editar/encerrar ambas com readback | QA |
 | C06 | [ ] PENDENTE | Venda real confirmada e encerrada | W3 QA |
 | D01 | [ ] PENDENTE | Instalação limpa em PC destino, login/QR | histórico parcial |
-| D02 | [ ] PARCIAL | NSIS novo Windows casa 41.080.797 B, 2653/2653 hashes de sidecar, UI/HTTP/MCP e Native Messaging 1/1; upgrade/uninstall e janela nativa deste candidato ainda pendentes com porta 4177 em uso | f00d359 histórico; candidato 05/12 SHA256 D82101482EFAFC89F5DB15F17CDF590FBED9389B51DB35760F8CC618BB4736B1; NotSigned |
+| D02 | [ ] PARCIAL | Candidato CI de `eeecab65` foi extraído e passou smoke de janela nativa/API/UI em banco isolado; SHA256 `5B9278FAA8476C5B8980126C4180D114280B82ECC713A3FC52FC2658E635B276`, NotSigned. Novo candidato com as mudanças desta rodada, upgrade e desinstalação isolada ainda pendentes | Actions `47559013620`, HEAD `eeecab65`; `commercialProof=false` |
 | D03 | [ ] PENDENTE | Inferência real gratuita, L3 sem chave/Ollama | W5/W6 QA |
-| D04 | [x] QA_OK | Base f00d359 609/609, CI 4/4 verde; no PC casa revisão nova 632/632 em 163 arquivos, 0 falhas/skips/cancelamentos/TODO, Python 3/3, Rust/MSVC 3/3, npm audit produção 0/0; NSIS novo 2653/2653 hashes e smoke UI/HTTP/MCP. CI desta nova revisão ainda não executado, sem C02–C06 | Base f00d359 CI; novo candidato local SHA D82101482EFAFC89F5DB15F17CDF590FBED9389B51DB35760F8CC618BB4736B1; commercialProof=false |
+| D04 | [x] QA_OK | Worktree sobre `eeecab65`: regressão integral final 640/640 em 166 arquivos, zero falhas/skips/cancelamentos/TODO; Python 3/3, Rust/MSVC 3/3, build frontend e auditorias de produção 0 vulnerabilidades. Primeiro gate teve 2 falhas de configuração/fixture, corrigidas e repetidas integralmente. CI da nova revisão e C01–C06 seguem pendentes | Log `%TEMP%/Desapega-Mission-final-eeecab-4.log`; Actions `47559013620` é somente base antiga; `commercialProof=false` |
 | A4 | [ ] PENDENTE | 72h reais, gates e amostra comercial | nunca fixture |
 
 Formato de transição: ID | estado anterior → novo | agente | UTC | base/commit | arquivos | teste/comando n/n + falhas/skips | tipo de prova | artefato e SHA256 | risco | próximo ID | lease liberado. Subitem novo só por lacuna independente comprovada, sem renumerar. Não marcar feito por mera instalação de biblioteca.

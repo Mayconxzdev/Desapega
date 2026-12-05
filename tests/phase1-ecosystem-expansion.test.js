@@ -186,10 +186,11 @@ test('ExtensionBridgeManager: materializes Chrome/Edge/Firefox manifests and for
   const registry = registerBuiltinCapabilities(new CapabilityRegistry());
   const bridge = new ExtensionBridgeManager({ dataDir: dir, eventHub: hub, capabilityRegistry: registry });
 
-  const files = bridge.materializeNativeHostFiles();
+  const files = bridge.materializeNativeHostFiles({chromeExtensionIds:['abcdefghijklmnopabcdefghijklmnop']});
   assert.ok(fs.existsSync(files.launcherPath));
   assert.ok(fs.existsSync(files.chromiumManifestPath));
   assert.ok(fs.existsSync(files.firefoxManifestPath));
+  assert.deepEqual(JSON.parse(fs.readFileSync(files.chromiumManifestPath,'utf8')).allowed_origins,['chrome-extension://abcdefghijklmnopabcdefghijklmnop/']);
   assert.equal(files.windowsRegistryKeys.edge.includes('Microsoft\\Edge\\NativeMessagingHosts'), true);
   assert.equal(files.windowsRegistryKeys.firefox.includes('Mozilla\\NativeMessagingHosts'), true);
 

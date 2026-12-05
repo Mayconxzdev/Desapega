@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
-import { Download, RotateCcw } from 'lucide-react';
+import { Download, RotateCcw, Wrench } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { FreeCloudConnect } from '../components/FreeCloudConnect.jsx';
@@ -118,9 +118,44 @@ function WindowsStartup() {
   </div>;
 }
 
+function SupportReport() {
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  async function create() {
+    setBusy(true);
+    setError('');
+    setReport(null);
+    try {
+      setReport(await api.createSupportReport());
+    } catch (err) {
+      setError(err.message || 'Não foi possível preparar o relatório.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="stack">
+    <p className="muted">Executa verificações locais e prepara um ZIP sem sessões, cookies, chaves, conversas, telefones ou dados de anúncios.</p>
+    <div>
+      <button type="button" className="btn btn-sm" onClick={create} disabled={busy}>
+        <Wrench size={14} aria-hidden="true" /> {busy ? 'Verificando e preparando…' : 'Diagnosticar e preparar relatório'}
+      </button>
+    </div>
+    {error && <div className="alert alert-danger" role="alert">{error}</div>}
+    {report && <div className="alert alert-success stack" role="status">
+      <span>ZIP pronto · {report.sizeBytes} bytes · SHA-256 {report.sha256}</span>
+      <a className="btn btn-sm" href={report.downloadUrl} download={report.fileName}>Baixar relatório de suporte</a>
+    </div>}
+  </div>;
+}
+
 function BrowserCompanionStatus() {
   const [state,setState] = useState(null);
   const [loading,setLoading] = useState(false);
+  const [browser,setBrowser] = useState('Brave');
+  const [extensionId,setExtensionId] = useState('');
+  const [registrationMessage,setRegistrationMessage] = useState('');
+  const [registrationError,setRegistrationError] = useState('');
   async function check() {
     setLoading(true);
     try { setState(await api.getExtensionStatus()); }
@@ -129,6 +164,21 @@ function BrowserCompanionStatus() {
   useEffect(()=>{void check();},[]);
   const clients=Array.isArray(state?.activeClients)?state.activeClients:[];
   const tabs=clients.flatMap(client=>Array.isArray(client.marketplaceTabs)?client.marketplaceTabs:[]);
+  async function registerHost(){
+    if(!/^[a-p]{32}$/.test(extensionId.trim())){
+      setRegistrationError('Copie o ID de 32 letras mostrado na extensão carregada.');
+      return;
+    }
+    if(!window.confirm('Registrar o host Desapega somente no navegador ' + browser + ' e permitir a comunicação com esta extensão?'))return;
+    setLoading(true);setRegistrationError('');setRegistrationMessage('');
+    try{
+      const result=await api.registerNativeMessagingHost({browser,extensionId:extensionId.trim(),confirm:true});
+      setRegistrationMessage('Host registrado para ' + browser + '. Abra a extensão em uma aba autorizada e verifique a conexão.');
+      setExtensionId('');
+      setState(await api.getExtensionStatus());
+    }catch(error){setRegistrationError(error.message || 'Não foi possível registrar o host nativo.');}
+    finally{setLoading(false);}
+  }
   return <details className="card disclosure">
     <summary>Usar meu navegador habitual (Brave, Chrome ou Edge)</summary>
     <div className="stack disclosure-body">
@@ -139,13 +189,29 @@ function BrowserCompanionStatus() {
       {state?.nativeHostFilesPrepared===false&&<p className="muted" role="status">
         Falta preparar o host de comunicação deste navegador. Os arquivos da extensão podem estar presentes, mas o instalador ainda precisa registrar um ID de extensão real, com sua autorização.
       </p>}
+      {Array.isArray(state?.nativeMessagingRegistrations)&&<ul className="detail-list">{state.nativeMessagingRegistrations.map(item=><li key={item.browser} className="detail-row">
+        <span>{item.browser}: {item.status==='inspection_failed'?'não foi possível verificar':item.status==='registered_valid'?'host registrado':item.status==='registered_stale'?'registro antigo sem manifesto válido':item.status==='not_registered'?'não registrado':'indisponível neste Windows'}</span>
+      </li>)}</ul>}
       {tabs.length>0&&<p className="muted">Abas compatíveis observadas: {tabs.length}. O acesso à área dos seus anúncios ainda precisa ser verificado.</p>}
       <button type="button" className="btn btn-sm" onClick={check} disabled={loading}>
         {loading?'Verificando…':'Verificar conexão da extensão'}
       </button>
       <div className="stack">
-        <p className="muted">Ativação autorizada: abra a página de extensões do seu navegador, ative o modo desenvolvedor, carregue a pasta Desapega Companion e registre o host nativo pelo assistente de instalação. Depois, abra a OLX ou o Marketplace no seu navegador e verifique a conexão aqui.</p>
+        <p className="muted">Para autorizar o navegador: abra a página de extensões, ative o modo desenvolvedor, carregue a pasta Desapega Companion abaixo e copie o ID mostrado pelo navegador. Cole o ID aqui para o Desapega registrar o host. Depois abra a OLX ou o Marketplace e verifique a conexão. A autorização afeta só o navegador escolhido.</p>
         {state?.extensionDir&&<code style={{overflowWrap:'anywhere'}}>{state.extensionDir}</code>}
+        <label className="field">Navegador
+          <select className="input" value={browser} onChange={event=>setBrowser(event.target.value)}>
+            {['Brave','Chrome','Edge'].map(item=><option key={item} value={item}>{item}</option>)}
+          </select>
+        </label>
+        <label className="field">ID real da extensão
+          <input className="input" value={extensionId} onChange={event=>setExtensionId(event.target.value.trim())} placeholder="32 letras de a a p" autoComplete="off" />
+        </label>
+        <button type="button" className="btn btn-sm" disabled={loading||!state?.extensionFilesPresent||!state?.extensionDir||!/^[a-p]{32}$/.test(extensionId.trim())} onClick={registerHost}>
+          Registrar host autorizado
+        </button>
+        {registrationMessage&&<p className="muted" role="status">{registrationMessage}</p>}
+        {registrationError&&<p className="alert alert-danger" role="alert">{registrationError}</p>}
         <small className="muted">O instalador inclui os arquivos, mas o navegador exige permissão explícita. Se OLX ou Facebook bloquearem uma operação, o Desapega não tentará contornar a restrição.</small>
       </div>
     </div>
@@ -293,6 +359,10 @@ export function SettingsView({ data, onRefresh, onOpenWizard }) {
         <summary>Suporte e manutenção</summary>
         {support && <div className="stack disclosure-body">
           <div><button type="button" className="btn btn-sm" onClick={() => onOpenWizard('A')}>Abrir assistente</button></div>
+          <div className="card stack">
+            <h3 className="card-title">Diagnóstico e suporte</h3>
+            <SupportReport />
+          </div>
           <WindowsStartup />
           <details className="disclosure" onToggle={event => setBackups(event.currentTarget.open)}>
             <summary>Backups e restauração</summary>

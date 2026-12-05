@@ -446,14 +446,28 @@ export class WhatsAppChannel extends WhatsAppProvider {
 
   _backupCredsBeforeClear() {
     try {
-      const repo = createAuthRepo(this.store);
-      const existing = repo.get('creds');
-      if (existing) {
-        this._saveSetting(`whatsapp_creds_backup_${Date.now()}`, typeof existing === 'string' ? existing : JSON.stringify(existing));
-      }
+      // Copy opaque DPAPI ciphertext directly. Calling getWhatsappAuth() here
+      // would decrypt the credentials and persist the secret in settings.
+      const rows = this.store?.db?.prepare(
+        'SELECT key, encrypted_value, updated_at FROM whatsapp_auth ORDER BY key',
+      ).all();
+      if (!Array.isArray(rows) || !rows.some(row => row.key === 'creds' && row.encrypted_value)) return false;
+      this._saveSetting('whatsapp_auth_encrypted_snapshot_' + Date.now(), JSON.stringify({
+        schema: 'whatsapp-auth-snapshot-v1',
+        rows,
+      }));
+      this.store?.audit?.('whatsapp.credentials_snapshot_saved', {
+        reason: 'session_repair',
+        recordCount: rows.length,
+      });
+      return true;
     } catch {
-      // ignora erro de backup secundário
+      return false;
     }
+  }
+
+  preserveAuthForRepair() {
+    return this._backupCredsBeforeClear();
   }
 
   /**

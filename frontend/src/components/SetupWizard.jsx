@@ -497,6 +497,28 @@ export function SetupWizard({ onFinished, initialRules, initialStep = 'A' }) {
     }
   }
 
+  async function handleWaRepair() {
+    if (!window.confirm('O Desapega vai gerar um backup local, preservar uma cópia cifrada dos dados de autenticação e desconectar o pareamento antigo. Você precisará escanear um novo QR Code. Continuar?')) return;
+    setWaBusy(true);
+    setError('');
+    setInfo('');
+    try {
+      const result = await api.whatsappRepairSession();
+      setWaStatus(result.status);
+      setWaPairCode('');
+      if (result.pairingStarted) {
+        setInfo('Backup local verificado (' + result.backup.sha256 + '). Escaneie o QR Code com o WhatsApp do titular.');
+      } else {
+        setInfo('Backup local verificado (' + result.backup.sha256 + '). O QR não abriu; clique em Gerar QR Code para tentar novamente.');
+      }
+    } catch (error) {
+      setError(error.message || 'O reparo do WhatsApp não foi concluído.');
+      await loadWhatsApp();
+    } finally {
+      setWaBusy(false);
+    }
+  }
+
   async function handleWaTest() {
     setWaBusy(true);
     setError('');
@@ -986,21 +1008,9 @@ export function SetupWizard({ onFinished, initialRules, initialStep = 'A' }) {
                     <button
                       className="btn"
                       disabled={waBusy}
-                      onClick={async () => {
-                        setWaBusy(true);
-                        setError('');
-                        try {
-                          const st = await api.whatsappDisconnect({ clearAuth: true });
-                          setWaStatus(st);
-                          setInfo('Sessão WhatsApp limpa. Clique em "Gerar QR Code" ou "Parear por código" para reconectar sem erro de chave (Bad MAC).');
-                        } catch (e) {
-                          setError(e.message);
-                        } finally {
-                          setWaBusy(false);
-                        }
-                      }}
+                      onClick={handleWaRepair}
                     >
-                      Limpar sessão e re-parear
+                      Backup e novo pareamento
                     </button>
                     <button
                       className="btn"
@@ -1012,6 +1022,12 @@ export function SetupWizard({ onFinished, initialRules, initialStep = 'A' }) {
                       Ignorar por enquanto
                     </button>
                   </div>
+                  {waStatus?.disconnectReason === 'badSession' && <div className="alert alert-info" role="status">
+                    O WhatsApp recusou a sessão antiga. Seus produtos e anúncios entram no backup local; os dados de autenticação antigos ficam preservados em cópia cifrada antes do novo pareamento.
+                  </div>}
+                  {waStatus?.disconnectReason === 'badSession' && <button className="btn" disabled={waBusy} onClick={handleWaRepair}>
+                    Backup e novo pareamento
+                  </button>}
 
                   {qrSrc && (
                     <div style={{ textAlign: 'center', padding: 8 }}>

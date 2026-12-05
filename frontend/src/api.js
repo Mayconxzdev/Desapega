@@ -44,6 +44,7 @@ export const api = {
   // Diagnóstico, Provisionamento e Setup Inicial
   getDiagnostics: () => request('/api/diagnostics'),
   runDiagnostics: () => request('/api/diagnostics/run', { method: 'POST', body: '{}' }),
+  createSupportReport: () => request('/api/diagnostics/support-report', { method: 'POST', body: '{}' }),
   getProvisionStatus: () => request('/api/provision/status'),
   listBrowsers: (platform = '') =>
     request(`/api/browsers${platform ? `?platform=${encodeURIComponent(platform)}` : ''}`),
@@ -82,6 +83,8 @@ export const api = {
   },
   whatsappDisconnect: (payload = {}) =>
     request('/api/whatsapp/disconnect', { method: 'POST', body: JSON.stringify(payload) }),
+  whatsappRepairSession: () =>
+    request('/api/whatsapp/repair-session', { method: 'POST', body: JSON.stringify({ confirm:true }) }),
   whatsappTest: (payload = {}) =>
     request('/api/whatsapp/test', { method: 'POST', body: JSON.stringify(payload) }),
   salesConfig:()=>request('/api/sales/config'),
@@ -152,6 +155,8 @@ export const api = {
   getCooperativeMethods: () => request('/api/cooperative/methods').catch(() => null),
   getEventHubStatus: () => request('/api/events/hub').catch(() => null),
   getExtensionStatus: () => request('/api/extension/status').catch(() => null),
+  registerNativeMessagingHost: payload =>
+    request('/api/extension/register-native-host', { method:'POST', body:JSON.stringify(payload) }),
   registerExtensionManifests: (payload = {}) =>
     request('/api/extension/register-manifests', { method: 'POST', body: JSON.stringify(payload) }),
   getTransportMatrix: () => request('/api/cooperative/transports').catch(() => null),

@@ -68,12 +68,13 @@ export class ExtensionBridgeManager {
       .filter((id) => /^[a-p]{32}$/.test(String(id || '')))
       .map((id) => `chrome-extension://${id}/`);
 
+    if (allowedOrigins.length === 0) throw new Error('ID real da extensão Companion obrigatório.');
     const chromiumManifest = {
       name: NATIVE_HOST_NAME,
       description: 'Desapega Hybrid Native Messaging Host (Chrome/Edge)',
       path: launcher,
       type: 'stdio',
-      allowed_origins: allowedOrigins.length > 0 ? allowedOrigins : ['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/'],
+      allowed_origins: allowedOrigins,
     };
 
     const firefoxManifest = {
@@ -102,6 +103,9 @@ export class ExtensionBridgeManager {
 
   materializeNativeHostFiles({ chromeExtensionIds = [] } = {}) {
     if (!this.dataDir) throw new Error('dataDir é obrigatório para materializar manifestos Native Messaging.');
+    if (!Array.isArray(chromeExtensionIds) || !chromeExtensionIds.some(id => /^[a-p]{32}$/.test(String(id || '')))) {
+      throw new Error('ID real da extensão Companion obrigatório.');
+    }
     const dir = path.join(this.dataDir, 'native-messaging');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
@@ -339,7 +343,14 @@ export class ExtensionBridgeManager {
       fs.existsSync(path.join(EXTENSION_DIR, 'content.js'));
 
     const hostDir=this.dataDir?path.join(this.dataDir,'native-messaging'):null;
-    const nativeHostFilesPrepared=Boolean(hostDir&&
+    let hasAllowedExtensionId=false;
+    try{
+      const manifest=JSON.parse(fs.readFileSync(path.join(hostDir,NATIVE_HOST_NAME+'.chromium.json'),'utf8'));
+      hasAllowedExtensionId=Array.isArray(manifest.allowed_origins)&&manifest.allowed_origins.length>0&&
+        manifest.allowed_origins.every(origin=>new RegExp('^chrome-extension://[a-p]{32}/$').test(origin)&&
+          origin!=='chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/');
+    }catch{}
+    const nativeHostFilesPrepared=Boolean(hostDir&&hasAllowedExtensionId&&
       fs.existsSync(path.join(hostDir,'desapega-native-host.cmd'))&&
       ['chromium','chrome','edge','brave'].some(browser=>
         fs.existsSync(path.join(hostDir,NATIVE_HOST_NAME+'.'+browser+'.json'))));

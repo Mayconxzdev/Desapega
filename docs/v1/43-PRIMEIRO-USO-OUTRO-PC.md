@@ -23,7 +23,7 @@ Use Windows 10/11 x64, com espaço livre, internet e um navegador compatível (C
 
 **Autorização única da operação comercial:** na etapa G, após verificar os logins e confirmar as regras, marque a confirmação do titular e clique em **Ativar publicação e atendimento**. Se preferir concluir depois, a mesma ação permanece em **Configurações → Ativar postagem e atendimento real**. Essa ação exige confirmação do proprietário, registra as contas e permissões vinculadas à sessão atual e pode falhar se a sessão não estiver comprovada. Não é uma aprovação por anúncio. Ao voltar ao painel, confira o resultado separado por plataforma. O botão não comprova que a OLX/Facebook realmente publicou — só a verificação independente confirma cada efeito.
 
-**IA gratuita:** a conexão OpenRouter aparece na etapa B; crie uma chave pelo link apresentado, autorize e clique em testar. Sem chave, o Desapega preserva o modo de regras locais; sem Ollama. A transcrição de voz pelo Groq é **opcional**, em um bloco separado: só ative com consentimento para enviar áudio e após conferir que sua conta não tem faturamento habilitado. O software limita o uso local mas **não pode verificar sozinho** se sua conta Groq é realmente gratuita. Sem transcrição, mande texto ou legenda com as fotos.
+**IA gratuita:** Configurações mostra as opções gratuitas cuja conta pode ser verificada. Conecte uma conta gratuita e teste antes de ativar. Se a cota acabar ou o custo deixar de ser comprovadamente zero, o Desapega volta às regras locais. Sem chave, mande texto e fotos pelo canal do vendedor.
 
 ## Como pedir uma venda
 
@@ -44,7 +44,7 @@ A caixa de entrada só é consultada em intervalos enquanto houver anúncios ati
 | Desafio de segurança, Cloudflare ou CAPTCHA | Interrompa automação; resolva legitimamente no perfil do titular; não use bypass |
 | Anúncio permanece rascunho | Não crie outro igual; solicite verificação do mesmo ID e aguarde reconciliação |
 | Mensagem do comprador sem resposta | Confira login, intervalo configurado, anúncio ativo, fila e incidentes |
-| Áudio não transcrito | Confira consentimento, conta/cota do provedor e conexão; mande texto |
+| Sessão WhatsApp inválida | Use **Backup e novo pareamento**, confirme o backup e leia o novo QR Code do titular |
 | IA esgotou cota | O atendimento determinístico continua para perguntas simples, sem cobrança extra |
 | Setup atualiza dados antigos | Faça backup antes, mantenha o instalador/manifesto antigo e use restauração verificada se preciso |
 

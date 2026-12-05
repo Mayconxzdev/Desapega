@@ -10,7 +10,7 @@ import { scheduleInboxPolls,inboxJobCurrent,inboxPreferences,inboxScheduleStatus
 import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,14 +34,13 @@ import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
 import {NotificationRuntime} from './sales/notification-runtime.js';
 import * as security from './security.js';
 import { runDiagnostics } from './diagnostics.js';
-import { createBackup, restoreBackup } from './backup.js';
+import { createBackup, restoreBackup, verifyBackupFile } from './backup.js';
 import { createProvisioner } from './provisioner.js';
 import { AiRouter } from './ai/router.js';
 import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
-import {GroqSpeechGateway} from './ai/groq-speech.js';
 import {computeCommercialMetrics} from './runtime/metrics.js';
 import {guardBuyerReply,sellerAuthorizedQuote} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
@@ -56,9 +55,11 @@ import { buyerHandoffPending } from './sales/buyer-handoff.js';
 import { OwnListingsRuntime } from './sales/own-listings.js';
 import { EventHub } from './core/event-hub.js';
 import { ExtensionBridgeManager } from './integrations/extension-bridge.js';
+import { inspectAllNativeMessagingRegistrations,registerNativeMessagingHost } from './integrations/native-messaging-registration.js';
 import { MobileCompanionGateway } from './channels/mobile-companion.js';
 import { EmailIntakeParser } from './channels/email-intake.js';
 import { buildAssistedHandoff } from './automation/desktop-assist.js';
+import { buildSupportReport, createSupportReport } from './support-report.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uiRoot = path.resolve(__dirname, 'ui');
@@ -322,7 +323,6 @@ export function createApplication(config = appConfig(), deps = {}) {
     });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
   const localMcp = new LocalMcpIntegrations({dataDir:config.dataDir,enabled:config.localMcpEnabled===true});
-  const speechGateway=new GroqSpeechGateway({store,dataDir:config.dataDir});
   const whatsapp =
     deps.whatsapp ??
     new WhatsAppChannel({ store, security, dataDir: config.dataDir });
@@ -762,6 +762,20 @@ export function createApplication(config = appConfig(), deps = {}) {
             date: new Date().toISOString(),
           });
         }
+        const supportReportMatch = route.match(/^\/api\/diagnostics\/reports\/([0-9a-f-]{36})$/i);
+        if (supportReportMatch) {
+          const reportId = supportReportMatch[1].toLowerCase();
+          const reportPath = path.join(config.dataDir, 'support-reports', 'desapega-support-' + reportId + '.zip');
+          if (!fs.existsSync(reportPath) || !fs.statSync(reportPath).isFile()) throw new HttpError('Relatório não encontrado.', 404);
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': 'attachment; filename="desapega-diagnostico-' + reportId + '.zip"',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          fs.createReadStream(reportPath).pipe(res);
+          return;
+        }
         if (route === '/api/overview') {
           return json(res, 200, {
             products: store.listProducts(),
@@ -842,7 +856,10 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, security.redactSecrets(eventHub.status()));
         }
         if (route === '/api/extension/status') {
-          return json(res, 200, security.redactSecrets(extensionBridge.status()));
+          return json(res, 200, security.redactSecrets({
+            ...extensionBridge.status(),
+            nativeMessagingRegistrations:inspectAllNativeMessagingRegistrations({dataDir:config.dataDir}),
+          }));
         }
         if (route === '/api/cooperative/transports') {
           return json(
@@ -937,7 +954,6 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // IA e Backups
-        if (route === '/api/ai/groq-speech/status') return json(res,200,speechGateway.status());
         if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
         if (route === '/api/ai/gateway/status') {
@@ -1088,6 +1104,38 @@ export function createApplication(config = appConfig(), deps = {}) {
             skipNetwork: Boolean(b.skipNetwork),
           });
           return json(res, 200, lastDiagnostics);
+        }
+        if (route === '/api/diagnostics/support-report') {
+          const reportId = randomUUID();
+          const diagnostics = await runDiagnostics({ config, store, skipNetwork: false, skipBrowserLaunch: true });
+          const jobs = store.listJobs();
+          const jobCounts = Object.fromEntries(['queued','running','prepared','awaiting_verification','needs_attention','completed','failed'].map(status =>
+            [status, jobs.filter(job => job.status === status).length]));
+          const recentAudit=store.listAudit(30);
+          const ai = await aiRouter.getStatus({ skipProbes: true });
+          const extension = {
+            connectedClients: extensionBridge.activeClients().length,
+            activeClients: extensionBridge.activeClients().length,
+            pendingCommands: extensionBridge.pendingCommandsCount?.() ?? 0,
+            nativeMessagingStatus: extensionBridge.nativeMessagingStatus?.() ?? 'not_reported',
+            nativeMessagingRegistrations:inspectAllNativeMessagingRegistrations({dataDir:config.dataDir}),
+          };
+          const report = buildSupportReport({
+            reportId, generatedAt: new Date().toISOString(), diagnostics,
+            appVersion: '0.2.1', releaseId: runtimeReleaseId(),
+            accounts: store.listAccounts(), whatsapp: whatsapp.getStatus(), telegram: telegram.getStatus(),
+            ai, extension, worker: worker.getStatus(), supervisor: supervisor.status(), jobCounts,
+            recentJobs:jobs,recentAudit,
+            livePublishingEnabled: isLiveMarketplaceEnabled(),
+            setup: {
+              completed: ['true',true].includes(store.getSetting('setup_completed')),
+              rulesConfirmed: ['true',true].includes(store.getSetting('setup_rules_confirmed')),
+            },
+          });
+          const bundle = createSupportReport({ dataDir: config.dataDir, report, id: () => reportId });
+          store.audit('diagnostics.support_report_created', { reportId, sha256: bundle.sha256 });
+          lastDiagnostics = diagnostics;
+          return json(res, 201, bundle);
         }
         if (route === '/api/provision/run') {
           const status = await provisioner.runProvisioning({
@@ -1264,6 +1312,35 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/whatsapp/test') {
           const sent = await whatsapp.sendTestMessage(b.phoneNumber ?? b.phone, b.text ?? b.message);
           return json(res, 200, sent);
+        }
+        if (route === '/api/whatsapp/repair-session') {
+          if (b.confirm !== true) throw new HttpError('Confirme o backup e o novo pareamento.', 400);
+          const current = whatsapp.getStatus();
+          if (current.status === 'connected' || current.status === 'connecting') {
+            throw new HttpError('O WhatsApp está conectado ou conectando. O reparo foi interrompido.', 409);
+          }
+          if (current.disconnectReason !== 'badSession' && !/bad.?mac/i.test(current.lastError || '')) {
+            throw new HttpError('O reparo só está disponível para uma sessão WhatsApp inválida.', 409);
+          }
+          if (!whatsapp.hasSavedSession?.()) throw new HttpError('Não há sessão antiga para reparar. Gere um QR Code normal.', 409);
+          const backup = createBackup({store,dataDir:config.dataDir});
+          const verifiedBackup=verifyBackupFile(backup.filePath,backup.sha256);
+          if(verifiedBackup.bundle.includesSessions!==false)throw new HttpError('Backup com conteúdo inesperado. A sessão antiga continua intacta.',500);
+          if (!whatsapp.preserveAuthForRepair?.()) {
+            throw new HttpError('O backup dos dados foi criado, mas a sessão cifrada não pôde ser preservada. A sessão antiga continua intacta.', 500);
+          }
+          await whatsapp.disconnect({clearAuth:true});
+          let status;
+          let pairingStarted=true;
+          try{status=await whatsapp.connect({mode:'qr'});}
+          catch{status=whatsapp.getStatus();pairingStarted=false;}
+          store.audit('whatsapp.session_repair_started',{backupSha256:backup.sha256,credentialSnapshot:true,pairingStarted});
+          return json(res,200,{
+            status,
+            backup:{fileName:path.basename(backup.filePath),sha256:backup.sha256,includesSessions:false},
+            credentialSnapshot:true,
+            pairingStarted,
+          });
         }
 
         if(route==='/api/sales/config'){
@@ -1446,8 +1523,6 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
-        if (route === '/api/ai/groq-speech/connect') return json(res,200,await speechGateway.connect({apiKey:b.apiKey,consent:b.consent,freePlanAttested:b.freePlanAttested}));
-        if (route === '/api/ai/groq-speech/disconnect') return json(res,200,speechGateway.disconnect());
         if (route === '/api/ai/free-cloud/oauth/start') {
           if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
           return json(res,200,await aiRouter.freeCloudOAuth.start());
@@ -1588,10 +1663,20 @@ export function createApplication(config = appConfig(), deps = {}) {
 
         if (route === '/api/extension/register-manifests') {
           const ids = Array.isArray(b.chromeExtensionIds) ? b.chromeExtensionIds : [];
+          if(b.confirm!==true||ids.length!==1||!/^[a-p]{32}$/.test(String(ids[0]||'')))throw new HttpError('Confirme o registro e informe o ID real da extensão.',400);
           const materialized = extensionBridge.materializeNativeHostFiles({ chromeExtensionIds: ids });
           return json(res, 200, security.redactSecrets(materialized));
         }
-
+        if(route==='/api/extension/register-native-host'){
+          if(b.confirm!==true)throw new HttpError('Confirme o registro do host para este navegador.',400);
+          const extensionState=extensionBridge.status();
+          const registered=registerNativeMessagingHost({
+            browser:b.browser,extensionId:b.extensionId,confirmed:true,dataDir:config.dataDir,
+            extensionDir:extensionState.extensionDir,
+            materialize:options=>extensionBridge.materializeNativeHostFiles(options),
+          });
+          return json(res,200,security.redactSecrets(registered));
+        }
         if (route === '/api/mobile/notification') {
           const result = await mobileCompanion.ingestNotification(b);
           return json(res, 200, security.redactSecrets(result));

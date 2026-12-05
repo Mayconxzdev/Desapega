@@ -14,6 +14,7 @@ import {copyOmniRouteSidecar} from './copy-omniroute-sidecar.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
+const appVersion = JSON.parse(fs.readFileSync(path.join(rootDir,'src-tauri','tauri.conf.json'),'utf8')).version;
 const configuredSidecarDir = process.env.DESAPEGA_SIDECAR_OUTDIR?.trim() || null;
 const sidecarDir = configuredSidecarDir ? path.resolve(configuredSidecarDir) : path.join(rootDir, 'src-tauri', 'sidecar');
 
@@ -73,7 +74,7 @@ async function main() {
     target: 'node22',
     format: 'esm',
     sourcemap: false,
-    define: {__DESAPEGA_RELEASE_ID__:JSON.stringify(sourceReleaseId(rootDir))},
+    define: {__DESAPEGA_RELEASE_ID__:JSON.stringify(sourceReleaseId(rootDir)),__DESAPEGA_VERSION__:JSON.stringify(appVersion)},
     banner: {
       js: "import { createRequire as __desapegaCreateRequire } from 'node:module'; const require = __desapegaCreateRequire(import.meta.url);",
     },
@@ -89,7 +90,7 @@ async function main() {
     ],
   });
   console.log('[sidecar] Bundle server.mjs gerado.');
-  await build({entryPoints:[path.join(rootDir,'src','autonomy','admin.js')],outfile:path.join(sidecarDir,'autonomy-admin.mjs'),bundle:true,platform:'node',target:'node22',format:'esm',sourcemap:false,define:{__DESAPEGA_RELEASE_ID__:JSON.stringify(sourceReleaseId(rootDir))},banner:{js:"import { createRequire as __desapegaCreateRequire } from 'node:module'; const require = __desapegaCreateRequire(import.meta.url);"},external:['node:sqlite','@primno/dpapi','playwright','playwright-core','@whiskeysockets/baileys','qrcode','sharp','jimp']});
+  await build({entryPoints:[path.join(rootDir,'src','autonomy','admin.js')],outfile:path.join(sidecarDir,'autonomy-admin.mjs'),bundle:true,platform:'node',target:'node22',format:'esm',sourcemap:false,define:{__DESAPEGA_RELEASE_ID__:JSON.stringify(sourceReleaseId(rootDir)),__DESAPEGA_VERSION__:JSON.stringify(appVersion)},banner:{js:"import { createRequire as __desapegaCreateRequire } from 'node:module'; const require = __desapegaCreateRequire(import.meta.url);"},external:['node:sqlite','@primno/dpapi','playwright','playwright-core','@whiskeysockets/baileys','qrcode','sharp','jimp']});
 
   // Ajusta o caminho de frontendDistRoot no bundle para apontar para ./frontend/dist dentro do sidecar
   const bundledPath = path.join(sidecarDir, 'server.mjs');
@@ -159,7 +160,12 @@ async function main() {
   // 5. Copia package.json mínimo (type: module) para ESM
   fs.writeFileSync(
     path.join(sidecarDir, 'package.json'),
-    JSON.stringify({ name: 'desapega-sidecar', private: true, type: 'module' }, null, 2)
+    JSON.stringify({
+      name: 'desapega-sidecar',
+      version: appVersion,
+      private: true,
+      type: 'module',
+    }, null, 2)
   );
   if(omniRoot){
     execFileSync(process.execPath,[path.join(__dirname,'smoke-omniroute-sidecar.mjs'),sidecarDir],{

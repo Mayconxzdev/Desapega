@@ -7,12 +7,13 @@
 #>
 param(
   [Parameter(Mandatory=$true)][string]$Installer,
+  [string]$SevenZip=(Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
   [switch]$KeepExtracted,
   [string]$ReportPath
 )
 $ErrorActionPreference='Stop'
-$sevenZip=Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-if(-not(Test-Path -LiteralPath $sevenZip)){throw '7-Zip is required for isolated verification.'}
+$sevenZipPath=(Resolve-Path -LiteralPath $SevenZip -ErrorAction Stop).Path
+if(-not(Test-Path -LiteralPath $sevenZipPath -PathType Leaf)){throw '7-Zip executable is required for isolated verification.'}
 $source=(Resolve-Path -LiteralPath $Installer).Path
 $base=Join-Path ([IO.Path]::GetTempPath()) ('Desapega-Native-QA-'+[guid]::NewGuid().ToString('N'))
 $profile=Join-Path $base 'profile'
@@ -28,7 +29,7 @@ try{
     throw 'Port 4177 in use; close the existing app rather than altering its instance.'
   }
   New-Item -ItemType Directory -Path $base -Force|Out-Null
-  & $sevenZip x -y "-o$base" $source | Select-Object -Last 5
+  & $sevenZipPath x -y "-o$base" $source | Select-Object -Last 5
   if($LASTEXITCODE -ne 0){throw 'NSIS extraction failed.'}
   foreach($file in @($exe,(Join-Path $base 'sidecar\node.exe'),(Join-Path $base 'sidecar\server.mjs'))){
     if(-not(Test-Path -LiteralPath $file -PathType Leaf)){throw "Package missing $file"}

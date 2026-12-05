@@ -601,7 +601,7 @@ test('WhatsApp: falha quando QR não é emitido, classificação Connection Clos
     const loggedOutStatus = await p2;
     assert.equal(loggedOutStatus.status, 'logged_out');
     assert.equal(loggedOutStatus.disconnectReason, 'loggedOut');
-    const backupKeys = Object.keys(app.store.listSettings()).filter((k) => k.startsWith('whatsapp_creds_backup_'));
+    const backupKeys = Object.keys(app.store.listSettings()).filter((k) => k.startsWith('whatsapp_auth_encrypted_snapshot_'));
     assert.ok(backupKeys.length >= 1);
 
     // 3. POST /api/accounts/check/:platform sem sessão prévia não lança erro

@@ -123,7 +123,7 @@ test('Mobile Companion + Email Intake: seller command, buyer notification, email
   // 4) Endpoints consolidados e geração de manifestos Native Messaging
   const [methodsRes, regRes] = await Promise.all([
     fetch(`${base}/api/cooperative/methods`, { headers }),
-    fetch(`${base}/api/extension/register-manifests`, { method: 'POST', headers, body: '{}' }),
+    fetch(`${base}/api/extension/register-manifests`, { method:'POST', headers, body:JSON.stringify({chromeExtensionIds:['abcdefghijklmnopabcdefghijklmnop'],confirm:true}) }),
   ]);
   assert.equal(methodsRes.status, 200);
   assert.equal(regRes.status, 200);

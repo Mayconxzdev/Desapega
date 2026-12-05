@@ -18,6 +18,12 @@ test('diagnóstico da extensão diferencia arquivos presentes de host preparado 
   fs.writeFileSync(path.join(hostDir,NATIVE_HOST_NAME+'.chromium.json'),'{}');
   assert.equal(bridge.status().nativeHostFilesPrepared,false);
   fs.writeFileSync(path.join(hostDir,'desapega-native-host.cmd'),'@echo off');
+  fs.writeFileSync(path.join(hostDir,NATIVE_HOST_NAME+'.chromium.json'),JSON.stringify({
+    name:NATIVE_HOST_NAME,
+    type:'stdio',
+    path:path.join(hostDir,'desapega-native-host.cmd'),
+    allowed_origins:['chrome-extension://abcdefghijklmnopabcdefghijklmnop/'],
+  }));
   assert.equal(bridge.status().nativeHostFilesPrepared,true);
   assert.equal(bridge.status().connected,false);
 });
