@@ -99,14 +99,54 @@ if($Action -eq 'download'){
  $sha=(& git -C $root rev-parse "refs/remotes/origin/$Branch").Trim()
  if($sha -notmatch '^[a-f0-9]{40}$'){throw 'Ref remota inválida.'}
  if($head -cne $sha){throw 'Código local desatualizado; execute -Action sync no checkout limpo antes do download.'}
- $runList=(& gh run list --repo $repo --branch $Branch --commit $sha --json databaseId,headSha,status,conclusion --limit 30 2>$null)
- if($LASTEXITCODE -ne 0){throw 'Não foi possível consultar GitHub Actions com gh. Autentique seu GitHub; nenhuma credencial é armazenada pelo Desapega.'}
- $runs=@(($runList -join "`n"|ConvertFrom-Json)|Where-Object {
-  $_.headSha -eq $sha -and $_.status -eq 'completed' -and $_.conclusion -eq 'success'
- })
- if($runs.Count -lt 1){throw "Não existe CI verde para $Branch/$sha. Não instalar artefato de outra revisão."}
- $runId=[string]$runs[0].databaseId
- if($runId -notmatch '^\d+$'){throw 'ID do CI inválido.'}
+ $runId=$null
+ if($Branch -eq 'main'){
+  # Push na main: GITHUB_SHA e headSha são o próprio commit de main.
+  $runList=(& gh run list --repo $repo --branch main --commit $sha --json databaseId,headSha,status,conclusion --limit 30 2>$null)
+  if($LASTEXITCODE -ne 0){throw 'Consulta de CI na main falhou.'}
+  $runs=@(($runList -join "`n"|ConvertFrom-Json)|Where-Object {
+   $_.headSha -eq $sha -and $_.status -eq 'completed' -and $_.conclusion -eq 'success'
+  })
+  if($runs.Count -lt 1){throw 'Main não possui CI verde no commit solicitado.'}
+  $runId=[string]$runs[0].databaseId
+ }else{
+  # Pull Request: os jobs executam no SHA virtual de merge. O HEAD real
+  # de checkout é headRefOid, não o headSha do job/GITHUB_SHA.
+  $prRaw=(& gh pr view $Branch --repo $repo --json number,headRefOid,headRefName,state 2>$null)
+  if($LASTEXITCODE -ne 0){throw 'Pull Request da branch indisponível. Verifique acesso e branch.'}
+  $pr=($prRaw -join "`n"|ConvertFrom-Json)
+  if($pr.headRefOid -cne $sha -or $pr.headRefName -cne $Branch){throw 'PR mudou de commit/branch durante a preparação.'}
+  $checksRaw=(& gh pr checks $pr.number --repo $repo --json name,bucket,link 2>$null)
+  if($LASTEXITCODE -ne 0){throw 'Os checks do HEAD do PR não estão todos verdes.'}
+  $checks=@($checksRaw -join "`n"|ConvertFrom-Json)
+  # Windows PowerShell 5.1 pode decodificar a saída UTF-8 de gh com OEM;
+  # vincular gates por títulos ASCII estáveis, sem depender de acentuação.
+  $required=@(
+   '^Testes.*Sidecar$',
+   '^Core Linux',
+   '^OpenClaw upstream real',
+   '^Build Tauri Windows'
+  )
+  foreach($name in $required){
+   if(-not @($checks|Where-Object {$_.name -match $name -and $_.bucket -eq 'pass'}).Count){
+    throw "Gate do PR não comprovado para o HEAD: $name"
+   }
+  }
+  $windows=@($checks|Where-Object {$_.name -match $required[3] -and $_.bucket -eq 'pass'})
+  $linkMatch=if($windows.Count -eq 1){[regex]::Match([string]$windows[0].link,'/actions/runs/([0-9]+)(?:/|$)')}else{$null}
+  if(-not $linkMatch -or -not $linkMatch.Success){
+   throw 'Check Windows não aponta unicamente para uma execução do GitHub Actions.'
+  }
+  $runId=$linkMatch.Groups[1].Value
+  $runRaw=(& gh run view $runId --repo $repo --json status,conclusion,headBranch,event 2>$null)
+  if($LASTEXITCODE -ne 0){throw 'Não foi possível confirmar execução dos testes do PR.'}
+  $run=$runRaw -join "`n"|ConvertFrom-Json
+  if($run.status -ne 'completed' -or $run.conclusion -ne 'success' -or
+     $run.event -ne 'pull_request' -or $run.headBranch -cne $Branch){
+    throw 'CI Windows não pertence a um PR verde desta branch.'
+  }
+ }
+ if([string]$runId -notmatch '^\d+$'){throw 'ID do CI inválido.'}
  $short=$sha.Substring(0,7)
  $dest=if($PackageDir){[IO.Path]::GetFullPath($PackageDir)}else{Join-Path $root "releases\pc-casa-$short"}
  if(Test-Path -LiteralPath $dest){

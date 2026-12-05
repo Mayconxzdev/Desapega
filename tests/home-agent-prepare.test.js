@@ -51,3 +51,19 @@ test('home agent install refuses absent package and invalid branch before any si
   assert.notEqual(invalid.status,0);
   assert.match((invalid.stderr||'')+(invalid.stdout||''),/Somente branches aprovadas/i);
 });
+
+test('PR-only artifacts bind the owner branch SHA and independently record the virtual merge build SHA',()=>{
+  const ci=readFileSync(path.join(root,'.github','workflows','ci.yml'),'utf8');
+  assert.match(ci,/github\.event\.pull_request\.head\.sha/);
+  assert.match(ci,/\$buildSha=\(git rev-parse HEAD\)/);
+  assert.match(ci,/gitCommit=\$sourceSha/);
+  assert.match(ci,/buildSha=\$buildSha/);
+  assert.match(ci,/HOME_KIT_SOURCE_SHA/);
+  assert.match(ci,/HOME_KIT_BUILD_SHA/);
+  assert.match(code,/gh pr view \$Branch/);
+  assert.match(code,/\$pr\.headRefOid -cne \$sha/);
+  assert.match(code,/gh pr checks \$pr\.number/);
+  assert.match(code,/\$run\.conclusion -ne 'success'/);
+  assert.match(code,/\$manifest\.ci\.sha -cne \$sha/);
+  assert.match(code,/\$manifest\.ci\.runId -cne \$runId/);
+});

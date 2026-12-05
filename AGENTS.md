@@ -10,6 +10,8 @@
 
 Objetivo: assistente pessoal browser-first para contas gratuitas OLX/Marketplace, comando natural e fotos pelo WhatsApp/Telegram, publicação e atendimento automáticos, negociação dentro do limite privado, sem reserva automática, fechamento humano e atualização coordenada dos anúncios após venda confirmada. APIs de marketplace constituem uma opção complementar, podendo ser utilizadas individualmente ou em conjunto com o fluxo via navegador conforme sua pertinência, sem impor dependência exclusiva. A escolha de SDKs, modelos e estratégias de automação é abstraída da rotina do vendedor, mantendo flexibilidade técnica para avaliação e ajuste quando útil.
 
+**Retomada no PC de casa (Windows):** após preservar mudanças locais, execute `scripts/home-agent-prepare.ps1 -Action status`, depois `-Action sync` e `-Action download` (com GitHub CLI conectado), usando o HEAD exato da branch e CI verde. Siga `docs/v1/44-HANDOFF-PC-CASA.md` para a instalação assistida e C01–C06 em contas reais. Não interprete build, manifesto, extensão registrada ou teste interceptado como prova de anúncio ativo.
+
 ## Diretrizes para executar trabalho
 
 - Preserve checkout e dados, inspecione git status e código; evite reset, clean, push, merge ou release sem solicitação. Evoluções na stack, modularizações do núcleo e adoção de novas ferramentas podem ser avaliadas quando trouxerem ganhos técnicos mensuráveis, evitando duplicação desnecessária ou instalações sem propósito validado.
