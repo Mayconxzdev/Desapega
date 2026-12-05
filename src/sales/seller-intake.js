@@ -73,6 +73,8 @@ export function buyerOfferCents(text){
  if(!s||/\b(?:quanto custa|qual (?:é )?o preço|qual valor|preço anunciado|quanto está|bateria|armazenamento|quantos gb|troca)\b/i.test(s))return null;
  const verb=/\b(?:aceit(?:a|aria|ar)|ofere[çc]o|oferta|fa[çc]o|faz|pago|pagaria|fecho|fecha|fecharia|dou|consigo|leva|levo|proposta)\s*(?:por|de|até)?\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)(?=$|[^\d.,]|[.,](?!\d))/gi;
  const offers=[...s.matchAll(verb)].filter(m=>!/^\s*(?:%|gb\b|tb\b|mb\b|mah\b|hz\b|mp\b|vezes\b|x\b)/i.test(s.slice(m.index+m[0].length))).map(m=>sellerPrice('R$ '+m[1]));
+ const wanted=s.match(/^quero\s+(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)(?=$|[^\d.,]|[.,](?!\d))(?=\s*(?:$|[,;.!?]|(?:no pix|em dinheiro|à vista|reais)\b))/i);
+ if(wanted)offers.push(sellerPrice('R$ '+wanted[1]));
  const explicit=[...s.matchAll(/R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)(?=$|[^\d.,]|[.,](?!\d))/gi)].map(m=>sellerPrice('R$ '+m[1]));
  const bare=s.match(/^\s*(\d{3,7}(?:,\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)\s*(?:no pix|em dinheiro|à vista|reais)?[?!.]?\s*$/i);
  const values=[...new Set([...offers,...explicit,...(bare?[sellerPrice('R$ '+bare[1])]:[])].filter(n=>Number.isSafeInteger(n)&&n>0))];

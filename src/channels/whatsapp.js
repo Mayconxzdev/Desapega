@@ -391,6 +391,8 @@ export class WhatsAppChannel extends WhatsAppProvider {
     allowSelfCommands = null,
     providerLock = globalProviderLock,
     sessionKey = null,
+    speechGateway = null,
+    mediaDownloader = downloadMediaMessage,
   } = {}) {
     super(`baileys-${uid().slice(0, 8)}`);
     this.store = store;
@@ -409,6 +411,8 @@ export class WhatsAppChannel extends WhatsAppProvider {
     this.allowSelfCommands = allowSelfCommands;
     this.providerLock = providerLock;
     this.sessionKey = sessionKey || dataDir || 'default';
+    this.speechGateway=speechGateway;
+    this.mediaDownloader=mediaDownloader;
 
     this.sock = null;
     this.authState = null;
@@ -849,7 +853,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
 
       // No modo assistente dedicado, ignora chats não autorizados quando há vendedor configurado
       if (!isAuthorizedSeller || (!this.dedicatedMode && !isFromMe)) return;
-      const text = extractMessageText(msg);
+      let text = extractMessageText(msg);
       const current=Date.now();
       for (const [key,until] of this.pendingSentTexts) if(until<=current) this.pendingSentTexts.delete(key);
       for (const [key,until] of this.seenIncomingIds) if(until<=current) this.seenIncomingIds.delete(key);
@@ -859,6 +863,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
       this.seenIncomingIds.set(identity,current+10*60_000);
       if(this.seenIncomingIds.size>5000) this.seenIncomingIds.delete(this.seenIncomingIds.keys().next().value);
       const media = [];
+      let voiceUnsupported=false;
       let inner=msg.message;
       for(let i=0;i<3 && inner?.ephemeralMessage?.message;i++) inner=inner.ephemeralMessage.message;
       if (inner?.imageMessage) {
@@ -866,7 +871,8 @@ export class WhatsAppChannel extends WhatsAppProvider {
         if (saved) media.push(saved);
       }
 
-      if (!text && media.length === 0) return;
+      if(inner?.audioMessage){const spoken=await this._downloadVoice({...msg,message:inner});if(spoken)text=[text,spoken].filter(Boolean).join('\n');else voiceUnsupported=true;}
+      if (!text && media.length === 0 && !voiceUnsupported) return;
 
       const basePayload = {
         id: msgId || uid(),
@@ -878,6 +884,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
         pushName: msg.pushName || '',
         text,
         media,
+        voiceUnsupported,
         timestamp: msg.messageTimestamp ? new Date(Number(msg.messageTimestamp) * 1000).toISOString() : now(),
         raw: msg,
       };
@@ -894,11 +901,13 @@ export class WhatsAppChannel extends WhatsAppProvider {
         if (text) existing.texts.push(text);
         if (media.length) existing.media.push(...media);
         existing.lastPayload = basePayload;
+        existing.voiceUnsupported=Boolean(existing.voiceUnsupported||voiceUnsupported);
         existing.ids.push(basePayload.id);
       } else {
         this.debounceBuckets.set(bucketKey, {
           texts: text ? [text] : [],
           media: [...media],
+          voiceUnsupported,
           lastPayload: basePayload,
           ids:[basePayload.id],
           timer: null,
@@ -912,6 +921,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
           ...bucket.lastPayload,
           text: bucket.texts.join('\n').trim(),
           media: bucket.media,
+          voiceUnsupported:bucket.voiceUnsupported,
           messageIds:[...new Set(bucket.ids)],
         };
         this.dispatchChain=this.dispatchChain.catch(()=>{}).then(()=>this._dispatchPayload(merged));
@@ -926,6 +936,21 @@ export class WhatsAppChannel extends WhatsAppProvider {
   /**
    * Baixa imagem recebida no WhatsApp para `dataDir/uploads/` com validação básica.
    */
+  async _downloadVoice(msg){
+    const voice=msg?.message?.audioMessage;
+    const durationSec=Number(voice?.seconds);
+    const fileBytes=Number(voice?.fileLength);
+    const mime=String(voice?.mimetype||'').split(';')[0].trim();
+    if(!this.speechGateway?.enabled?.()||!Number.isSafeInteger(durationSec)||durationSec<1||durationSec>90||
+      !Number.isSafeInteger(fileBytes)||fileBytes<64||fileBytes>8*1024*1024||
+      !['audio/ogg','audio/opus','audio/mpeg','audio/mp4','audio/wav','audio/webm'].includes(mime))return null;
+    try{
+      const bytes=await this.mediaDownloader(msg,'buffer',{},{
+       logger:SILENT_LOGGER,reuploadRequest:this.sock?.updateMediaMessage});
+      if(!Buffer.isBuffer(bytes)||bytes.length<64||bytes.length>8*1024*1024)return null;
+      return this.speechGateway.transcribe({bytes,mime,durationSec});
+    }catch{return null;}
+  }
   async _downloadImage(msg) {
     try {
       const buffer = await downloadMediaMessage(

@@ -164,7 +164,8 @@ export function detectSellerIntent(text, {hasMedia=false}={}) {
  * Processador de linguagem natural e mídia para comandos do vendedor via WhatsApp/Telegram.
  */
 export class SalesNlpProcessor {
-  constructor({ store, aiRouter = null, worker = null, notifications=null, agents=null, photoTtlMs = 10 * 60_000 } = {}) {
+  constructor({ store, aiRouter = null, worker = null, notifications=null, agents=null, saleSignals=null, photoTtlMs = 10 * 60_000 } = {}) {
+    this.saleSignals=saleSignals;
     this.store = store;
     this.agents=agents;
     this.aiRouter = aiRouter;
@@ -266,6 +267,9 @@ export class SalesNlpProcessor {
 
   _handleSellerMessage({ senderKey = 'seller', text = '', media = [], isFromMe = false } = {}) {
     let cleanText = String(text ?? '').trim();
+    const saleMessage=cleanText.replace(/^desapega[\s,:;-]+/i,'');
+    const saleAnswer=!media.length&&(!isFromMe||saleMessage!==cleanText||/\s#[0-9a-f]{8,36}[.!]?$/i.test(saleMessage))?this.saleSignals?.answer(saleMessage):null;
+    if(saleAnswer)return saleAnswer;
     if(!media.length){const answer=parseFactAnswer(cleanText.replace(/^desapega[\s,:;-]+/i,''));if(answer){const resolved=resolveFactAnswer(this.store,answer);if(resolved)return resolved;}}
     const pending=readIntake(this.store,senderKey,this.photoTtlMs);
     const buffered=this._readPhotos(senderKey);

@@ -145,6 +145,11 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       const stepGText = await page.locator('.wizard-body').innerText();
       assert.match(stepGText, /OLX:\s*Ignorada/i);
       assert.match(stepGText, /FB:\s*Ignorado/i);
+      // No account or owner consent: never accidentally activate real selling.
+      const activation=page.getByRole('button',{name:'Ativar publicação e atendimento'});
+      assert.equal(await activation.isDisabled(),true);
+      assert.equal(await page.getByLabel(/Sou titular das contas conectadas/).isChecked(),false);
+      assert.match(stepGText,/Último passo: autorizar a operação comercial/);
 
       await page.getByRole('button', { name: 'Ir para o Painel Principal' }).click();
       await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 8000 });
@@ -293,9 +298,9 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       );
 
       // Responde ao comprador via formulário da UI
-      await page.getByPlaceholder('Escreva uma resposta para o comprador...').fill('Consigo fechar por R$ 2.700 no Pix.');
+      await page.getByPlaceholder('Escreva uma resposta para o comprador...').fill('Consigo fechar por R$ 1.300 no Pix.');
       await page.getByRole('button', { name: 'Enviar' }).click();
-      await page.getByText('Consigo fechar por R$ 2.700 no Pix.').waitFor({ state: 'visible' });
+      await page.getByText('Consigo fechar por R$ 1.300 no Pix.').waitFor({ state: 'visible' });
 
       // Aprova a solicitação pendente via botão UI
       await page.getByRole('button', { name: 'Aprovar' }).first().click();

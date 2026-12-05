@@ -23,5 +23,5 @@ export function setupReadiness({store,config,provisioner,whatsapp,telegram,opera
  const rulesConfirmed=[true,'true'].includes(store.getSetting('setup_rules_confirmed'));
  const channelsReady=whatsappConnected||telegramConnected;
  const commercialReady=localReady&&channelsReady&&rulesConfirmed&&Object.values(platforms).every(p=>p.ready);
- return {localReady,local,platforms,channels:{whatsapp:whatsappConnected,telegram:telegramConnected,ready:channelsReady},rulesConfirmed,ai:{provider:aiStatus?.activeProvider??'deterministic'},commercialReady,mode:commercialReady?'commercial_ready':localReady?'local_ready':'preparation_required'};
+ return {localReady,local,platforms,channels:{whatsapp:whatsappConnected,telegram:telegramConnected,ready:channelsReady},rulesConfirmed,ai:{provider:aiStatus?.commercialGateway?.provider??'deterministic',degradation:aiStatus?.commercialGateway?.degradation??'L3'},commercialReady,mode:commercialReady?'commercial_ready':localReady?'local_ready':'preparation_required'};
 }

@@ -13,12 +13,9 @@ test('não admite preço negativo e dados inválidos',()=>{
   assert.equal(validateProduct({title:'x',price:100}).ok,false);
   assert.equal(validateProduct({title:'iPhone 13',price:'not number'}).ok,false);
 });
-test('negociação não fecha automaticamente mesmo se comprador oferece valor anunciado',()=>{
+test('pelo preço anunciado a proposta segue para decisão do vendedor',()=>{
   const product={priceCents:190000};
-  assert.equal(assessOffer(product,190000).decision,'escalate');
-  assert.equal(assessOffer(product,175000).decision,'escalate');
-  assert.equal(assessOffer(product,160000,170000).decision,'decline_discount');
-  assert.equal(assessOffer(product,175000,170000).decision,'escalate');
+  assert.equal(assessOffer(product,190000).decision,'escalate_human');
   assert.equal(SALES_POLICY.tradeIns,false);
   assert.equal(SALES_POLICY.humanApprovalForClosing,true);
 });

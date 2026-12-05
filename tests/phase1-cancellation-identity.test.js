@@ -41,6 +41,8 @@ test('real-platform vision refuses unverified models and changed digests before 
  assert.equal(await router.suggestSelector(opts),null);assert.equal(inference,0);
  const verified={modelId:'fixture',tag:'fixture:local',digest:'a'.repeat(64),visionPassed:true};router.registry.getVerifiedModel=()=>verified;router.registry.getActiveModelId=()=>verified.modelId;
  let digest='b'.repeat(64);router.modelProvisioner.inventory=async()=>({available:true,models:[{tag:verified.tag,digest}]});
+ const defaultConfig=router._loadConfig;
+ router._loadConfig=()=>({...defaultConfig(),preferredMode:'ollama'});
  assert.equal(await router.suggestSelector(opts),null);assert.equal(inference,0);digest=verified.digest;
  assert.deepEqual((await router.suggestSelector(opts)).selector,{label:'Título'});assert.equal(inference,1);
  const c=new AbortController();c.abort();assert.equal(await router.suggestSelector({...opts,signal:c.signal}),null);assert.equal(inference,1);

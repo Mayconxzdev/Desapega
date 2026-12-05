@@ -4,7 +4,9 @@ import { localBinding, isLocalRequest, takeBootSecret, handleBootRequest } from 
 import { RuntimeHeartbeat } from './runtime/heartbeat.js';
 import { RuntimeSupervisor } from './runtime/supervisor.js';
 import { AgentTeam } from './runtime/agent-team.js';
-import { scheduleInboxPolls,inboxJobCurrent } from './runtime/inbox-scheduler.js';
+import {AutonomyLevel} from './autonomy/level.js';
+import {runtimeReleaseId} from './autonomy/evidence.js';
+import { scheduleInboxPolls,inboxJobCurrent,inboxPreferences,INBOX_INTERVAL_MINUTES } from './runtime/inbox-scheduler.js';
 import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
@@ -26,7 +28,7 @@ import { platforms } from './platforms/registry.js';
 import { MarketplaceAdapter } from './platforms/adapters.js';
 import { createMarketplaceAutomationPolicy } from './platforms/automation-policy.js';
 import {OlxWorkerTransport} from './platforms/olx-worker-transport.js';
-import { SALES_POLICY, getEffectivePolicy } from './policy.js';
+import { SALES_POLICY, getEffectivePolicy, resolveOfferFloor } from './policy.js';
 import { CAPABILITIES, HybridAutomationEngine } from './automation/router.js';
 import { uploadImage, getImagePath, resolvePhotoPaths } from './uploads.js';
 import {NotificationRuntime} from './sales/notification-runtime.js';
@@ -39,8 +41,13 @@ import { WhatsAppChannel } from './channels/whatsapp.js';
 import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
+import {GroqSpeechGateway} from './ai/groq-speech.js';
+import {computeCommercialMetrics} from './runtime/metrics.js';
+import {guardBuyerReply,sellerAuthorizedQuote} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
+import { SaleSignalRuntime } from './sales/sale-signal.js';
+import { scanUploadedPixReceipt } from './sales/proof-ocr.js';
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
@@ -276,6 +283,7 @@ export function createApplication(config = appConfig(), deps = {}) {
   const sessionToken = randomBytes(32).toString('hex');
   const store = deps.store ?? new Store(config.dataDir);
   const agents = new AgentTeam({store});
+  const autonomy=new AutonomyLevel({store,releaseId:runtimeReleaseId()});
   const localAuthFile = path.join(config.dataDir, 'marketplace-authorizations.json');
   if (
     !config.marketplaceAuthorizationFile &&
@@ -311,14 +319,16 @@ export function createApplication(config = appConfig(), deps = {}) {
     });
   const teach = deps.teach ?? new TeachService(store, config, { engine });
   const localMcp = new LocalMcpIntegrations({dataDir:config.dataDir,enabled:config.localMcpEnabled===true});
+  const speechGateway=new GroqSpeechGateway({store,dataDir:config.dataDir});
   const whatsapp =
     deps.whatsapp ??
-    new WhatsAppChannel({ store, security, dataDir: config.dataDir });
+    new WhatsAppChannel({ store, security, dataDir: config.dataDir,speechGateway });
   const telegram =
     deps.telegram ??
-    new TelegramChannel({ store, security, dataDir:config.dataDir });
+    new TelegramChannel({ store, security, dataDir:config.dataDir,speechGateway });
   const notifications=new NotificationRuntime({store,whatsapp,telegram});
-  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents });
+  const saleSignals=new SaleSignalRuntime({store,notifications,level:()=>autonomy.status({ready:autonomyReady()}).expandedAutonomy?'A4':'A0'});
+  const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents, saleSignals });
 
   const adapterCache = new Map();
   const activeConnectPromises = new Map();
@@ -484,15 +494,31 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
       if(job.payload?.automatic&&job.platform!=='lab'&&!getEffectivePolicy(store).autoReplyEnabled)return {status:'assisted_required',reason:'Atendimento automático desativado pelo vendedor.'};
       const sourceMessageId=job.payload?.sourceMessageId;
-      const quoteCurrent=()=>{const counter=job.payload?.sellerCounterCents;const quote=job.payload?.negotiationQuoteCents??counter;if(quote===undefined)return true;const product=store.getProduct(job.productId),current=conv?.listingId?store.getListing(conv.listingId):null;const price=current?.data?.priceCents??product?.priceCents;return Boolean(conv&&product)&&Number.isSafeInteger(quote)&&quote>0&&(Number.isSafeInteger(product.minPriceCents)&&product.minPriceCents>0?quote>=product.minPriceCents:counter!==undefined)&&quote<=price&&quote<=product.priceCents&&store.listMessages(conv.id,500).filter(m=>m.direction==='inbound').at(-1)?.externalId===sourceMessageId;};
+      const quoteCurrent=()=>{
+        const counter=job.payload?.sellerCounterCents;
+        const quote=job.payload?.negotiationQuoteCents??counter;
+        if(quote===undefined)return true;
+        const product=store.getProduct(job.productId),current=conv?.listingId?store.getListing(conv.listingId):null;
+        const price=current?.data?.priceCents??product?.priceCents;
+        if(!conv||!product||!Number.isSafeInteger(price)||!Number.isSafeInteger(quote)||quote<=0||quote>price||quote>product.priceCents)return false;
+        const discount=counter===undefined?getEffectivePolicy(store).defaultDiscountPercent:null;
+        const floor=resolveOfferFloor(price,product.minPriceCents,discount);
+        const authorized=floor===null?counter!==undefined:quote>=floor;
+        if(!authorized)return false;
+        if(quote===product.minPriceCents&&quote!==price)return false;
+        return store.listMessages(conv.id,500).filter(m=>m.direction==='inbound').at(-1)?.externalId===sourceMessageId;
+      };
       if(!factReplyCurrent(store,job))return {status:'assisted_required',reason:'Informação do vendedor substituída.'};
       if(!quoteCurrent())return {status:'assisted_required',reason:'Proposta de preço substituída ou fora da faixa vigente.'};
       if(!approvalReplyCurrent(store,job))return {status:'assisted_required',reason:'Decisão do vendedor substituída ou não confirmada.'};
-      try{validateOutboundText(job.payload?.body??job.payload?.text);}catch(e){return {status:'assisted_required',reason:e.message};}
+      const sourceCurrent=()=>!sourceMessageId||!conv||store.listMessages(conv.id,500).filter(m=>m.direction==='inbound').at(-1)?.externalId===sourceMessageId;
+      const guardCurrent=()=>guardBuyerReply({text:job.payload?.body??job.payload?.text,product:store.getProduct(job.productId),listing:conv?.listingId?store.getListing(conv.listingId):null,quoteCents:job.payload?.negotiationQuoteCents??job.payload?.sellerCounterCents??null,maxDiscountPct:getEffectivePolicy(store).maxDiscountPct??null});
+      if(!sourceCurrent())return {status:'assisted_required',reason:'Conversa mudou depois que esta resposta foi preparada.'};
+      try{guardCurrent();}catch(e){return {status:'assisted_required',reason:e.message};}
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       const previousReply=previousFactReply(store,job);
       if(job.payload?.priorReplyJobId&&!previousReply)return {status:'assisted_required',reason:'Envio anterior não confirmado.'};
-      const replyBeforeCommit = async()=>{if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
+      const replyBeforeCommit = async()=>{if(!sourceCurrent())throw Error('Outra mensagem chegou antes do envio.');guardCurrent();if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
       const replyText = job.payload?.body ?? job.payload?.text ?? '';
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
         listingUrl:listing?.externalUrl,sourceMessageId,text:replyText,beforeCommit:replyBeforeCommit});
@@ -506,14 +532,14 @@ export function createApplication(config = appConfig(), deps = {}) {
       const listing=store.getListing(job.payload?.listingId);
       if(job.platform!=='lab'&&(!listing||listing.platform!==job.platform||listing.productId!==job.productId||!listing.externalUrl))return {status:'assisted_required',reason:'Anúncio externo não identificado.'};
       if(!availabilityJobCurrent(store,job))return {status:'assisted_required',reason:'Solicitação de disponibilidade substituída.'};
-      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,
+      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,expectedTitle:listing?.data?.title,expectedPriceCents:listing?.data?.priceCents,
         beforeCommit:async()=>{if(!availabilityJobCurrent(store,job))throw Error('Solicitação substituída antes da confirmação.');store.beginJobCommit(job,{listingId:listing?.id});}});
     },
   };
 
   const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy,agents });
   const workerConcurrency=()=>engine.hardwareProfile?.maxConcurrentBrowsers>=2&&os.freemem()>=2500*1024**2?2:1;
-  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents });
+  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents,saleSignals });
   const scheduleInbox=(platform,trigger)=>agents.runSync('inbox.schedule',()=>scheduleInboxPolls({store,config,worker,authorize:browserPolicy,onlyPlatform:platform,trigger}),{platform});
   const mobileCompanion = deps.mobileCompanion ?? new MobileCompanionGateway({ store, eventHub, nlp, negotiation, notifications, scheduleInbox });
   const emailIntake = deps.emailIntake ?? new EmailIntakeParser({ store, eventHub, scheduleInbox });
@@ -532,6 +558,7 @@ export function createApplication(config = appConfig(), deps = {}) {
     });
   }
   const provisioner = deps.provisioner ?? createProvisioner({ store, config });
+  const autonomyReady=()=>setupReadiness({store,config,provisioner,whatsapp,telegram,operationAuthorizationPolicy}).commercialReady;
 
   let lastDiagnostics = null;
   let workerTimer = null;
@@ -546,6 +573,10 @@ export function createApplication(config = appConfig(), deps = {}) {
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
   whatsapp.onMessage(async (msg) => {
     if (!msg.isAuthorizedSeller) return;
+    if(msg.voiceUnsupported){
+      if(!msg.text&&!msg.media?.length){await whatsapp.sendMessage(msg.from,'N?o consegui transcrever esse ?udio. Envie as informa??es por texto, ou conecte a transcri??o opcional nas configura??es.').catch(()=>{});return;}
+      await whatsapp.sendMessage(msg.from,'O ?udio n?o foi transcrito. Envie os detalhes por texto; s? usarei as informa??es recebidas com clareza.').catch(()=>{});
+    }
     const result = await nlp.handleSellerMessage({
       senderKey: `wa:${whatsapp.dedicatedMode===false?whatsapp.connectedPhone:whatsapp.authorizedSellerPhone}`,
       text: msg.text,
@@ -561,6 +592,10 @@ export function createApplication(config = appConfig(), deps = {}) {
   });
 
   telegram.onMessage(async (msg) => {
+    if(msg.voiceUnsupported){
+      await telegram.sendMessage(msg.chatId,'O ?udio n?o foi transcrito. Envie os dados em texto ou conecte a transcri??o opcional nas configura??es.').catch(()=>{});
+      if(!msg.text&&!msg.media?.length)return;
+    }
     const result = await nlp.handleSellerMessage({
       senderKey: `tg:${msg.chatId}`,
       replyTarget:{channel:'telegram',recipient:String(msg.chatId)},
@@ -725,6 +760,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           const model=registry?.getVerifiedModel?.();
           return json(res,200,{scope:'lab-only',controls:{externalObserversEnabled:config.externalObserversEnabled===true,localMcpEnabled:config.localMcpEnabled===true,flauiEnabled:config.flauiEnabled===true},observers:{...(engine.optionalObservers?.status?.()??{}),...(engine.agentBrowserObserver?{agentBrowser:engine.agentBrowserObserver.status()}: {})},mcp:localMcp.status(),flaui:{supported:engine.nativeFileDialog?.supported?.()===true,installed:process.platform==='win32'&&Boolean(verifiedFlaUiHelper(config.dataDir))},extension:{enabled:config.extensionObserverEnabled===true},model:{tag:model?.modelId===registry?.getActiveModelId?.()?model?.tag??null:null,visionBenchmarkRecorded:model?.modelId===registry?.getActiveModelId?.()&&model?.visionPassed===true}});
         }
+        if(route==='/api/autonomy/status')return json(res,200,autonomy.status({ready:autonomyReady()}));
         if (route === '/api/agents/status') return json(res,200,agents.status());
         if (route === '/api/cooperative/status') {
           const baseStatus =
@@ -755,7 +791,9 @@ export function createApplication(config = appConfig(), deps = {}) {
             200,
             security.redactSecrets({
               ...baseStatus,
+              commercialMetrics:computeCommercialMetrics(store),
               agentTeam:agents.status(),
+              autonomy:autonomy.status({ready:autonomyReady()}),
               eventHub: eventHub.status(),
               extensionBridge: extensionBridge.status(),
               outboxCount: outboxPending,
@@ -845,7 +883,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         // Canais
         if (route === '/api/whatsapp/status') return json(res, 200, whatsapp.getStatus());
         if (route === '/api/telegram/status') return json(res, 200, telegram.getStatus());
-        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),livePublishingEnabled:isLiveMarketplaceEnabled()});
+        if(route==='/api/sales/config')return json(res,200,{autoReplyEnabled:getEffectivePolicy(store).autoReplyEnabled,primaryChannel:store.getSetting('sales.primary-channel','auto'),...inboxPreferences(store),livePublishingEnabled:isLiveMarketplaceEnabled()});
 
         // Conversas e aprovações
         if (route === '/api/conversations') {
@@ -863,9 +901,13 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // IA e Backups
+        if (route === '/api/ai/groq-speech/status') return json(res,200,speechGateway.status());
         if (route === '/api/ai/free-cloud/oauth/status') return json(res,200,aiRouter.freeCloudOAuth.status());
         if (route === '/api/ai/status') return json(res, 200, await aiRouter.getStatus());
-        if (route === '/api/ai/gateway/status') return json(res,200,aiRouter.freeGateway?.status(store.getSetting('ai.config',{})?.cloudOptIn===true) ?? {configured:false});
+        if (route === '/api/ai/gateway/status') {
+          const status=await aiRouter.getStatus({skipProbes:true});
+          return json(res,200,{...(status.freeGateway??{configured:false}),commercial:status.commercialGateway??null});
+        }
         if (route === '/api/ai/provision/status') return json(res,200,await aiRouter.getModelProvisionStatus());
         if (route === '/api/ai/models') {
           const status = await aiRouter.getStatus({ skipProbes: true });
@@ -921,6 +963,11 @@ export function createApplication(config = appConfig(), deps = {}) {
       if (req.method === 'POST') {
         const b = await bodyOf(req);
 
+        if(route==='/api/autonomy/promote'){
+          if(!b||Object.keys(b).length!==1||!['A1','A2','A3','A4'].includes(b.target))return json(res,400,{error:'invalid_autonomy_request'});
+          const outcome=autonomy.promote(b.target,{ready:autonomyReady()});
+          return json(res,outcome.ok?200:409,outcome);
+        }
         // Existentes
         if (route === '/api/products') return json(res, 201, store.addProduct(normalizeProductPayload(b)));
         if (route === '/api/uploads') {
@@ -1026,6 +1073,8 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, { completed: true });
         }
         if (route === '/api/setup/rules') {
+          if(b?.inboxIntervalMinutes!==undefined&&!INBOX_INTERVAL_MINUTES.includes(b.inboxIntervalMinutes))throw new HttpError('Escolha um intervalo de atendimento valido.');
+          if(b?.inboxIntervalMinutes!==undefined)store.setSetting('sales.inbox-interval-minutes',b.inboxIntervalMinutes);
           store.setSetting('setup_rules_confirmed', 'true');
           if (b && Object.keys(b).length > 0) {
             store.setSetting('commercial_rules_json', JSON.stringify(b));
@@ -1178,8 +1227,9 @@ export function createApplication(config = appConfig(), deps = {}) {
 
         if(route==='/api/sales/config'){
           if(typeof b.autoReplyEnabled!=='boolean'||!['auto','whatsapp','telegram'].includes(b.primaryChannel))throw new HttpError('Configuração comercial inválida.');
-          store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel});});
-          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,livePublishingEnabled:isLiveMarketplaceEnabled()});
+          if(b.inboxIntervalMinutes!==undefined&&!INBOX_INTERVAL_MINUTES.includes(b.inboxIntervalMinutes))throw new HttpError('Escolha um intervalo de atendimento valido.');
+          store.transaction(()=>{const previous=store.getSetting('sales.rules',{});store.setSetting('sales.rules',{...previous,autoReplyEnabled:b.autoReplyEnabled});store.setSetting('sales.primary-channel',b.primaryChannel);if(b.inboxIntervalMinutes!==undefined)store.setSetting('sales.inbox-interval-minutes',b.inboxIntervalMinutes);store.audit('sales.config.updated',{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,...inboxPreferences(store)});});
+          return json(res,200,{autoReplyEnabled:b.autoReplyEnabled,primaryChannel:b.primaryChannel,...inboxPreferences(store),livePublishingEnabled:isLiveMarketplaceEnabled()});
         }
         if (route === '/api/sales/live-mode') {
           if (b.enabled === false) {
@@ -1274,7 +1324,14 @@ export function createApplication(config = appConfig(), deps = {}) {
           const conversationId = convReply[1];
           const conv = store.getConversation(conversationId);
           if (!conv) throw new HttpError('Conversa não encontrada', 404);
-          const text=validateOutboundText(b.text??b.body);if(store.getSetting('sales.confirmed-sold.'+conv.productId,false))throw new HttpError('Venda já confirmada; atendimento encerrado.',409);
+          const listingForReply=conv.listingId?store.getListing(conv.listingId):null;
+          const sellerProduct=store.getProduct(conv.productId);
+          const candidateText=validateOutboundText(b.text??b.body);
+          const sellerCounterCents=sellerAuthorizedQuote({text:candidateText,product:sellerProduct,listing:listingForReply});
+          let text;
+          try{text=guardBuyerReply({text:candidateText,product:sellerProduct,listing:listingForReply,quoteCents:sellerCounterCents});}
+          catch{throw new HttpError('Resposta não passou na conferência comercial.',422);}
+          if(store.getSetting('sales.confirmed-sold.'+conv.productId,false))throw new HttpError('Venda já confirmada; atendimento encerrado.',409);
           const source=store.listMessages(conversationId,500).filter(m=>m.direction==='inbound').at(-1);
           if(conv.platform!=='lab'&&!source)throw new HttpError('Mensagem original não identificada',409);
           const externalId = `manual:${Date.now()}:${randomBytes(4).toString('hex')}`;
@@ -1293,7 +1350,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             platform: conv.platform,
             kind: 'reply-buyer',
             idempotencyKey: `manual-reply:${conversationId}:${externalId}`,
-            payload: { conversationId, body: text, messageId: added.message?.id || null,sourceMessageId:source?.externalId },
+            payload: { conversationId, body: text, messageId: added.message?.id || null,sourceMessageId:source?.externalId,manualSellerReply:true,...(sellerCounterCents!==null?{sellerCounterCents}:{}) },
           });
           return {added,job};});
           return json(res, 201, { ...added.message, job });
@@ -1311,6 +1368,22 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
 
         // Anúncios (pause / sold)
+        const reopenSale=route.match(/^\/api\/sales\/([^/]+)\/reopen$/);
+        if(reopenSale){
+          const outcome=saleSignals.reopen(reopenSale[1],b.idem_key,{falseSale:b.reason==='false_sale'});
+          return json(res,outcome.blocked?409:200,outcome);
+        }
+        const saleReceipt=route.match(/^\/api\/sales\/([^/]+)\/receipt$/);
+        if(saleReceipt){
+          if(typeof b.idem_key!=='string'||!/^[a-zA-Z0-9:_-]{1,160}$/.test(b.idem_key))throw new HttpError('Informe uma chave de idempotência válida.',400);
+          const signal=saleSignals.find(saleReceipt[1]);
+          if(!signal)throw new HttpError('Sinal de venda não encontrado.',404);
+          const previous=saleSignals.receiptRequest(signal.id,b.idem_key);
+          if(previous)return json(res,200,previous);
+          const proof=await scanUploadedPixReceipt({mime:b.mime,base64:b.base64});
+          const outcome=saleSignals.attachReceipt(signal.id,proof,{idempotencyKey:b.idem_key});
+          return json(res,200,{id:outcome.id,state:outcome.state,score:outcome.score});
+        }
         const listEdit=route.match(/^\/api\/listings\/([^/]+)\/edit$/);
         if(listEdit)return json(res,200,requestListingEdit(store,listEdit[1],b.patch??b));
         const listAvailability=route.match(/^\/api\/listings\/([^/]+)\/(pause|resume)$/);
@@ -1332,6 +1405,8 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/worker/resume') return json(res, 200, worker.resume());
 
         // IA
+        if (route === '/api/ai/groq-speech/connect') return json(res,200,await speechGateway.connect({apiKey:b.apiKey,consent:b.consent,freePlanAttested:b.freePlanAttested}));
+        if (route === '/api/ai/groq-speech/disconnect') return json(res,200,speechGateway.disconnect());
         if (route === '/api/ai/free-cloud/oauth/start') {
           if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
           return json(res,200,await aiRouter.freeCloudOAuth.start());
@@ -1608,6 +1683,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             agents.recover();
             agents.runSync('runtime.recover',()=>{worker.recoverOnStartup();notifications.recover();});
             agents.audit();
+            autonomy.tick({ready:autonomyReady()});
           } catch {
             // ignora erro de recuperação inicial
           }
@@ -1628,7 +1704,11 @@ export function createApplication(config = appConfig(), deps = {}) {
                     await agents.run('runtime.reconcile',()=>worker.reconcileAwaitingVerification?.({limit:2,onProgress:()=>supervisor.progress()}));
                   }
                 }
-                if(Date.now()>=nextAgentAuditAt){nextAgentAuditAt=Date.now()+60_000;agents.audit();}
+                if(Date.now()>=nextAgentAuditAt){
+                  nextAgentAuditAt=Date.now()+60_000;
+                  agents.audit();autonomy.tick({ready:autonomyReady()});saleSignals.tick();
+                  aiRouter.syncCommercialProvider?.().catch(()=>{});
+                }
                 });
               } catch {
                 // Supervisor registra a falha sem reexecutar mutações incertas.
@@ -1636,7 +1716,8 @@ export function createApplication(config = appConfig(), deps = {}) {
             }, workerIntervalMs);
             workerTimer.unref?.();
 
-            const syncIntervalMs = Number(config.syncInboxIntervalMs || 45_000);
+            // Cheap local scheduler tick; actual browser reads respect the persisted interval.
+            const syncIntervalMs = Math.min(30000, Number(config.syncInboxIntervalMs || 1200000));
             syncTimer = setInterval(() => {
               if (worker.isPaused()) return;
               try {
@@ -1648,7 +1729,10 @@ export function createApplication(config = appConfig(), deps = {}) {
             syncTimer.unref?.();
           }
 
-          if (!config.disableAutoRestore) aiRouter.restoreManagedRuntime?.().catch(()=>{});
+          if (!config.disableAutoRestore) {
+            aiRouter.restoreManagedRuntime?.().catch(()=>{});
+            aiRouter.syncCommercialProvider?.().catch(()=>{});
+          }
           if(!config.disableAutoRestore&&telegram.getStatus().enabled)telegram.start().catch(()=>{});
           if (!config.disableAutoRestore && whatsapp.hasSavedSession()) {
             whatsapp.autoRestoreIfSaved().catch(() => {});

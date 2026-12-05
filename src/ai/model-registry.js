@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { now } from '../utils.js';
+import gatewayCatalog from './catalog.json' with { type: 'json' };
 
 /**
  * Catálogo inicial de candidatos 2026 com revisão fixada, licença, runtime e requisitos de RAM.
@@ -196,6 +197,10 @@ export class ModelRegistry {
       if (Array.isArray(saved) && saved.length > 0) return saved;
     }
     return this._memoryCatalog;
+  }
+
+  resolveGatewayModel(name) {
+    return Object.hasOwn(gatewayCatalog,name) ? {name,...gatewayCatalog[name]} : null;
   }
 
   _atomic(fn) {

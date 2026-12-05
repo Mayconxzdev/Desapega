@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyV7Migration } from './core/migration-v7.js';
+import { applyV8Migration } from './core/migration-v8.js';
 import { now, uid, safeJsonParse } from './utils.js';
 import { validateProduct } from './policy.js';
 import { getPlatform } from './platforms/registry.js';
 import { encryptSecret, decryptSecret, redactSecrets } from './security.js';
 import { createOperation, createCapability, createDomainEvent, OPERATION_STATUSES } from './contracts.js';
 
-const CURRENT_SCHEMA_VERSION = 7;
+const CURRENT_SCHEMA_VERSION = 8;
 const EXTERNAL_JOB_KINDS=new Set(['publish-listing','reply-buyer','update-listing','edit-listing']);
 function validLeaseTime(at,ms){return Number.isSafeInteger(at)&&at>=0&&Number.isSafeInteger(ms)&&ms>=1000&&ms<=600000&&Number.isSafeInteger(at+ms);}
 const READY_DEPENDENCIES="NOT EXISTS (SELECT 1 FROM job_dependencies d LEFT JOIN jobs parent ON parent.id=d.depends_on_job_id WHERE d.job_id=jobs.id AND (parent.id IS NULL OR parent.status<>d.required_status))";
@@ -577,6 +578,7 @@ export class Store {
       this.db.prepare('INSERT OR IGNORE INTO schema_migrations (version,name,applied_at) VALUES (?,?,?)').run(6,'job_attempt_leases',now());
     });
     applyV7Migration(this, { backupExisting: applied.has(6) && !applied.has(7) });
+    applyV8Migration(this, { backupExisting: applied.has(1) });
   }
 
   /**
@@ -900,9 +902,13 @@ export class Store {
   setJobStatus(id, status, error = null) {
     const allowed = ['queued', 'running', 'prepared', 'completed', 'published', 'awaiting_verification', 'failed', 'needs_teaching', 'needs_attention', 'cancelled'];
     if (!allowed.includes(status)) throw new Error('Estado de tarefa inválido');
-    this.db.prepare('UPDATE jobs SET status = ?, next_attempt_at = 0, lease_token=CASE WHEN ?=\'running\' THEN lease_token ELSE NULL END,lease_expires_at=CASE WHEN ?=\'running\' THEN lease_expires_at ELSE 0 END,error = ?, updated_at = ? WHERE id = ?').run(status,status,status,error,now(),id);
-    this.audit('job.status', { jobId: id, status, error });
-    return this.getJob(id);
+    return this.transaction(() => {
+      const previous = status === 'awaiting_verification' ? this.getJob(id) : null;
+      this.db.prepare('UPDATE jobs SET status = ?, next_attempt_at = 0, lease_token=CASE WHEN ?=\'running\' THEN lease_token ELSE NULL END,lease_expires_at=CASE WHEN ?=\'running\' THEN lease_expires_at ELSE 0 END,error = ?, updated_at = ? WHERE id = ?').run(status,status,status,error,now(),id);
+      const uncertain = previous && previous.status !== status && EXTERNAL_JOB_KINDS.has(previous.kind) && previous.attempts > 0;
+      this.audit('job.status', { jobId: id, status, error, ...(uncertain ? { attempt: previous.attempts } : {}) });
+      return this.getJob(id);
+    });
   }
 
   /**
@@ -921,11 +927,9 @@ export class Store {
           nextStatus === 'failed'
             ? 'Limite máximo de tentativas excedido após interrupção.'
             : externalMutation ? 'Operação interrompida: aguarda confirmação externa antes de repetir.' : 'Tarefa recuperada automaticamente após reinício.';
-        this.db
-          .prepare('UPDATE jobs SET status = ?, lease_token=NULL,lease_expires_at=0,error = ?, updated_at = ? WHERE id = ?')
-          .run(nextStatus, errorMsg, now(), job.id);
+        const result = this.setJobStatus(job.id, nextStatus, errorMsg);
         this.audit('job.recovered', { jobId: job.id, nextStatus, attempts: job.attempts });
-        recovered.push(this.getJob(job.id));
+        recovered.push(result);
       }
       return recovered;
     });

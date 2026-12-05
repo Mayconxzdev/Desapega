@@ -10,7 +10,7 @@ import {scheduleInboxPolls,inboxJobCurrent} from '../src/runtime/inbox-scheduler
 function fixture(t){
  const dataDir=mkdtempSync(join(tmpdir(),'desapega-inbox-poll-'));const store=new Store(dataDir);
  t.after(()=>{store.close();rmSync(dataDir,{recursive:true,force:true});});
- const config={dataDir,livePublishingEnabled:true,syncInboxIntervalMs:1000},worker=new WorkerQueue({store,config});
+ const config={dataDir,livePublishingEnabled:true,syncInboxIntervalMs:1000,inboxWakeOnHints:true},worker=new WorkerQueue({store,config});
  mkdirSync(join(dataDir,'sessions'));
  const product=store.addProduct({title:'Pixel 8',price:500,description:'Fixture'});
  for(const platform of ['olx','facebook']){
@@ -37,9 +37,10 @@ test('scheduler deduplicates and cancels an obsolete queued session without bloc
 test('ambiguous read is throttled per session, completed read can continue, and sold inventory stops scheduling',t=>{
  const {store,tick,product}=fixture(t);const at=Date.now();const jobs=tick(at);
  for(const job of jobs)store.setJobStatus(job.id,job.platform==='olx'?'needs_attention':'completed');
- const next=tick(at+1000);assert.equal(next.length,1);assert.equal(next[0].platform,'facebook');
+ const last=Date.parse(store.getJob(jobs.find(j=>j.platform==='facebook').id).updatedAt);
+ const next=tick(last+1000);assert.equal(next.length,1);assert.equal(next[0].platform,'facebook');
  store.setSetting('sales.confirmed-sold.'+product.id,true);
- assert.equal(tick(at+2000).length,0);
+ assert.equal(tick(last+2000).length,0);
  assert.equal(store.getJob(next[0].id).status,'cancelled');
  assert.equal(tick(at+120000).length,0);
 });
@@ -77,4 +78,31 @@ test('extension hints only schedule the selected authorised platform, bounded by
  assert.deepEqual(hint(at+1000),[]);
  assert.equal(hint(at+20000).length,1);
  assert.equal(hint(at+20000,'facebook').length,1);
+});
+
+test('periodic preferences enforce elapsed time across bucket boundaries and suppress notification wake-ups',t=>{
+ const {store,config,worker,tick}=fixture(t);
+ config.inboxWakeOnHints=false;store.setSetting('sales.inbox-interval-minutes',20);
+ const at=Date.now(),first=tick(at);
+ assert.equal(first.length,2);
+ for(const j of first)store.setJobStatus(j.id,'completed');
+ const times=first.map(j=>Date.parse(store.getJob(j.id).updatedAt));
+ const last=Math.max(...times),earliest=Math.min(...times);
+ const wake=when=>scheduleInboxPolls({store,config,worker,authorize:()=>({allowed:true}),at:when,onlyPlatform:'olx',trigger:'extension_push'});
+ assert.deepEqual(wake(last+1000),[]);
+ assert.deepEqual(tick(earliest+1199999),[]);
+ assert.equal(tick(last+1200000).length,2);
+ assert.deepEqual(wake(last+1200001),[]);
+});
+test('changing the interval takes effect without restarting and no active inventory means no reads',t=>{
+ const {store,config,tick,product}=fixture(t);config.inboxWakeOnHints=false;
+ store.setSetting('sales.inbox-interval-minutes',30);
+ const jobs=tick();for(const j of jobs)store.setJobStatus(j.id,'completed');
+ const last=Math.max(...jobs.map(j=>Date.parse(store.getJob(j.id).updatedAt)));
+ assert.deepEqual(tick(last+10*60000),[]);
+ store.setSetting('sales.inbox-interval-minutes',10);
+ const next=tick(last+10*60000);assert.equal(next.length,2);
+ for(const j of next)store.setJobStatus(j.id,'completed');
+ store.setSetting('sales.confirmed-sold.'+product.id,true);
+ assert.deepEqual(tick(last+24*60*60000),[]);
 });

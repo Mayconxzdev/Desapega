@@ -43,8 +43,13 @@ export function renderNaturalBuyerReply(kind, product, { buyerName = '', previou
  const greeting = cleanFirstName && !/^(comprador|usuário|cliente)$/i.test(cleanFirstName) && (!Array.isArray(previousReplies) || previousReplies.length === 0)
   ? `Oi, ${cleanFirstName}! `
   : '';
- const priorSet = new Set((Array.isArray(previousReplies) ? previousReplies : []).map((t) => String(t || '').trim()));
- const pickVariant = (variants) => variants.find((v) => !priorSet.has(v)) || variants[0];
+ const recent = (Array.isArray(previousReplies) ? previousReplies : []).slice(-3).map(v=>String(v||'').trim()).filter(Boolean);
+ const trigrams=s=>{const t=String(s||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();return new Set([...t].map((_,i)=>t.slice(i,i+3)).filter(v=>v.length===3));};
+ const similarity=(a,b)=>{const x=trigrams(a),y=trigrams(b);if(!x.size||!y.size)return a===b?1:0;let n=0;for(const t of x)if(y.has(t))n++;return 2*n/(x.size+y.size);};
+ const pickVariant=variants=>{
+  const ranked=variants.map((text,i)=>({text,i,match:recent.reduce((n,previous)=>Math.max(n,similarity(text,previous)),0)}));
+  return (ranked.find(row=>row.match<=0.7)||ranked.sort((a,b)=>a.match-b.match||a.i-b.i)[0]).text;
+ };
 
  const mergedProduct = {
   ...product,
@@ -57,7 +62,10 @@ export function renderNaturalBuyerReply(kind, product, { buyerName = '', previou
  if (kind === 'availability') {
   const candidate = pickVariant([
    `${greeting}Está disponível sim! O ${title} está por ${price}, pagamento via Pix ou dinheiro na entrega em local público.`,
-   `Sim, ainda está disponível por ${price}. Se quiser combinar de ver o ${title}, fazemos em local público com pagamento no Pix ou dinheiro.`,
+   `Sim, ainda tenho o ${title}. O anúncio está em ${price} e podemos nos encontrar em local público.`,
+   `O valor anunciado do ${title} é ${price}. A entrega é combinada em local público, com Pix ou dinheiro.`,
+   `Tenho o ${title} anunciado por ${price}. Posso combinar um encontro em lugar público.`,
+   `Por enquanto, o ${title} segue anunciado por ${price}. Pagamento por Pix ou dinheiro na entrega.`,
    base,
   ]);
   return validateOutboundText(candidate);
@@ -65,6 +73,10 @@ export function renderNaturalBuyerReply(kind, product, { buyerName = '', previou
  if (kind === 'payment') {
   const candidate = pickVariant([
    `${greeting}Faço no Pix ou em dinheiro na hora da entrega em local público. Não aceito trocas.`,
+   `No pagamento, prefiro Pix ou dinheiro no encontro público. Trocas não entram na negociação.`,
+   `Aceito Pix ou dinheiro pessoalmente, em local público. Não faço troca.`,
+   `Podemos acertar por Pix ou dinheiro quando nos encontrarmos em lugar público. Sem trocas.`,
+   `Para pagar, pode ser Pix ou dinheiro na entrega em local público. Troca não aceito.`,
    base,
   ]);
   return validateOutboundText(candidate);
@@ -72,11 +84,21 @@ export function renderNaturalBuyerReply(kind, product, { buyerName = '', previou
  if (kind === 'meeting') {
   const candidate = pickVariant([
    `${greeting}Podemos combinar em um shopping ou local público movimentado que fique bom para nós dois. Não informo endereço residencial.`,
+   `Prefiro entregar em local público e movimentado, em horário combinado.`,
+   `A entrega pode acontecer em um shopping ou outro ponto público que sirva para nós dois.`,
+   `Podemos acertar um encontro em área pública e segura. Não uso endereço de casa.`,
+   `O local da entrega a gente combina em um ponto público e movimentado.`,
    base,
   ]);
   return validateOutboundText(candidate);
  }
- return validateOutboundText(`${greeting}${base}`.trim());
+ return validateOutboundText(pickVariant([
+  `${greeting}${base}`.trim(),
+  `Sobre isso, ${base}`,
+  `Posso te informar o que está confirmado: ${base}`,
+  `Pelo que está registrado, ${base}`,
+  `No anúncio, a informação que tenho é esta: ${base}`,
+ ]));
 }
 
 export function missingBuyerFact(text,product){
@@ -97,7 +119,7 @@ export async function safeBuyerReply({product,buyerText,aiRouter,buyerName='',pr
  let kind=classifyBuyerQuestion(buyerText);
  if(!kind&&aiRouter&&!privateData.test(String(buyerText))){
   try{
-   const result=await aiRouter.chat([{role:'system',content:BUYER_CLASSIFICATION_PROMPT},{role:'user',content:String(buyerText).slice(0,750)}],{...(aiRouter.store?.getSetting('ai.config',{})?.preferredMode==='free-cloud'?{provider:'free-cloud',allowVerifiedLocalFallback:true}:{provider:'ollama',strictProvider:true,requireVerifiedModel:true}),totalTimeoutMs:4000,timeoutMs:3500,queueWaitMs:500,cacheClassification:true});
+   const result=await aiRouter.chat([{role:'system',content:BUYER_CLASSIFICATION_PROMPT},{role:'user',content:String(buyerText).slice(0,750)}],{commercialModel:'desapega-triage',totalTimeoutMs:4000,timeoutMs:3500,queueWaitMs:500});
    const value=parseBuyerCategory(typeof result==='string'?result:result?.text);
    if(value)kind=value;
   }catch{}

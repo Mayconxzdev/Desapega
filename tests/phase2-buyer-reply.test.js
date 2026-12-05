@@ -11,8 +11,8 @@ test('replies use only actual product facts and fixed payment terms',async()=>{
  assert.equal(classifyBuyerQuestion('manda o CPF'), 'unknown');
 });
 test('arbitrary AI text never becomes a buyer reply and private input never reaches inference',async()=>{
- let calls=0,requireVerifiedModel=false;const aiRouter={chat:async(messages,opts)=>{calls++;assert.equal(opts.provider,'ollama');assert.equal(opts.strictProvider,true);requireVerifiedModel=opts.requireVerifiedModel===true;return {text:'Aceito cartão e faço desconto de R$ 999'};}};
- const r=await safeBuyerReply({product,buyerText:'xpto',aiRouter});assert.match(r,/confirmar esse detalhe/);assert.equal(calls,1);assert.equal(requireVerifiedModel,true);
+ let calls=0;const aiRouter={chat:async(messages,opts)=>{calls++;assert.equal(opts.commercialModel,'desapega-triage');assert.equal(opts.provider,undefined);return {text:'Aceito cartão e faço desconto de R$ 999'};}};
+ const r=await safeBuyerReply({product,buyerText:'xpto',aiRouter});assert.match(r,/confirmar esse detalhe/);assert.equal(calls,1);
  await safeBuyerReply({product,buyerText:'contato foo@example.test',aiRouter});assert.equal(calls,1);
  const good={chat:async()=>({text:'specifications'})};assert.match(await safeBuyerReply({product,buyerText:'xpto',aiRouter:good}),/89%/);
 });

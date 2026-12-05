@@ -113,6 +113,12 @@ jobs:
           node scripts/test-phase1.mjs --full 2>&1 | Tee-Object -FilePath qa-ci/tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Validar registro HKCU Native Messaging em usuário isolado de CI
+        shell: pwsh
+        run: |
+          & ./scripts/qa-companion-registry.ps1 2>&1 | Tee-Object -FilePath qa-ci/companion-native-hkcu.log
+          if (-not $?) { throw 'Host Native Messaging não passou no teste de registro e remoção.' }
+
       - name: Compilar sidecar
         shell: pwsh
         run: |
@@ -167,12 +173,113 @@ jobs:
       - name: Gerar instalador Tauri
         run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci
 
+      - name: Provisionar Chromium Playwright exclusivo para smoke do pacote
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium do Playwright não foi provisionado no runner; não executar smoke incompleto.' }
 
-      - name: Disponibilizar instalador para homologação
+      - name: Conferir NSIS extraído, sidecar, Companion e Native Messaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setups=@(Get-ChildItem src-tauri/target -Recurse -File -Filter '*.exe' | Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' })
+          if ($setups.Count -ne 1) { throw 'NSIS ausente ou ambíguo na validação do CI' }
+          & ./scripts/verify-v1-installer.ps1 -Installer $setups[0].FullName
+          if (-not $?) { throw 'Pacote extraído não passou no gate de extensão, arquivos e smoke' }
+
+      - name: Preparar kit verificável para PC de casa
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setups=@(Get-ChildItem src-tauri/target -Recurse -File -Filter '*.exe' | Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' })
+          if ($setups.Count -ne 1) { throw "Esperado um NSIS; encontrados $($setups.Count)" }
+          # Em pull_request GITHUB_SHA é o commit virtual de merge, não o HEAD
+          # da branch remota que o agente local precisa sincronizar.
+          $sourceSha='${{ github.event.pull_request.head.sha }}'
+          if ($sourceSha -notmatch '^[a-f0-9]{40}$') { $sourceSha=$env:GITHUB_SHA }
+          $buildSha=(git rev-parse HEAD).Trim()
+          if ($buildSha -cne $env:GITHUB_SHA) { throw 'Checkout CI divergiu do commit construído.' }
+          $short=$sourceSha.Substring(0,7)
+          $releaseName="Desapega-V1-CI-$short-candidate.exe"
+          $target=Join-Path (Get-Location) 'qa-home-release'
+          if (Test-Path -LiteralPath $target) {
+            if (@(Get-ChildItem -LiteralPath $target -Force).Count -gt 0) {
+              throw 'Pasta de distribuição possui arquivos de revisão anterior; recusar pacote misto.'
+            }
+          } else {
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+          }
+          $installer=Join-Path $target $releaseName
+          Copy-Item -LiteralPath $setups[0].FullName -Destination $installer
+          $sourceRelease=node --input-type=module -e "import {sourceReleaseId} from './src/autonomy/evidence.js';console.log(sourceReleaseId(process.cwd()))"
+          if ($LASTEXITCODE -ne 0 -or $sourceRelease -notmatch '^[a-f0-9]{64}$') { throw 'Fingerprint de código inválido' }
+          $signature=(Get-AuthenticodeSignature -LiteralPath $installer).Status.ToString()
+          if ($signature -notin @('Valid','NotSigned')) { throw 'Assinatura inválida' }
+          $config=Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $manifest=[ordered]@{
+            schema='desapega.ci-candidate.v1'
+            app='Desapega'
+            version=$config.version
+            architecture='windows-x64'
+            gitCommit=$sourceSha
+            sourceReleaseId=$sourceRelease
+            installer=$releaseName
+            installerBytes=(Get-Item $installer).Length
+            sha256=(Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+            authenticode=$signature
+            commercialProof=$false
+            autonomyA4=$false
+            ci=[ordered]@{
+              runId=$env:GITHUB_RUN_ID
+              sha=$sourceSha
+              buildSha=$buildSha
+              prerequisite='test-and-sidecar success'
+              scope='CI tests and installer only; no real-account proof'
+            }
+          }
+          $manifestFile=Join-Path $target ($releaseName -replace '\.exe$','.manifest.json')
+          [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          Copy-Item releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Destination $target
+          Copy-Item scripts/home-agent-prepare.ps1 -Destination $target
+          Copy-Item releases/Desapega-Ativar-Companion.ps1 -Destination $target
+          Copy-Item docs/v1/44-HANDOFF-PC-CASA.md -Destination $target
+          @(
+            'DESAPEGA — KIT TECNICO PARA PC DE CASA'
+            '1. Confira o hash com Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect.'
+            '2. Clique duas vezes no instalador .exe depois de conferir o manifesto.'
+            '3. Abra Desapega, use o assistente A-G, entre nas contas e configure o canal vendedor.'
+            '4. Autorizacao nao equivale a publicacao real verificada.'
+            '5. Nao desative SmartScreen, antivirus ou autenticacao dos marketplaces.'
+            '6. Nao copie cookies, perfis ou sessoes de outro computador.'
+            '7. Protocolo C01-C06 e comandos Codex/Antigravity: 44-HANDOFF-PC-CASA.md neste kit.'
+            '8. Agente com Git+gh: scripts/home-agent-prepare.ps1 do checkout faz sync/download verificado.'
+            '9. Opcional: Desapega-Ativar-Companion.ps1 prepara Native Messaging por navegador/ID real.'
+            'Este candidato nao possui prova comercial; confira Authenticode no manifesto.'
+          ) | Set-Content (Join-Path $target 'LEIA-ME.txt') -Encoding utf8
+          & ./releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect -SkipNetwork -Manifest $manifestFile -Installer $installer
+          if (-not $?) { throw 'Verificador local do kit recusou o pacote' }
+          # Um arquivo adulterado, mesmo com o nome correto, deve ser recusado.
+          $corrupt=Join-Path $env:RUNNER_TEMP 'Desapega-corrupt-fixture'
+          New-Item -ItemType Directory -Path $corrupt -Force | Out-Null
+          $badExe=Join-Path $corrupt $releaseName
+          [IO.File]::WriteAllBytes($badExe,[byte[]](0x4d,0x5a,0x00,0x01))
+          $rejected=$false
+          try {
+            & ./releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect -SkipNetwork -Manifest $manifestFile -Installer $badExe | Out-Null
+          } catch { $rejected=$true }
+          if (-not $rejected) { throw 'Arquivo adulterado passou no verificador de instalação' }
+          "HOME_KIT_TAMPER_REJECTED=true"
+          "HOME_KIT_SHA256=$($manifest.sha256)"
+          "HOME_KIT_SOURCE_SHA=$sourceSha"
+          "HOME_KIT_BUILD_SHA=$buildSha"
+
+      - name: Disponibilizar kit técnico para homologação em casa
         uses: actions/upload-artifact@v4
         with:
           name: desapega-windows-candidate
-          path: src-tauri/target/**/bundle/nsis/*.exe
+          path: qa-home-release/
           if-no-files-found: error
 
   core-linux:

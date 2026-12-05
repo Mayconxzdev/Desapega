@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {decideOffer,matchOffer,approvalReplyCurrent} from '../src/sales/approval-runtime.js';
 function fixture(){
- let state={approval:{id:'abc12345-test',type:'discount',status:'pending',productId:'p',conversationId:'c',payload:{offeredCents:180000,platform:'olx',sourceMessageId:'m1'}},jobs:[],sold:false,latest:'m1'};
- const store={transaction(fn){const previous=structuredClone(state);try{return fn();}catch(e){state=previous;throw e;}},getApproval:id=>id===state.approval.id?state.approval:null,getSetting:()=>state.sold,getConversation:()=>({id:'c',platform:'olx',productId:'p'}),listMessages:()=>[{direction:'inbound',externalId:state.latest}],resolveApproval(id,{status}){state.approval={...state.approval,status};return state.approval;},addJob(j){state.jobs.push(j);return j;},audit(){}};
+ let state={approval:{id:'abc12345-test',type:'discount',status:'pending',productId:'p',conversationId:'c',payload:{offeredCents:180000,platform:'olx',sourceMessageId:'m1'}},jobs:[],sold:false,latest:'m1',minPriceCents:175000};
+ const store={transaction(fn){const previous=structuredClone(state);try{return fn();}catch(e){state=previous;throw e;}},getApproval:id=>id===state.approval.id?state.approval:null,getSetting:()=>state.sold,getConversation:()=>({id:'c',platform:'olx',productId:'p'}),getProduct:()=>({priceCents:190000,minPriceCents:state.minPriceCents}),listMessages:()=>[{direction:'inbound',externalId:state.latest}],resolveApproval(id,{status}){state.approval={...state.approval,status};return state.approval;},addJob(j){state.jobs.push(j);return j;},audit(){}};
  return {store,state:()=>state};
 }
 test('shared decision writes one reply, never marks a sale, and repeated approval is idempotent',()=>{
@@ -43,6 +43,8 @@ test('explicit model never matches a shorter model name inside another phone mod
 test('queued seller decision is fenced against a later buyer message, changed identity or sale',()=>{
  const f=fixture(),{queuedJobs:[job]}=decideOffer(f.store,'abc12345-test',{status:'approved'});
  assert.equal(approvalReplyCurrent(f.store,job),true);
+ f.state().minPriceCents=185000;assert.equal(approvalReplyCurrent(f.store,job),false);
+ f.state().minPriceCents=175000;
  f.state().latest='m2';assert.equal(approvalReplyCurrent(f.store,job),false);
  f.state().latest='m1';f.state().sold=true;assert.equal(approvalReplyCurrent(f.store,job),false);
  f.state().sold=false;assert.equal(approvalReplyCurrent(f.store,{...job,platform:'facebook'}),false);

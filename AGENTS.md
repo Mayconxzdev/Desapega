@@ -2,11 +2,15 @@
 
 ## Documentação de referência
 
+**Antes de qualquer tarefa:** leia [Plano mestre e registro canônico](docs/DESAPEGA-V1-EXECUCAO.md) e, para instalação em outro Windows, [handoff do PC de casa](docs/v1/44-HANDOFF-PC-CASA.md); confira HEAD, reivindique um ID pendente e atualize o registro com evidência e checkpoint. Não reimplemente QA_OK/REAL_OK sem regressão demonstrada. O plano consolida prioridades atuais; segurança e contratos permanecem obrigatórios. Não crie outro backlog.
+
 1. Leia [docs/DESAPEGA.md](docs/DESAPEGA.md) (produto e arquitetura de referência).
 2. Leia [docs/CONTRATOS_E_ARQUITETURA.md](docs/CONTRATOS_E_ARQUITETURA.md), [docs/CATALOGO_TECNOLOGIAS.md](docs/CATALOGO_TECNOLOGIAS.md) e [docs/ROADMAP_E_HOMOLOGACAO.md](docs/ROADMAP_E_HOMOLOGACAO.md).
 3. Leia [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) para estado comprovado. Evidências antigas e pesquisas bibliográficas servem como referência histórica e material de consulta, podendo embasar novas avaliações técnicas sem substituir a especificação vigente.
 
 Objetivo: assistente pessoal browser-first para contas gratuitas OLX/Marketplace, comando natural e fotos pelo WhatsApp/Telegram, publicação e atendimento automáticos, negociação dentro do limite privado, sem reserva automática, fechamento humano e atualização coordenada dos anúncios após venda confirmada. APIs de marketplace constituem uma opção complementar, podendo ser utilizadas individualmente ou em conjunto com o fluxo via navegador conforme sua pertinência, sem impor dependência exclusiva. A escolha de SDKs, modelos e estratégias de automação é abstraída da rotina do vendedor, mantendo flexibilidade técnica para avaliação e ajuste quando útil.
+
+**Retomada no PC de casa (Windows):** após preservar mudanças locais, execute `scripts/home-agent-prepare.ps1 -Action status`, depois `-Action sync` e `-Action download` (com GitHub CLI conectado), usando o HEAD exato da branch e CI verde. Siga `docs/v1/44-HANDOFF-PC-CASA.md` para a instalação assistida e C01–C06 em contas reais. Não interprete build, manifesto, extensão registrada ou teste interceptado como prova de anúncio ativo.
 
 ## Diretrizes para executar trabalho
 

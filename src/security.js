@@ -118,7 +118,7 @@ function redactString(input) {
   out = out.replace(/(desapega_session|connect\.sid|sessionid|c_user|xs|fr|datr)=([^;\s]+)/gi, '$1=[REDACTED]');
   // Pares chave=valor ou "chave": "valor"
   out = out.replace(
-    /((?:api[_-]?key|token|secret|password|passwd|cookie|authorization)\s*[:=]\s*)(["']?)[^\s"',;}{]+\2/gi,
+    /((?:api[_-]?key|chave\s+(?:de\s+)?api|token|secret|segredo|password|passwd|senha|cookie|authorization)\s*[:=]\s*)(["']?)[^\s"',;}{]+\2/gi,
     '$1$2[REDACTED]$2',
   );
   return out;

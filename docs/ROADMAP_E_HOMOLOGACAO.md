@@ -74,7 +74,7 @@ P1/P2/P3 podem evoluir em incrementos compatíveis com o worker atual. P4 pode o
 | C06 | Fechamento | venda real confirmada pelo vendedor, atualização/encerramento verificados |
 | D01 | Setup limpo | Windows de destino, login/QR, diagnóstico e recovery |
 | D02 | Distribuição | versão atual, NSIS, SHA-256, teste instalação/upgrade/uninstall, assinatura ou ausência declarada |
-| D03 | IA e desempenho | benchmarks reais de texto/visão conforme hardware, consumo e fallback |
+| D03 | IA e desempenho | Gateway cloud gratuito e autorizado, com benchmark real do contrato ativado, latência, cotas e corte por preço ou catálogo. A instalação limpa sem chaves e sem Ollama deve executar publicação e atendimento determinísticos em L3, com efeitos verificados e as demais autorizações vigentes. Qualificar modelos locais apenas quando escolhidos como fallback opcional. |
 | D04 | Qualidade | regressão JS/Python/Rust aplicável, frontend, sidecar, auditorias, sem segredos |
 
 Cada gate deve indicar não iniciado / em progresso / aprovado em fixture / aprovado fisicamente / homologado em conta real / falhou / inaplicável com justificativa. Registrar data, commit/diff, ambiente, ferramenta e versão, caso, evidência redigida, resultado e limitações. “306/306” é apenas uma execução anterior, não aprovação desses gates. Não somar testes sobrepostos.

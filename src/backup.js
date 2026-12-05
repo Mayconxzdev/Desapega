@@ -128,7 +128,7 @@ export function createBackup({ store, dataDir, outputDir = null, fileName = null
     return {
     products,listings,jobs,
     job_dependencies: store.db.prepare('SELECT * FROM job_dependencies').all(),
-    outbox: store.db.prepare('SELECT * FROM outbox').all(),
+    outbox: store.db.prepare("SELECT * FROM outbox WHERE idempotency_key NOT LIKE 'sale-signal:%'").all(),
     skills: store.db.prepare('SELECT * FROM skills').all(),
     teach_runs: store.db.prepare('SELECT * FROM teach_runs').all(),
     conversations: store.db.prepare('SELECT * FROM conversations').all(),
@@ -297,6 +297,7 @@ export function restoreBackup(filePath, { store, dataDir = null, expectedSha256 
     for(const edge of edges)insertEdge.run(edge.job_id,edge.depends_on_job_id,edge.required_status);
     const insertOutbox=store.db.prepare('INSERT OR IGNORE INTO outbox (id,topic,target,payload_json,status,attempts,idempotency_key,last_error,created_at,sent_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
     for(const r of p.outbox??[]){
+      if(r.idempotency_key?.startsWith('sale-signal:'))continue;
       // A historical snapshot cannot prove a pending delivery did not happen later.
       const terminal=['sent','failed','cancelled'].includes(r.status);
       insertOutbox.run(r.id,r.topic,r.target,JSON.stringify(redactSecrets(JSON.parse(r.payload_json??'{}'))),terminal?r.status:'failed',r.attempts,r.idempotency_key,terminal?r.last_error:'Backup restaurado: entrega antiga não será repetida sem revisão.',r.created_at,r.sent_at);

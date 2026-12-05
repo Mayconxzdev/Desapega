@@ -1,4 +1,4 @@
-import { assert, textValue } from './utils.js';
+import { assert, safeJsonParse, textValue } from './utils.js';
 
 export const SALES_POLICY = Object.freeze({
   payments: ['pix', 'dinheiro'],
@@ -60,21 +60,42 @@ export function validateProduct(input) {
   };
 }
 
-export function assessOffer(product, offeredCents, approvedMinimumCents = null) {
-  assert(product && Number.isSafeInteger(product.priceCents), 'Produto inválido.');
+const validMinimum = value => Number.isSafeInteger(value) && value > 0;
+
+export function resolveOfferFloor(priceCents, approvedMinimumCents = null, defaultDiscountPercent = null) {
+  if (validMinimum(approvedMinimumCents)) return approvedMinimumCents;
+  if (!Number.isFinite(defaultDiscountPercent) || defaultDiscountPercent < 0 || defaultDiscountPercent > 50) return null;
+  return Math.ceil(priceCents * (100 - defaultDiscountPercent) / 100);
+}
+
+export function assessOffer(product, offeredCents, approvedMinimumCents = null, { defaultDiscountPercent = null, buyerRisk = 0 } = {}) {
+  assert(product && Number.isSafeInteger(product.priceCents) && product.priceCents > 0, 'Produto inválido.');
+  const { priceCents } = product;
   if (!Number.isSafeInteger(offeredCents) || offeredCents <= 0) {
-    return { decision: 'ignore', reason: 'Proposta inválida' };
+    return { decision: 'decline', reason: 'Proposta inválida' };
   }
-  if (offeredCents >= product.priceCents) {
-    return { decision: 'escalate', reason: 'Fechamento exige autorização humana' };
+  if (buyerRisk > 0.6) {
+    return { decision: 'escalate_human', reason: 'Proposta precisa de revisão de risco' };
   }
-  if (!Number.isSafeInteger(approvedMinimumCents) || approvedMinimumCents <= 0 || approvedMinimumCents > product.priceCents) {
-    return { decision: 'escalate', reason: 'Não há desconto autorizado' };
+  if (offeredCents >= priceCents) {
+    return { decision: 'escalate_human', reason: 'Oferta no valor anunciado ou acima' };
   }
-  if (offeredCents < approvedMinimumCents) {
-    return { decision: 'decline_discount', reason: 'Abaixo do mínimo autorizado' };
+  const floor = resolveOfferFloor(priceCents, approvedMinimumCents, defaultDiscountPercent);
+  if (floor === null) {
+    return { decision: 'escalate_human', reason: 'Não há desconto autorizado' };
   }
-  return { decision: 'escalate', reason: 'Proposta dentro da faixa, fechamento humano' };
+  if (floor >= priceCents || (validMinimum(approvedMinimumCents) && offeredCents < floor)) {
+    return { decision: 'decline', reason: 'Oferta fora da faixa autorizada' };
+  }
+
+  const step = 1000;
+  const proposed = Math.max(floor, offeredCents + (priceCents - offeredCents) * 0.4);
+  const rounded = Math.round(proposed / step) * step;
+  // Keep the rounded quote inside the authorized range and above the private minimum.
+  const firstAllowedStep = Math.ceil((floor + (floor === approvedMinimumCents ? 1 : 0)) / step) * step;
+  const counterAmountCents = Math.min(priceCents, Math.max(rounded, firstAllowedStep));
+  if (counterAmountCents <= offeredCents) return { decision: 'accept' };
+  return { decision: 'counter', counterAmountCents };
 }
 
 export function prepareListingCopy(product, platform) {
@@ -106,15 +127,18 @@ export function canCommitLiveAction({ platform, approved, validatedAdapter, comp
  * Retorna a política efetiva combinando SALES_POLICY imutável com preferências operacionais salvas.
  */
 export function getEffectivePolicy(store = null) {
-  const commercial = store?.getSetting?.('commercial_rules_json', {}) || {};
+  const savedCommercial = store?.getSetting?.('commercial_rules_json', {});
+  const commercial = typeof savedCommercial === 'string' ? safeJsonParse(savedCommercial) : savedCommercial;
   const custom = store?.getSetting?.('sales.rules', {}) || {};
   const merged = { ...(typeof commercial === 'object' ? commercial : {}), ...(typeof custom === 'object' ? custom : {}) };
+  const discount = merged.defaultDiscountPercent;
+  const hasDiscount = typeof discount === 'number' || (typeof discount === 'string' && discount.trim() !== '');
   return {
     ...SALES_POLICY,
     preferredMeetingPlace: textValue(merged.preferredMeetingPlace || merged.meetingPlace || '', 200),
-    defaultDiscountPercent: Number.isFinite(Number(merged.defaultDiscountPercent))
-      ? Math.max(0, Math.min(50, Number(merged.defaultDiscountPercent)))
-      : 0,
+    defaultDiscountPercent: hasDiscount && Number.isFinite(Number(discount))
+      ? Math.max(0, Math.min(50, Number(discount)))
+      : null,
     autoReplyEnabled: merged.autoReplyEnabled===undefined||merged.autoReplyEnabled===true,
   };
 }

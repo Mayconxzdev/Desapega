@@ -664,7 +664,7 @@ export class WorkerQueue {
       if(job.kind==='reply-buyer'&&job.payload?.messageId)this.store.setMessageDelivery?.(job.payload.messageId,status==='completed'?'sent':status);
       this.store.recordEvidence({
         entityType: 'job', entityId: job.id, action: job.kind, status,
-        details: { platform: job.platform, attempt:job.attempts, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,messageExternalId:result?.messageExternalId||null },
+        details: { platform: job.platform, attempt:job.attempts, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,listingStatus:result?.evidence?.listingStatus||null,messageExternalId:result?.messageExternalId||null },
       });
     });
     return { job: this.store.getJob(job.id), result };

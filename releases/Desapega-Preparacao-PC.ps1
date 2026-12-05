@@ -1,8 +1,9 @@
 ﻿#Requires -Version 5.1
 [CmdletBinding()]
 param(
-  [ValidateSet('menu', 'all', 'diagnose')]
-  [string]$Mode = 'menu',
+  [ValidateSet('help', 'menu', 'all', 'diagnose')]
+  [string]$Mode = 'help',
+  [switch]$AllowLegacyHeavyInstall,
   [switch]$SkipWingetInstall,
   [switch]$SkipOllamaStart,
   [string]$DefaultOllamaModel = 'qwen3.5:2b-q4_K_M'
@@ -10,6 +11,17 @@ param(
 
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+# Este helper é anterior à distribuição leve cloud-first. Por padrão ele apenas orienta.
+if ($Mode -eq 'help') {
+  Write-Host 'PREPARADOR LEGADO: não é necessário para o Desapega V1.' -ForegroundColor Yellow
+  Write-Host 'Use o instalador Windows e o assistente A-G; não instale Ollama ou Stagehand por padrão.'
+  Write-Host 'Kit atual: releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 + EXE + manifesto SHA256.'
+  return
+}
+if ($Mode -in @('menu','all') -and -not $AllowLegacyHeavyInstall) {
+  throw 'Instalação pesada legada só com opção explícita -AllowLegacyHeavyInstall; na V1 use o instalador NSIS.'
+}
 
 $dataDir = Join-Path $env:LOCALAPPDATA 'Desapega'
 $helpersRoot = Join-Path $env:LOCALAPPDATA 'Desapega-Build-Helpers'

@@ -28,10 +28,11 @@ export function FreeCloudConnect({onChange}){
  const [oauthState,setOAuthState]=useState('idle');
  const [authUrl,setAuthUrl]=useState('');
  const authorizing=['starting','awaiting','exchanging'].includes(oauthState);
- useEffect(()=>{let alive=true;api.aiStatus().then(s=>{if(alive)setStatus(s.freeCloud||null)}).catch(()=>{});return()=>{alive=false}},[]);
+ const cloudInfo=s=>s.freeCloud?{...s.freeCloud,providerHealth:s.commercialGateway?.health}:null;
+ useEffect(()=>{let alive=true;api.aiStatus().then(s=>{if(alive)setStatus(cloudInfo(s))}).catch(()=>{});return()=>{alive=false}},[]);
  useEffect(()=>{let alive=true;api.freeCloudOAuthStatus().then(s=>{if(alive)setOAuthState(s.state)}).catch(()=>{});return()=>{alive=false}},[]);
  useEffect(()=>{if(!authorizing)return;let alive=true,timer;const check=async()=>{try{const s=await api.freeCloudOAuthStatus();if(!alive)return;setOAuthState(s.state);if(!['starting','awaiting','exchanging'].includes(s.state)){setAuthUrl('');setNotice(messages[s.state]||'Autorização concluída.');await refresh();return;}}catch{}if(alive)timer=setTimeout(check,1200)};timer=setTimeout(check,1200);return()=>{alive=false;clearTimeout(timer)};},[authorizing]);
- async function refresh(){const s=await api.aiStatus();setStatus(s.freeCloud||null);onChange?.(s);}
+ async function refresh(){const s=await api.aiStatus();setStatus(cloudInfo(s));onChange?.(s);}
  async function run(action){
    if(busy)return;
    setBusy(true);setNotice('');
@@ -41,6 +42,13 @@ export function FreeCloudConnect({onChange}){
      await refresh();
    }catch{setNotice('Não foi possível concluir. Confira a conexão e tente novamente.');}
    finally{setKey('');setBusy(false);}
+ }
+ function pasteKey(event){
+   if(busy||authorizing||!consent||!status?.connectCatalog)return;
+   const pasted=event.clipboardData.getData('text/plain').trim();
+   if(!new RegExp(status.connectCatalog.regex).test(pasted))return;
+   event.preventDefault();
+   void run(()=>api.connectFreeCloud(pasted,true));
  }
  async function startOAuth(){
    if(busy||authorizing||!consent)return;
@@ -61,11 +69,12 @@ export function FreeCloudConnect({onChange}){
    try{const s=await api.cancelFreeCloudOAuth();setOAuthState(s.state);setAuthUrl('');setNotice(messages[s.state]||'Autorização cancelada.');}catch{setNotice('Não foi possível cancelar agora.');}
  }
  async function openPortal(){
+   const portal=status?.connectCatalog?.signup??PORTAL;
    try{
      const invoke=window.__TAURI__?.core?.invoke;
      if(invoke)await invoke('open_free_cloud_portal');
-     else window.open(PORTAL,'_blank','noopener,noreferrer');
-   }catch{setNotice('Abra este endereço no navegador: '+PORTAL);}
+     else window.open(portal,'_blank','noopener,noreferrer');
+   }catch{setNotice('Abra este endereço no navegador: '+portal);}
  }
  return <section className="card stack" aria-label="Inteligência gratuita na nuvem">
    <strong>Inteligência gratuita na nuvem</strong>
@@ -77,7 +86,7 @@ export function FreeCloudConnect({onChange}){
    </ol>
    <button className="btn" type="button" onClick={openPortal}>Abrir página de conexão</button>
    <label className="field">Chave de conexão
-     <input className="input" type="password" value={key} autoComplete="off" spellCheck={false} onChange={e=>setKey(e.target.value)} placeholder="Cole aqui a chave" disabled={busy}/>
+     <input className="input" type="password" value={key} autoComplete="off" spellCheck={false} onChange={e=>setKey(e.target.value)} onPaste={pasteKey} placeholder="Cole aqui a chave" disabled={busy}/>
    </label>
    <label className="row"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/> Autorizo enviar mensagens curtas de atendimento ao provedor externo, conforme suas condições de privacidade.</label>
    <div className="row">
@@ -91,6 +100,7 @@ export function FreeCloudConnect({onChange}){
      <button type="button" className="btn" disabled={busy||authorizing||!status?.configured} onClick={()=>run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}>Desconectar</button>
    </div>
    {status&&<div className="muted" role="status">{status.configured?'Chave salva':'Sem conexão'} · {status.dailyRequests??0}/{status.dailyLimit??45} solicitações locais hoje{Number.isInteger(status.health?.remaining)?' · '+status.health.remaining+' restantes informadas pelo provedor':''}</div>}
+   {status?.providerHealth?.disabled&&<div role="status">Conexão pausada após {status.providerHealth.failures} falhas seguidas. A próxima tentativa fica disponível às {new Date(status.providerHealth.retryAt).toLocaleTimeString('pt-BR')}. As regras locais continuam disponíveis.</div>}
    {notice&&<div role="status">{notice}</div>}
    <small className="muted">Cotas e modelos gratuitos podem mudar. Neste modo, o sistema não troca para um modelo pago. Se houver um modelo local já qualificado, ele pode interpretar dúvidas quando a nuvem falhar; caso contrário, são usadas as regras locais. Leia as condições de privacidade do provedor antes de conectar.</small>
  </section>;

@@ -4,6 +4,7 @@ import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from '../components/AiProvisionProgress.jsx';
 import { FreeCloudConnect } from '../components/FreeCloudConnect.jsx';
+import {GroqSpeechConnect} from '../components/GroqSpeechConnect.jsx';
 
 export function SettingsView({ data, onRefresh }) {
   const [aiMode, setAiMode] = useState(null);
@@ -150,12 +151,13 @@ export function SettingsView({ data, onRefresh }) {
       {err && <div className="alert alert-danger" role="alert">{err}</div>}
       {msg && <div className="alert alert-success" role="status">{msg}</div>}
 
-      {sales&&<form className="card stack" onSubmit={async e=>{e.preventDefault();setSalesBusy(true);setErr('');setMsg('');try{setSales(await api.saveSalesConfig({autoReplyEnabled:sales.autoReplyEnabled,primaryChannel:sales.primaryChannel}));setMsg('Preferências de atendimento salvas.');}catch(error){setErr(error.message);}finally{setSalesBusy(false);}}}>
+      {sales&&<form className="card stack" onSubmit={async e=>{e.preventDefault();setSalesBusy(true);setErr('');setMsg('');try{setSales(await api.saveSalesConfig({autoReplyEnabled:sales.autoReplyEnabled,primaryChannel:sales.primaryChannel,inboxIntervalMinutes:sales.inboxIntervalMinutes}));setMsg('Preferências de atendimento salvas.');}catch(error){setErr(error.message);}finally{setSalesBusy(false);}}}>
         <h3 className="card-title">Atendimento pelo celular</h3>
         <div className="field">
           <label htmlFor="sales-primary-channel">Canal de notificações</label>
           <select id="sales-primary-channel" className="input" value={sales.primaryChannel} onChange={e=>setSales({...sales,primaryChannel:e.target.value})}><option value="auto">Automático (WhatsApp preferencial)</option><option value="whatsapp">WhatsApp</option><option value="telegram">Telegram</option></select>
         </div>
+        <div className="field"><label htmlFor="sales-inbox-interval">Verificar novas mensagens</label><select id="sales-inbox-interval" className="input" value={sales.inboxIntervalMinutes??20} onChange={e=>setSales({...sales,inboxIntervalMinutes:Number(e.target.value)})}>{[5,10,15,20,30,60].map(n=><option key={n} value={n}>A cada {n} minutos{n===20?" (recomendado)":""}</option>)}</select><small className="muted">Sem consultas de navegador fora do intervalo. Sem anuncios ativos, as consultas param.</small></div>
         <label className="row"><input type="checkbox" checked={sales.autoReplyEnabled} onChange={e=>setSales({...sales,autoReplyEnabled:e.target.checked})}/> Responder automaticamente perguntas simples com dados confirmados</label>
         <p className="muted">Descontos e fechamento exigem sua decisão. O atendimento real depende de sessão e operação homologadas; ativar esta opção não libera plataformas bloqueadas.</p>
         {!sales.livePublishingEnabled&&<div className="alert alert-info">Modo comercial real ainda desativado (rascunho local).</div>}
@@ -338,6 +340,7 @@ export function SettingsView({ data, onRefresh }) {
           )}
           <button className="btn btn-primary" type="submit"><Save size={14} /> Salvar IA</button>
           <FreeCloudConnect onChange={s=>{setAiInfo(s);setAiMode(s.preferredMode||'auto');setCloudOptIn(s.cloudOptIn===true);}} />
+              <GroqSpeechConnect />
           <div className="stack">
             <strong>Preparar IA local automaticamente</strong>
             <p className="muted" style={{fontSize:12,margin:0}}>Detecta o Ollama, seleciona um modelo leve compatível, verifica sua identidade e testa antes de ativar. O modo atual continua disponível.</p>

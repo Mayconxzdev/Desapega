@@ -1,5 +1,7 @@
 # Desapega v1 — evolução incremental
 
+**Ponto de entrada:** [Plano mestre de execução e registro canônico](../DESAPEGA-V1-EXECUCAO.md). Este índice é histórico/técnico; tarefas atuais no registro mestre.
+
 Este índice registra as entregas verificáveis da evolução proposta no dossiê de 01/12/2026. Os documentos normativos [DESAPEGA](../DESAPEGA.md) e [Contratos](../CONTRATOS_E_ARQUITETURA.md) continuam prevalecendo.
 
 - [Decisões de compatibilidade e status](37-ADRS.md)
@@ -24,3 +26,9 @@ Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branc
 - [Integração de leases MCP, IA híbrida e fallback OLX](40-INTEGRACAO-LEASE-E-FALLBACK.md)
 
 - [Main consolidada e recuperação pré-envio](41-MAIN-E-CONTINUIDADE.md)
+
+- [W1: níveis de autonomia e qualificação](42-W1-AUTONOMIA.md)
+
+- [Instalação em outro PC e primeiro uso](43-PRIMEIRO-USO-OUTRO-PC.md)
+- [Entrega para PC de casa e handoff para agente local](44-HANDOFF-PC-CASA.md)
+- [Protocolo de homologação C01–C06/D01–D04](35-HOMOLOGACAO.md)

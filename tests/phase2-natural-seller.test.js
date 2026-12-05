@@ -8,6 +8,7 @@ import {SalesNlpProcessor,detectSellerIntent,extractProductFields} from '../src/
 import {NegotiationEngine} from '../src/sales/negotiation.js';
 import {NotificationRuntime} from '../src/sales/notification-runtime.js';
 import {prepareListingCopy} from '../src/policy.js';
+import {decideOffer} from '../src/sales/approval-runtime.js';
 const sample='iPhone 13 128GB, bateria 87%, bem conservado. Quero 1900 nele.';
 function fixture(t){const dir=mkdtempSync(join(tmpdir(),'desapega-natural-'));const store=new Store(dir);t.after(()=>{store.close();rmSync(dir,{recursive:true,force:true});});return store;}
 test('natural seller caption creates exactly two automatic publish intents, no prefix needed',async t=>{
@@ -37,13 +38,35 @@ test('within authorized limit quote is queued; closing still needs seller; no re
  const engine=new NegotiationEngine({store});
  const query=(id,text,conversationExternalId='buyer-a',platform='olx')=>engine.processIncomingBuyerMessage({platform,productId:p.id,conversationExternalId,messageExternalId:id,text,enqueueReply:true});
  const good=await query('m1','Faz R$ 1.800?');
- assert.equal(good.offerAssessment.decision,'negotiate');assert.equal(good.approval,null);assert.ok(good.replyJob);assert.match(good.reply,/1.800,00/);assert.doesNotMatch(good.reply,/1.750/);
+ assert.equal(good.offerAssessment.decision,'counter');assert.equal(good.approval,null);assert.equal(good.replyJob.payload.negotiationQuoteCents,184000);assert.match(good.reply,/1\.840,00/);assert.doesNotMatch(good.reply,/1\.750/);
  const low=await query('m2','Faz R$ 1.600?');
- assert.equal(low.offerAssessment.decision,'decline_discount');assert.ok(low.replyJob);assert.doesNotMatch(low.reply,/1.750/);
+ assert.equal(low.offerAssessment.decision,'decline');assert.ok(low.replyJob);assert.doesNotMatch(low.reply,/1\.750/);
  const closing=await query('m3','Fecho por R$ 1.800');
  assert.equal(closing.approval.status,'pending');assert.equal(closing.replyJob,null);
  const other=await query('m4','Faz R$ 1.850?','buyer-b','facebook');
- assert.equal(other.offerAssessment.decision,'negotiate');assert.ok(other.replyJob);assert.equal(store.getSetting('sales.confirmed-sold.'+p.id,false),false);
+ assert.equal(other.offerAssessment.decision,'counter');assert.ok(other.replyJob);assert.equal(store.getSetting('sales.confirmed-sold.'+p.id,false),false);
+});
+
+test('configured discount queues a counter without a private product floor',async t=>{
+ const store=fixture(t),product=store.addProduct({title:'iPhone 13',price:1900});
+ store.setSetting('sales.rules',{defaultDiscountPercent:10});
+ const engine=new NegotiationEngine({store});
+ const result=await engine.processIncomingBuyerMessage({platform:'olx',productId:product.id,conversationExternalId:'counter',messageExternalId:'offer-1',text:'Pago R$ 1.800?',enqueueReply:true});
+ assert.equal(result.approval,null);
+ assert.equal(result.offerAssessment.decision,'counter');
+ assert.equal(result.replyJob.payload.negotiationQuoteCents,184000);
+ assert.match(result.replyJob.payload.body,/1\.840,00/);
+});
+
+test('risk review cannot turn a below-floor offer into an approved reply',async t=>{
+ const store=fixture(t),product=store.addProduct({title:'iPhone 13',price:1900,minPrice:1750});
+ const engine=new NegotiationEngine({store});
+ const result=await engine.processIncomingBuyerMessage({platform:'olx',productId:product.id,conversationExternalId:'risk',messageExternalId:'offer-1',text:'Pago R$ 1.600?',buyerRisk:0.9,enqueueReply:true});
+ assert.equal(result.offerAssessment.decision,'escalate_human');
+ assert.throws(()=>decideOffer(store,result.approval.id,{status:'approved'}),/fora da faixa/);
+ assert.throws(()=>decideOffer(store,result.approval.id,{status:'rejected',counterCents:175000}),/fora da faixa/);
+ assert.equal(store.getApproval(result.approval.id).status,'pending');
+ assert.equal(store.listJobs({kind:'reply-buyer'}).length,0);
 });
 
 test('missing information asks seller once, without exposing private buyer data',async t=>{
