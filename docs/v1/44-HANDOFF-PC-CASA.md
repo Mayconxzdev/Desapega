@@ -21,9 +21,12 @@ No GitHub, abra Actions → Desapega Hybrid CI → última execução bem-sucedi
 1. Desapega-V1-CI-[sha]-candidate.exe (NSIS);
 2. Desapega-V1-CI-[sha]-candidate.manifest.json (hash, tamanho, versão, origem);
 3. Desapega-Verificar-e-Instalar-PC-Casa.ps1 (inspeção e instalação assistida);
-4. LEIA-ME.txt (guia curto).
+4. LEIA-ME.txt (guia curto);
+5. 44-HANDOFF-PC-CASA.md (este protocolo completo, também offline dentro do kit).
 
 Alternativa no SERVIDOR: os arquivos EXE, manifesto técnico, relatórios de integridade e smoke físico e ZIP histórico já existem em releases/. Não inclua segredos, bancos, sessões, uploads ou dados pessoais no ZIP de distribuição.
+
+**Não executar Desapega-Preparacao-PC.bat/ps1 antigos:** pertencem ao fluxo legado que instalava Ollama e ferramentas pesadas. Esses arquivos foram mantidos apenas como referência avançada e por padrão não instalam mais nada. Use o NSIS do kit e o assistente A–G.
 
 Windows 10/11 x64, internet, navegador Edge/Chrome/Brave e WebView2 são o alvo. O usuário final não precisa de Rust, Python, Git, Node, Docker, WSL, n8n ou Ollama. Não desligue antivírus/SmartScreen para compensar Authenticode NotSigned.
 
