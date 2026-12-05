@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect,useState } from 'react';
 import { Pause, Play, RefreshCw, AlertTriangle } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
@@ -16,6 +16,8 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
+  const [metrics,setMetrics]=useState(null);
+  useEffect(()=>{let active=true;api.getCooperativeStatus().then(s=>{if(active)setMetrics(s?.commercialMetrics??null)}).catch(()=>{});return()=>{active=false;}},[]);
 
   const products = data?.products || [];
   const listings = data?.listings || [];
@@ -71,6 +73,7 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
     setErr('');
     try {
       await onRefresh();
+      const fresh=await api.getCooperativeStatus();setMetrics(fresh?.commercialMetrics??null);
     } catch (e) {
       setErr(e.message || 'Falha ao atualizar painel.');
     } finally {
@@ -127,6 +130,23 @@ export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
           </div>
         </div>
       </div>
+
+      <details className="card stack" aria-label="Indicadores de confiabilidade">
+        <summary>Saúde e confiabilidade da automação</summary>
+        {metrics ? <div className="grid-3">
+          {[
+           ['Publicações verificadas',metrics.publish_success_rate?.value===null?'Sem amostra':metrics.publish_success_rate.value+'%'],
+           ['Tempo até resposta',metrics.reply_p95?.ms===null?'Sem amostra':(metrics.reply_p95.ms/1000).toFixed(1)+' s (p95)'],
+           ['Respostas corrigidas',metrics.guard_reject_rate?.value===null?'Sem amostra':metrics.guard_reject_rate.value+'%'],
+           ['Cota texto',metrics.quota_burn_pct?.openrouter?.value===null?'Não conectada':metrics.quota_burn_pct.openrouter.value+'%'],
+           ['Cota áudio',metrics.quota_burn_pct?.groq?.value===null?'Não conectada':metrics.quota_burn_pct.groq.value+'%'],
+           ['Rascunho após sucesso',metrics.draft_leak?.value===null?'Sem observação':String(metrics.draft_leak.value)],
+           ['Venda marcada por engano',metrics.false_sale_rate?.value===null?'Sem amostra':metrics.false_sale_rate.value+'%'],
+           ['Autonomia',metrics.autonomy_level??'A0']
+          ].map(([name,value])=><div className="card" key={name}><div className="kpi-label">{name}</div><div className="kpi-value" style={{fontSize:18}}>{value}</div></div>)}
+        </div> : <p className="muted">Os indicadores aparecem quando o sistema reunir evidências.</p>}
+        <p className="muted" style={{fontSize:12}}>Últimos 30 dias. Valores sem amostra não são tratados como sucesso. Tempo de resposta é medido da criação da tarefa à confirmação. Não inclui dados de compradores.</p>
+      </details>
 
       {pendingApprovals.length > 0 && (
         <div className="card stack">

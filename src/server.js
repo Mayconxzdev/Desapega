@@ -42,6 +42,7 @@ import { TelegramChannel } from './channels/telegram.js';
 import {decideOffer,approvalReplyCurrent} from './sales/approval-runtime.js';
 import {validateOutboundText} from './sales/buyer-reply.js';
 import {GroqSpeechGateway} from './ai/groq-speech.js';
+import {computeCommercialMetrics} from './runtime/metrics.js';
 import {guardBuyerReply,sellerAuthorizedQuote} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
 import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
@@ -790,6 +791,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             200,
             security.redactSecrets({
               ...baseStatus,
+              commercialMetrics:computeCommercialMetrics(store),
               agentTeam:agents.status(),
               autonomy:autonomy.status({ready:autonomyReady()}),
               eventHub: eventHub.status(),

@@ -111,7 +111,7 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W6+.1 | [ ] PENDENTE | Multiconexão e rotas gratuitas comprovadas | W6 OpenRouter somente |
 | W6+.2 | [ ] PENDENTE | Áudio vendedor e privacidade, testes canais | inspecionar intake |
 | W6+.3 | [ ] PARCIAL | OmniRoute opcional com rota real zero custo ou dispensar | standalone/smoke W5 |
-| W12.1 | [ ] PENDENTE | Sete métricas, incidentes, UI/logs | cooperative/status |
+| W12.1 | [ ] PARCIAL | Sete indicadores locais e UI simplificada, testes focados 10/10; suíte final pendente | preparação QA 04/12 |
 | W12.2 | [ ] PARCIAL | Setup leve, login/QR, upgrade/uninstall/benchmark | candidato antigo |
 | W12.3 | [ ] PENDENTE | Consolidar main quando autorizado, CI, NSIS/hash | main 0eccdbe |
 | C01 | [ ] PENDENTE | Entrada real WhatsApp/Telegram, mídia | fixtures |

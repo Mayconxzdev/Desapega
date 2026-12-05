@@ -1,3 +1,7 @@
+# W12.1 — indicadores locais em QA focal
+
+Foram criados sete indicadores no painel: sucesso de publicação com evidência externa, p95 de resposta a partir do enfileiramento, taxa de correção do guard, consumo de cotas, rascunho detectado em operação marcada concluída, sinais de falso positivo de venda e nível de autonomia. Contagens vazias aparecem como sem amostra. São amostras locais e não atestação comercial. Testes focados 10/10 e frontend Vite compilado. Falta suíte integral final e prova comercial em conta real.
+
 # W8.1 — prova de publicação ativa em QA
 
 Confirmação por ID/URL/título/preço/status explícito, rascunho/revisão/rejeitado/vendido/pausado não são sucesso. Fallback Facebook evita confundir dois aparelhos iguais: exige baseline anterior ao commit e novo cartão inequívoco. Sem nova publicação após commit incerto. 16/16 cenários focados Chromium; 575/575 integral em 145 arquivos, sem falha/skips/cancelamento, npm audit 0/0, frontend + sidecar HTTP/UI/MCP smoke aprovado. Release SHA256 4871f21fd5614fe26cf064fcdd61c65304c43b9faec66e2b792e08e8601022e0; artefato SHA256 9b93571dc7de9e8319dfb3e9a4d920514400c22dd46cd55a28bf733f3c76ee57. Evidência em C:/Users/Projeto3/AppData/Local/Desapega-QA-W8-f861a790405a4e718d9591ceed07c6f1/qualification. W8.2 (concluir rascunho existente), W8.3 real ambas plataformas e C02 seguem pendentes. commercialProof=false.
