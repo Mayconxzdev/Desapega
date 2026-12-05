@@ -128,7 +128,7 @@ test('Real-UI 8-Persona — Desapega V1 simplificado (3 telas, chat-first, sem p
       const provider=ai.getByLabel('Provedor gratuito');
       assert.deepEqual(await provider.locator('option').allTextContents(),['OpenRouter','Cloudflare Workers AI','GroqCloud']);
       await provider.selectOption('groq');
-      assert.equal(await ai.getByRole('button',{name:'Conectar gratuitamente'}).isDisabled(),true);
+      assert.equal(await ai.getByRole('button',{name:'Guardar chave sem ativar'}).isDisabled(),true);
       await provider.selectOption('cloudflare');
       assert.equal(await ai.getByLabel('ID da conta Cloudflare').isVisible(),true);
       assert.equal(await ai.getByRole('button',{name:'Conectar gratuitamente'}).isDisabled(),true);

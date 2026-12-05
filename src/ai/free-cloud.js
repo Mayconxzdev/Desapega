@@ -7,6 +7,7 @@ import {cloudAccountId,cloudInferenceRequest,inspectCloudProvider} from './cloud
 export const FREE_CLOUD_MODEL = PROVIDER_CONNECT.model;
 const SELECTION='ai.freeCloud.provider';
 const keyFor=provider=>'ai.freeCloud.'+provider.id+'.key';
+const pendingKeyFor=provider=>'ai.freeCloud.'+provider.id+'.pending';
 const ledgerFor=provider=>provider.id==='openrouter'?'ai.freeCloud.ledger':'ai.freeCloud.'+provider.id+'.ledger';
 const healthFor=provider=>provider.id==='openrouter'?'ai.freeCloud.health':'ai.freeCloud.'+provider.id+'.health';
 const MAX_DAILY = 45;
@@ -31,6 +32,7 @@ export class FreeCloudGateway {
   }
   #forget(provider){
     this.store.deleteSetting(keyFor(provider));
+    this.store.deleteSetting(pendingKeyFor(provider));
     this.store.deleteSetting(healthFor(provider));
   }
   configure(rawKey,{provider:id,accountId=null}={}) {
@@ -72,6 +74,7 @@ export class FreeCloudGateway {
     const now=this.clock();
     return {configured: Boolean(this.store?.getSetting(keyFor(provider),null)), provider:provider.id,model:provider.model,providers:FREE_CLOUD_PROVIDERS,
       connectedProviders:FREE_CLOUD_PROVIDERS.filter(item=>Boolean(this.store?.getSetting(keyFor(item),null))).map(item=>item.id),
+      pendingProviders:FREE_CLOUD_PROVIDERS.filter(item=>Boolean(this.store?.getSetting(pendingKeyFor(item),null))).map(item=>item.id),
       dailyRequests: raw.day===utcDay(now)?raw.count:0, dailyLimit:MAX_DAILY,
       cooldownUntil: Number(raw.cooldownUntil)||0, health:this.store?.getSetting(healthFor(provider),null)??null};
   }
@@ -97,8 +100,15 @@ export class FreeCloudGateway {
     if(provider.requiresAccountId&&!cloudId)return {state:'invalid_account'};
     const timeout=AbortSignal.timeout(8000);
     const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
+    const currentGeneration=this.generation;
     const check=await inspectCloudProvider(provider,{key,accountId:cloudId},{fetcher:this.fetcher,signal:requestSignal});
-    if(requestSignal.aborted)return {state:'unavailable'};
+    if(requestSignal.aborted||this.generation!==currentGeneration)return {state:'unavailable'};
+    if(provider.id==='groq' && check.state==='free_plan_unverified'){
+      // Guardar apenas como credencial PENDENTE. O router nunca usa esta chave para inferir.
+      const encrypted=encryptSecret(key,{dataDir:this.dataDir});
+      this.store.setSetting(pendingKeyFor(provider),encrypted);
+      return {state:'stored_pending_verification'};
+    }
     if(!['eligible','quota_exhausted'].includes(check.state))return check;
     this.configure(key,{provider:id,accountId:cloudId});
     return this.#health(provider,check.state,check.remaining===undefined?{}:{remaining:check.remaining});
@@ -192,7 +202,17 @@ export class FreeCloudGateway {
         signal:requestSignal,
         body:JSON.stringify(inference.body)});
       if(!stillCurrent()||!mayDispatch())return null;
-      if(!res.ok){ if(res.status===429)this.#cooldown(provider,60000);else if([401,402,403].includes(res.status))this.#cooldown(provider,3600000);else if(res.status>=500)this.#cooldown(provider,15000);return null; }
+      if(!res.ok){
+        const statusCode=res.status;
+        const reason=statusCode===429?'rate_limited':
+          statusCode===401||statusCode===403?'provider_authorization':statusCode===402?'billing_rejected':
+          statusCode>=500?'provider_unavailable':'provider_http_error';
+        this.#health(provider,reason,{statusCode});
+        if(statusCode===429)this.#cooldown(provider,60000);
+        else if([401,402,403].includes(statusCode))this.#cooldown(provider,3600000);
+        else if(statusCode>=500)this.#cooldown(provider,15000);
+        return null;
+      }
       const body=await res.json();
       if(!stillCurrent()||!mayDispatch())return null;
       if(provider.id==='openrouter'&&body?.usage?.cost!==0){
@@ -206,6 +226,9 @@ export class FreeCloudGateway {
       this.#health(provider,'inference_ok',check.remaining===undefined?{}:{remaining:Math.max(0,check.remaining-1)});
       if(cacheId&&text!=='unknown')this.#cachePut(cacheId,text);
       return {provider:'free-cloud',cloudProvider:provider.id,model:provider.model,text,fallback:false};
-    } catch { return null; }
+    } catch {
+      if(stillCurrent())this.#health(provider,signal?.aborted?'request_cancelled':'network_error');
+      return null;
+    }
   }
 }

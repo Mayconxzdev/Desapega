@@ -26,13 +26,13 @@ test('badSession snapshots every encrypted WhatsApp auth row without decrypting 
   assert.equal(store.listAudit(5).some(item=>item.action==='whatsapp.credentials_snapshot_saved'),true);
 });
 
-test('WhatsApp badSession repair requires explicit confirmation and a verified backup before clearing auth', async t => {
+test('WhatsApp recovery supports a saved stale disconnected session with unknown error after verified backup and confirmation', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(),'desapega-wa-repair-'));
   const order = [];
   const whatsapp = {
     status:'error',
     onMessage:()=>()=>{},
-    getStatus:()=>({status:whatsapp.status,disconnectReason:'badSession',lastError:'badSession'}),
+    getStatus:()=>({status:whatsapp.status,disconnectReason:'unknown',lastError:'Conexão interrompida'}),
     hasSavedSession:()=>true,
     preserveAuthForRepair:()=>{order.push('preserve-auth');return true;},
     disconnect:async options=>{assert.equal(options.clearAuth,true);order.push('clear-auth');whatsapp.status='disconnected';return whatsapp.getStatus();},

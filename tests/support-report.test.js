@@ -22,7 +22,7 @@ function fixture() {
     accounts:[{platform:'olx',status:'connected',hasSession:true,accountLabel:'private@example.com',phone:'5511999999999'}],
     whatsapp:{status:'error',disconnectReason:'badSession',phone:'5511999999999',lastError:'badSession Authorization: very-secret'},
     telegram:{enabled:true,running:true,allowedChatIds:['123456'],botToken:'123456:secret'},
-    ai:{commercialGateway:{provider:'free-cloud',degradation:'L3',freeCloud:{provider:'openrouter',health:{state:'eligible'},dailyRequests:3,dailyLimit:45,connectedProviders:['openrouter'],apiKey:'secret'}}},
+    ai:{freeCloud:{provider:'cloudflare',health:{state:'eligible'},dailyRequests:4,dailyLimit:45,connectedProviders:['cloudflare'],pendingProviders:['groq'],apiKey:'secret'},commercialGateway:{provider:'free-cloud',degradation:'L3',freeCloud:{provider:'openrouter',health:{state:'eligible'},dailyRequests:3,dailyLimit:45,connectedProviders:['openrouter'],apiKey:'secret'}}},
     extension:{connectedClients:1,activeClients:1,pendingCommands:2,clientId:'private-client',marketplaceTabs:[{url:'https://private.example/'}],
       nativeMessagingRegistrations:[{browser:'Brave',status:'registered_stale',supported:true,registered:true,manifestExists:false,manifestValid:false,managed:true,manifestPath:'private-path'}]},
     worker:{paused:false,running:true,jobs:[{id:'secret-job'}]},
@@ -43,6 +43,8 @@ test('support report keeps diagnostic codes and session health while excluding p
   assert.equal(report.accounts[0].sessionSaved, true);
   assert.equal(report.runtime.network.online, true);
   assert.equal(report.companion.activeClients, 1);
+  assert.equal(report.intelligence.freeCloudProvider,'cloudflare');
+  assert.deepEqual(report.intelligence.pendingFreeCloudProviders,['groq']);
   assert.equal(report.recentFailures[0].errorCode,'whatsapp_session_invalid');
   assert.equal(report.recentEvents[0].errorCode,'whatsapp_session_invalid');
   assert.deepEqual(report.companion.registrations,[{browser:'Brave',status:'registered_stale',supported:true,registered:true,manifestExists:false,manifestValid:false,managed:true}]);

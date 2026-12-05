@@ -2,6 +2,19 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
 
 const PORTAL = 'https://openrouter.ai/keys';
+const inferenceFailures={
+  classification_mismatch:'O modelo respondeu outra categoria; revise a classificação antes de liberar atendimento.',
+  invalid_model_response:'A resposta não seguiu o contrato de categoria do Desapega.',
+  cloud_degraded:'O roteador de IA está temporariamente degradado; nenhuma resposta comercial foi autorizada.',
+  cloud_fallback:'A solicitação usou fallback determinístico; veja conectividade, cotas e documentação do modelo.',
+  rate_limited:'A API confirmou limite de requisições. O Desapega aguardará a cota disponível.',
+  provider_authorization:'O provedor recusou a credencial ou a permissão do modelo.',
+  billing_rejected:'O provedor recusou por condições de faturamento. Nenhuma cobrança foi autorizada pelo Desapega.',
+  provider_unavailable:'Servidor do provedor temporariamente indisponível.',
+  provider_http_error:'O provedor retornou uma falha HTTP, sem resposta comercial válida.',
+  network_error:'A requisição falhou por rede, DNS ou timeout; confira a conexão.',
+  cost_unverified:'Não foi possível confirmar custo zero: IA bloqueada para evitar cobranças.',
+};
 const PROVIDERS = [
   { id:'openrouter', label:'OpenRouter', signup:PORTAL, regex:'^sk-or-v1-[A-Za-z0-9_-]{16,200}$', availability:'requires_free_tier' },
   { id:'cloudflare', label:'Cloudflare Workers AI', signup:'https://dash.cloudflare.com/profile/api-tokens',
@@ -15,6 +28,7 @@ const messages = {
   invalid_key:'Chave não reconhecida. Confira o valor copiado.',
   invalid_account:'Informe o ID da sua conta Cloudflare (32 caracteres hexadecimais).',
   free_plan_unverified:'Ainda não é possível comprovar o plano gratuito desta conta. Nenhuma chamada de inferência será feita.',
+  stored_pending_verification:'Chave validada e salva cifrada neste computador, aguardando comprovação do plano Free. O Desapega NÃO fará inferências nem gerará cobrança pelo Groq.' ,
   ineligible_account:'A conta não foi verificada como exclusivamente gratuita. Nenhuma inferência foi enviada.',
   quota_unknown:'Não foi possível verificar a cota gratuita. A IA permanece indisponível.',
   unavailable:'Não foi possível verificar o provedor. Confira a conexão.',
@@ -43,7 +57,7 @@ export function FreeCloudConnect({onChange}) {
   const cloudInfo=s=>s.freeCloud?{...s.freeCloud,providerHealth:s.commercialGateway?.health}:null;
   const options=status?.providers?.length ? status.providers : PROVIDERS;
   const selected=options.find(item=>item.id===provider)??options[0];
-  const canConnect=selected && selected.availability!=='free_plan_unverified';
+  const canConnect=Boolean(selected);
   const accountReady=!selected?.requiresAccountId || /^[a-f0-9]{32}$/i.test(accountId.trim());
   const isOpenRouter=selected?.id==='openrouter';
   const active=status?.configured && status.provider===provider;
@@ -90,7 +104,7 @@ export function FreeCloudConnect({onChange}) {
     setBusy(true);setNotice('');
     try {
       const result=await action();
-      setNotice(messages[result.state]||'Configuração atualizada.');
+      setNotice((messages[result.state]||'Configuração atualizada.')+(result.reasonCode?' '+(inferenceFailures[result.reasonCode]||'Não foi possível verificar a inferência.') :''));
       await refresh();
     }catch{
       setNotice('Não foi possível concluir. Confira a conexão e tente novamente.');
@@ -143,9 +157,9 @@ export function FreeCloudConnect({onChange}) {
         {options.map(item=><option value={item.id} key={item.id}>{item.label}</option>)}
       </select>
     </label>
-    <p className="muted">{canConnect
+    <p className="muted">{selected?.availability!=='free_plan_unverified'
       ? 'Antes de ativar, o Desapega valida a chave, o plano e a cota disponível. Nunca converte automaticamente para plano pago.'
-      : 'Este provedor tem modalidade gratuita, mas a API ainda não comprova que sua conta está no plano gratuito. A conexão fica desabilitada para evitar cobrança.'}</p>
+      : 'Este provedor tem modalidade gratuita, mas a API não comprova a modalidade da sua conta. Você pode salvar a chave cifrada neste computador, porém o Groq ficará INATIVO até haver comprovação do plano Free para impedir cobranças.'}</p>
     <button className="btn" type="button" onClick={openPortal}>Abrir página do {selected?.label??'provedor'}</button>
     <label className="field">Chave de conexão
       <input className="input" type="password" value={key} autoComplete="off" spellCheck={false}
@@ -167,11 +181,11 @@ export function FreeCloudConnect({onChange}) {
       <button type="button" className="btn btn-primary"
         disabled={busy||authorizing||!consent||!key.trim()||!canConnect||!accountReady}
         onClick={()=>run(()=>api.connectFreeCloud(key.trim(),consent,{provider:selected.id,
-          ...(selected.requiresAccountId?{accountId:accountId.trim()}: {})}))}>Conectar gratuitamente</button>
+          ...(selected.requiresAccountId?{accountId:accountId.trim()}: {})}))}>{selected.availability==='free_plan_unverified'?'Guardar chave sem ativar':'Conectar gratuitamente'}</button>
       <button type="button" className="btn" disabled={busy||authorizing||!active}
         onClick={()=>run(()=>api.testFreeCloud())}>Testar resposta</button>
-      <button type="button" className="btn" disabled={busy||authorizing||!status?.configured}
-        onClick={()=>run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}>Desconectar todas as IAs</button>
+      <button type="button" className="btn" disabled={busy||authorizing||!(status?.connectedProviders?.length||status?.pendingProviders?.length)}
+        onClick={()=>run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}>Apagar todas as chaves de IA</button>
     </div>
     {authUrl&&<div className="muted" style={{overflowWrap:'anywhere'}}>
       Link de autorização para a tentativa atual: {authUrl}
@@ -179,11 +193,12 @@ export function FreeCloudConnect({onChange}) {
     {status&&<div className="muted" role="status">
       {status.configured?'Principal: '+status.provider:'Sem conexão'}
       {status.connectedProviders?.length>1?' · '+status.connectedProviders.length+' provedores gratuitos conectados com recuperação automática':''}
+      {status.pendingProviders?.includes('groq')?' · Groq: chave guardada, inferência BLOQUEADA até verificar plano Free':''}
       {' · '+(status.dailyRequests??0)+'/'+(status.dailyLimit??45)+' chamadas locais hoje'}
       {Number.isInteger(status.health?.remaining)?' · '+status.health.remaining+' restantes informadas pelo provedor':''}
     </div>}
     {status?.providerHealth?.disabled&&<div role="status">Conexão pausada após {status.providerHealth.failures} falhas. Nova tentativa disponível às {new Date(status.providerHealth.retryAt).toLocaleTimeString('pt-BR')}.</div>}
     {notice&&<div role="status">{notice}</div>}
-    <small className="muted">Você pode conectar mais de um provedor gratuito; o último conectado é principal e os anteriores ficam como alternativas. Desconectar apaga todas as conexões. Cotas e modelos podem mudar. Sem confirmação do custo zero, o Desapega usa regras locais. Não há cobrança automática.</small>
+    <small className="muted">As chaves são guardadas cifradas somente neste computador, não entram no código-fonte/GitHub e continuam salvas após fechar o app. Você pode conectar mais de um provedor gratuito; o último conectado é principal e os anteriores ficam como alternativas. Desconectar apaga todas as conexões e chaves pendentes. Cotas e modelos podem mudar. Sem confirmação do custo zero, o Desapega usa regras locais. Não há cobrança automática.</small>
   </section>;
 }

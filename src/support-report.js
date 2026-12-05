@@ -48,6 +48,7 @@ export function buildSupportReport({
     whatsapp: {
       status: String(whatsapp?.status || 'disconnected'),
       sessionProblem: errorCode(whatsapp?.lastError) === 'whatsapp_session_invalid',
+      repairableSession: whatsapp?.canRepairSession===true,
       disconnectReason: String(whatsapp?.disconnectReason || '').slice(0, 48) || null,
       lastErrorCode: errorCode(whatsapp?.lastError),
     },
@@ -59,7 +60,8 @@ export function buildSupportReport({
     },
   };
   const aiStatus = ai?.commercialGateway ?? {};
-  const cloud = aiStatus?.freeCloud ?? {};
+  // O endpoint /api/ai/status coloca freeCloud no nível raiz; preservar suporte a fixtures antigas.
+  const cloud = ai?.freeCloud ?? aiStatus?.freeCloud ?? {};
   const workerStatus = worker || {};
   const supervisorStatus = supervisor || {};
   const diagnosticsChecks = (Array.isArray(diagnostics?.checks) ? diagnostics.checks : []).map(check => ({
@@ -132,6 +134,10 @@ export function buildSupportReport({
       connectedFreeCloudProviders: Array.isArray(cloud?.connectedProviders)
         ? cloud.connectedProviders.map(item => String(item).slice(0, 32))
         : [],
+      pendingFreeCloudProviders: Array.isArray(cloud?.pendingProviders)
+        ? cloud.pendingProviders.map(item => String(item).slice(0, 32))
+        : [],
+
     },
     companion: {
       connectedClients: Number.isSafeInteger(extension?.connectedClients) ? extension.connectedClients : 0,

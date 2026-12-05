@@ -156,6 +156,13 @@ function BrowserCompanionStatus() {
   const [extensionId,setExtensionId] = useState('');
   const [registrationMessage,setRegistrationMessage] = useState('');
   const [registrationError,setRegistrationError] = useState('');
+  const [probe,setProbe] = useState(null);
+  async function probeTabs(){
+    setLoading(true);setProbe(null);
+    try{setProbe(await api.probeExtension());setState(await api.getExtensionStatus());}
+    catch{setProbe({error:true});}
+    finally{setLoading(false);}
+  }
   async function check() {
     setLoading(true);
     try { setState(await api.getExtensionStatus()); }
@@ -182,7 +189,7 @@ function BrowserCompanionStatus() {
   return <details className="card disclosure">
     <summary>Usar meu navegador habitual (Brave, Chrome ou Edge)</summary>
     <div className="stack disclosure-body">
-      <p className="muted">Você pode manter sua conta aberta no navegador que já utiliza. A extensão Desapega Companion conecta o navegador ao aplicativo, sem copiar senhas, cookies nem todo o seu perfil.</p>
+      <p className="muted">Você pode manter sua conta aberta no navegador que já utiliza. A extensão Desapega Companion conecta o navegador ao aplicativo, sem copiar senhas, cookies nem todo o seu perfil. <strong>Não precisa registrar novamente o ID se a conexão está ativa.</strong> Para continuar observando abas, o navegador precisa permanecer aberto. A extensão não inicia o navegador quando o Windows está fechado ou suspenso.</p>
       <p role="status">{state?.connected
         ? 'Extensão comunicando com o Desapega. Isso ainda não comprova que a conta está autenticada ou que publicar e responder estejam liberados.'
         : 'Extensão não detectada. A conta do navegador não é automaticamente conectada ao Desapega.'}</p>
@@ -193,9 +200,16 @@ function BrowserCompanionStatus() {
         <span>{item.browser}: {item.status==='inspection_failed'?'não foi possível verificar':item.status==='registered_valid'?'host registrado':item.status==='registered_stale'?'registro antigo sem manifesto válido':item.status==='not_registered'?'não registrado':'indisponível neste Windows'}</span>
       </li>)}</ul>}
       {tabs.length>0&&<p className="muted">Abas compatíveis observadas: {tabs.length}. O acesso à área dos seus anúncios ainda precisa ser verificado.</p>}
-      <button type="button" className="btn btn-sm" onClick={check} disabled={loading}>
-        {loading?'Verificando…':'Verificar conexão da extensão'}
-      </button>
+      <div className="row">
+        <button type="button" className="btn btn-sm" onClick={check} disabled={loading}>
+          {loading?'Verificando…':'Verificar conexão da extensão'}
+        </button>
+        <button type="button" className="btn btn-sm" onClick={probeTabs} disabled={loading||!state?.connected}>Testar acesso às abas (somente leitura)</button>
+      </div>
+      {probe?.error&&<p className="muted" role="status">O teste de comunicação falhou; consulte o relatório de suporte.</p>}
+      {probe?.checks?.map(item=><p key={item.platform} className="muted" role="status">
+        {item.platform==='olx'?'OLX':'Facebook'}: {item.state==='page_observable'?'Extensão respondeu, '+item.fieldCount+' campos observados (NÃO comprova login nem anúncio)':item.state==='external_restriction'?'Site impôs restrição':'Extensão não conseguiu ler a aba autorizada'}.
+      </p>)}
       <div className="stack">
         <p className="muted">Para autorizar o navegador: abra a página de extensões, ative o modo desenvolvedor, carregue a pasta Desapega Companion abaixo e copie o ID mostrado pelo navegador. Cole o ID aqui para o Desapega registrar o host. Depois abra a OLX ou o Marketplace e verifique a conexão. A autorização afeta só o navegador escolhido.</p>
         {state?.extensionDir&&<code style={{overflowWrap:'anywhere'}}>{state.extensionDir}</code>}

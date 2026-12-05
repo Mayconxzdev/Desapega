@@ -550,6 +550,7 @@ export class WhatsAppChannel extends WhatsAppProvider {
       baileysVersion: BAILEYS_PINNED_PACKAGE_VERSION,
       status: this.status,
       connected: this.status === 'connected',
+      canRepairSession: ['error','disconnected','logged_out'].includes(this.status) && this.hasSavedSession(),
       qrCodeDataUrl: this.qrCodeDataUrl,
       qrExpiresAt: this.qrExpiresAt,
       qrGeneratedAt: this.qrGeneratedAt,

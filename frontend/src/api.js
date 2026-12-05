@@ -43,6 +43,7 @@ export const api = {
 
   // Diagnóstico, Provisionamento e Setup Inicial
   getDiagnostics: () => request('/api/diagnostics'),
+  probeExtension: () => request('/api/extension/probe', {method:'POST',body:'{}'}),
   runDiagnostics: () => request('/api/diagnostics/run', { method: 'POST', body: '{}' }),
   createSupportReport: () => request('/api/diagnostics/support-report', { method: 'POST', body: '{}' }),
   getProvisionStatus: () => request('/api/provision/status'),

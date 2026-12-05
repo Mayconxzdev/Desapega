@@ -55,8 +55,8 @@ test('the connection field sends a pasted key only after consent',async t=>{
   assert.equal(await section.getByLabel('ID da conta Cloudflare').isVisible(),true);
   assert.equal(await section.getByRole('button',{name:'Conectar gratuitamente'}).isDisabled(),true);
   await providerSelect.selectOption('groq');
-  assert.equal(await section.getByText('a API ainda não comprova',{exact:false}).isVisible(),true);
-  assert.equal(await section.getByRole('button',{name:'Conectar gratuitamente'}).isDisabled(),true);
+  assert.equal(await section.getByText('chave cifrada neste computador',{exact:false}).isVisible(),true);
+  assert.equal(await section.getByRole('button',{name:'Guardar chave sem ativar'}).isDisabled(),true);
   await providerSelect.selectOption('openrouter');
   const input=section.getByLabel('Chave de conexão');
   const paste=value=>input.evaluate((field,text)=>{

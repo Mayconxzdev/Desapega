@@ -439,13 +439,13 @@ export async function runDiagnostics({
     },
     {
       id: 'local_ai',
-      name: 'IA Local (Ollama / LM Studio)',
-      status: ollama.available || lmstudio.available ? 'pronto' : 'homologacao_real',
+      name: 'IA Local (opcional — não precisa instalar)',
+      status: 'pronto',
       detail: ollama.available
         ? `Ollama ativo (${ollama.models.length} modelos)`
         : lmstudio.available
           ? `LM Studio ativo (${lmstudio.models.length} modelos)`
-          : 'Nenhum servidor local detectado (modo determinístico ou nuvem disponível)',
+          : 'IA local dispensada: o Desapega utiliza regras determinísticas ou IA gratuita na nuvem; não bloqueia a preparação',
     },
     {
       id: 'live_publishing_gate',

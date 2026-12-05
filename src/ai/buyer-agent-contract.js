@@ -15,8 +15,14 @@ export function buyerClassificationMessages(value){
  return [{role:'system',content:BUYER_CLASSIFICATION_PROMPT},{role:'user',content:text}];
 }
 export function parseBuyerCategory(value){
- if(typeof value!=='string')return null;
- const category=value.trim().toLowerCase();
+ if(typeof value!=='string'||value.length>160)return null;
+ let category=value.trim().toLowerCase();
+ // Aceita apenas invólucros comuns de formatação, nunca explicações ou comandos.
+ const fenced=category.match(/^```(?:text)?\s*\n?([a-z]+)\s*```$/);
+ if(fenced)category=fenced[1];
+ const quoted=category.match(/^(["'`])([a-z]+)\1\.?$/);
+ if(quoted)category=quoted[2];
+ if(/^[a-z]+\.$/.test(category))category=category.slice(0,-1);
  return BUYER_CATEGORIES.includes(category)?category:null;
 }
 export function cloudClassificationRequest(messages){

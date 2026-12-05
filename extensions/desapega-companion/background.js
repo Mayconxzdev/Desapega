@@ -51,7 +51,8 @@ function connectNativeHost() {
       }
     });
     nativePort = port;
-    bridgeState.connected = true;
+    // Um port aberto ainda NÃO prova que o serviço local aceitou o handshake.
+    bridgeState.connected = false;
     bridgeState.transport = 'native_messaging';
     return port;
   } catch (err) {
@@ -136,6 +137,8 @@ async function handleHostMessage(message) {
   if (message.type === 'heartbeat_ack') {
     if (message.ok === true) {
       bridgeState.connected = true;
+      bridgeState.transport = 'native_messaging';
+      bridgeState.lastHeartbeatAt = new Date().toISOString();
       bridgeState.lastError = null;
       await processPendingServerCommands(message.server);
     } else {

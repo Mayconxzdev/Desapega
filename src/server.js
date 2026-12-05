@@ -1020,6 +1020,22 @@ export function createApplication(config = appConfig(), deps = {}) {
           const outcome=autonomy.promote(b.target,{ready:autonomyReady()});
           return json(res,outcome.ok?200:409,outcome);
         }
+        // Diagnóstico somente leitura em abas já autorizadas. Nunca comprova login ou publicação.
+        if (route === '/api/extension/probe') {
+          if (b && Object.keys(b).length !== 0) throw new HttpError('O teste da extensão não recebe comandos externos.', 400);
+          const checks = await Promise.all(['olx','facebook'].map(async platform => {
+            try {
+              const response = await extensionBridge.executeCommandAndWait(
+                { kind:'observe_fields', platform }, { platform, timeoutMs:6500 },
+              );
+              return { platform, state:response?.ok===true?'page_observable':'not_verified',
+                fieldCount:Number.isInteger(response?.observation?.count)?response.observation.count:null };
+            } catch (error) {
+              return {platform,state:error?.errorClass==='external_restriction'?'external_restriction':'not_reachable',fieldCount:null};
+            }
+          }));
+          return json(res,200,{checks,commercialProof:false});
+        }
         // Descoberta limitada a anúncios próprios de celulares, sem criar anúncio ou enviar mensagens.
         if (route === '/api/listings/discover') {
           if (b && Object.keys(b).length !== 0) throw new HttpError('A busca não aceita ações nem dados de terceiros.', 400);
@@ -1319,8 +1335,10 @@ export function createApplication(config = appConfig(), deps = {}) {
           if (current.status === 'connected' || current.status === 'connecting') {
             throw new HttpError('O WhatsApp está conectado ou conectando. O reparo foi interrompido.', 409);
           }
-          if (current.disconnectReason !== 'badSession' && !/bad.?mac/i.test(current.lastError || '')) {
-            throw new HttpError('O reparo só está disponível para uma sessão WhatsApp inválida.', 409);
+          // Uma sessão cifrada pode cair com "unknown"/"connectionClosed" após badSession.
+          // O titular solicitou reparo explícito, e o backup é verificado antes de apagar auth.
+          if (!['error','disconnected','logged_out'].includes(current.status)) {
+            throw new HttpError('O reparo só é permitido para uma conexão inativa.', 409);
           }
           if (!whatsapp.hasSavedSession?.()) throw new HttpError('Não há sessão antiga para reparar. Gere um QR Code normal.', 409);
           const backup = createBackup({store,dataDir:config.dataDir});

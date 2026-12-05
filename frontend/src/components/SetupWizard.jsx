@@ -1022,12 +1022,9 @@ export function SetupWizard({ onFinished, initialRules, initialStep = 'A' }) {
                       Ignorar por enquanto
                     </button>
                   </div>
-                  {waStatus?.disconnectReason === 'badSession' && <div className="alert alert-info" role="status">
-                    O WhatsApp recusou a sessão antiga. Seus produtos e anúncios entram no backup local; os dados de autenticação antigos ficam preservados em cópia cifrada antes do novo pareamento.
+                  {waStatus?.canRepairSession && <div className="alert alert-info" role="status">
+                    Há uma sessão anterior salva, mas o WhatsApp não está conectado. Se o QR não aparecer, use <strong>Backup e novo pareamento</strong> acima. O aplicativo faz o backup e preserva a autenticação cifrada antes de iniciar outra sessão. Será necessário escanear o novo QR no celular.
                   </div>}
-                  {waStatus?.disconnectReason === 'badSession' && <button className="btn" disabled={waBusy} onClick={handleWaRepair}>
-                    Backup e novo pareamento
-                  </button>}
 
                   {qrSrc && (
                     <div style={{ textAlign: 'center', padding: 8 }}>

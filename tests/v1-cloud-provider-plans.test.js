@@ -89,10 +89,15 @@ test('Groq checks the model without using chat before its free tier can be verif
     calls++;
     return json({data:[{id:'openai/gpt-oss-20b',active:true}]});
   });
-  assert.equal((await router.connectFreeCloud(groqKey,{provider:'groq'})).state,'free_plan_unverified');
+  assert.equal((await router.connectFreeCloud(groqKey,{provider:'groq'})).state,'stored_pending_verification');
   assert.equal(router.freeCloud.status().configured,false);
+  assert.deepEqual(router.freeCloud.status().pendingProviders,['groq']);
+  assert.equal(router.store.getSetting('ai.freeCloud.groq.pending')===groqKey,false,'Nunca persistir chave em claro.');
+  assert.equal(JSON.stringify(router.freeCloud.status()).includes(groqKey),false);
   assert.equal((await router.chat(buyerClassificationMessages('Ainda tem?'),{commercialModel:'desapega-triage'})).provider,'deterministic');
-  assert.equal(calls,1);
+  assert.equal(calls,1,'Não realizar inferência via Groq não atestado.');
+  await router.disconnectFreeCloud();
+  assert.deepEqual(router.freeCloud.status().pendingProviders,[]);
 });
 
 test('provedores gratuitos configurados cooperam sem cobrança, e desconectar revoga todos',async t=>{
@@ -128,4 +133,25 @@ test('provedores gratuitos configurados cooperam sem cobrança, e desconectar re
   const fallback=await router.chat(buyerClassificationMessages('tem disponibilidade?'),{commercialModel:'desapega-triage'});
   assert.equal(fallback.provider,'deterministic');
   assert.equal(requests.length,before);
+});
+
+test('falha HTTP de inferência gera código seguro e mantém o fallback determinístico',async t=>{
+ const key='sk-or-v1-'+'r'.repeat(32);
+ let attempted=0;
+ const router=fixture(t,async(url,request)=>{
+   if(url==='https://openrouter.ai/api/v1/key')return json({data:{is_free_tier:true,free_model_daily_requests:{remaining:5}}});
+   if(url==='https://openrouter.ai/api/v1/chat/completions'){attempted++;return {ok:false,status:429};}
+   assert.fail('Destino inesperado: '+url);
+ });
+ assert.equal((await router.connectFreeCloud(key,{provider:'openrouter'})).state,'eligible');
+ const result=await router.freeCloud.chat(buyerClassificationMessages('Ainda tem?'));
+ assert.equal(result,null);
+ assert.equal(router.freeCloud.status().health.state,'rate_limited');
+ assert.equal(router.freeCloud.status().health.statusCode,429);
+ assert.equal(attempted,1);
+ const retry=await router.freeCloud.chat(buyerClassificationMessages('Ainda tem?'));
+ assert.equal(retry,null);
+ assert.equal((await router.chat(buyerClassificationMessages('Ainda tem?'),{commercialModel:'desapega-triage'})).provider,'deterministic');
+ assert.equal(attempted,1);
+ assert.ok(!JSON.stringify(router.freeCloud.status()).includes(key),'Não retornar chave verdadeira no status');
 });

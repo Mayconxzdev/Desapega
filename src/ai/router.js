@@ -406,7 +406,14 @@ export class AiRouter {
     const cfg=this._loadConfig();
     if(!commercialCloudAllowed(cfg))return {state:'consent_required'};
     const result=await this.chat(buyerClassificationMessages('Ainda está disponível?'),{commercialModel:'desapega-triage',timeoutMs:12000});
-    return {state:['free-cloud','free-cloud-cache'].includes(result.provider)&&result.text==='availability'?'inference_ok':'not_verified',
+    const fromCloud=['free-cloud','free-cloud-cache'].includes(result.provider);
+    const verified=fromCloud&&result.text==='availability';
+    const health=this.freeCloud.status().health?.state;
+    const reasonCode=verified?null:fromCloud?'classification_mismatch':
+      health==='invalid_response'?'invalid_model_response':
+      ['rate_limited','provider_authorization','billing_rejected','provider_unavailable','provider_http_error','network_error','cost_unverified'].includes(health)?health:
+      this.commercialGateway.status(true)?.degradation==='L3'?'cloud_degraded':'cloud_fallback';
+    return {state:verified?'inference_ok':'not_verified',reasonCode,
       status:this.freeCloud.status(),commercial:this.commercialGateway.status(commercialCloudAllowed(this._loadConfig()))};
   }
 
