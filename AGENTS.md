@@ -2,7 +2,7 @@
 
 ## Documentação de referência
 
-**Antes de qualquer tarefa:** leia [Plano mestre e registro canônico](docs/DESAPEGA-V1-EXECUCAO.md), confira HEAD, reivindique um ID pendente e atualize o registro com evidência e checkpoint. Não reimplemente QA_OK/REAL_OK sem regressão demonstrada. O plano consolida prioridades atuais; segurança e contratos permanecem obrigatórios. Não crie outro backlog.
+**Antes de qualquer tarefa:** leia [Plano mestre e registro canônico](docs/DESAPEGA-V1-EXECUCAO.md) e, para instalação em outro Windows, [handoff do PC de casa](docs/v1/44-HANDOFF-PC-CASA.md); confira HEAD, reivindique um ID pendente e atualize o registro com evidência e checkpoint. Não reimplemente QA_OK/REAL_OK sem regressão demonstrada. O plano consolida prioridades atuais; segurança e contratos permanecem obrigatórios. Não crie outro backlog.
 
 1. Leia [docs/DESAPEGA.md](docs/DESAPEGA.md) (produto e arquitetura de referência).
 2. Leia [docs/CONTRATOS_E_ARQUITETURA.md](docs/CONTRATOS_E_ARQUITETURA.md), [docs/CATALOGO_TECNOLOGIAS.md](docs/CATALOGO_TECNOLOGIAS.md) e [docs/ROADMAP_E_HOMOLOGACAO.md](docs/ROADMAP_E_HOMOLOGACAO.md).

@@ -168,11 +168,77 @@ jobs:
         run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci
 
 
-      - name: Disponibilizar instalador para homologação
+      - name: Preparar kit verificável para PC de casa
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setups=@(Get-ChildItem src-tauri/target -Recurse -File -Filter '*.exe' | Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' })
+          if ($setups.Count -ne 1) { throw "Esperado um NSIS; encontrados $($setups.Count)" }
+          $short=$env:GITHUB_SHA.Substring(0,7)
+          $releaseName="Desapega-V1-CI-$short-candidate.exe"
+          $target=Join-Path (Get-Location) 'qa-home-release'
+          New-Item -ItemType Directory -Path $target -Force | Out-Null
+          $installer=Join-Path $target $releaseName
+          Copy-Item -LiteralPath $setups[0].FullName -Destination $installer
+          $sourceRelease=node --input-type=module -e "import {sourceReleaseId} from './src/autonomy/evidence.js';console.log(sourceReleaseId(process.cwd()))"
+          if ($LASTEXITCODE -ne 0 -or $sourceRelease -notmatch '^[a-f0-9]{64}$') { throw 'Fingerprint de código inválido' }
+          $signature=(Get-AuthenticodeSignature -LiteralPath $installer).Status.ToString()
+          if ($signature -notin @('Valid','NotSigned')) { throw 'Assinatura inválida' }
+          $config=Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $manifest=[ordered]@{
+            schema='desapega.ci-candidate.v1'
+            app='Desapega'
+            version=$config.version
+            architecture='windows-x64'
+            gitCommit=$env:GITHUB_SHA
+            sourceReleaseId=$sourceRelease
+            installer=$releaseName
+            installerBytes=(Get-Item $installer).Length
+            sha256=(Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+            authenticode=$signature
+            commercialProof=$false
+            autonomyA4=$false
+            ci=[ordered]@{
+              runId=$env:GITHUB_RUN_ID
+              sha=$env:GITHUB_SHA
+              prerequisite='test-and-sidecar success'
+              scope='CI tests and installer only; no real-account proof'
+            }
+          }
+          $manifestFile=Join-Path $target ($releaseName -replace '\.exe$','.manifest.json')
+          [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          Copy-Item releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Destination $target
+          @(
+            'DESAPEGA — KIT TECNICO PARA PC DE CASA'
+            '1. Confira o hash com Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect.'
+            '2. Clique duas vezes no instalador .exe depois de conferir o manifesto.'
+            '3. Abra Desapega, use o assistente A-G, entre nas contas e configure o canal vendedor.'
+            '4. Autorizacao nao equivale a publicacao real verificada.'
+            '5. Nao desative SmartScreen, antivirus ou autenticacao dos marketplaces.'
+            '6. Nao copie cookies, perfis ou sessoes de outro computador.'
+            '7. Protocolo C01-C06: docs/v1/44-HANDOFF-PC-CASA.md no repositorio.'
+            'Este candidato nao possui prova comercial; confira Authenticode no manifesto.'
+          ) | Set-Content (Join-Path $target 'LEIA-ME.txt') -Encoding utf8
+          & ./releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect -SkipNetwork -Manifest $manifestFile -Installer $installer
+          if (-not $?) { throw 'Verificador local do kit recusou o pacote' }
+          # Um arquivo adulterado, mesmo com o nome correto, deve ser recusado.
+          $corrupt=Join-Path $env:RUNNER_TEMP 'Desapega-corrupt-fixture'
+          New-Item -ItemType Directory -Path $corrupt -Force | Out-Null
+          $badExe=Join-Path $corrupt $releaseName
+          [IO.File]::WriteAllBytes($badExe,[byte[]](0x4d,0x5a,0x00,0x01))
+          $rejected=$false
+          try {
+            & ./releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect -SkipNetwork -Manifest $manifestFile -Installer $badExe | Out-Null
+          } catch { $rejected=$true }
+          if (-not $rejected) { throw 'Arquivo adulterado passou no verificador de instalação' }
+          "HOME_KIT_TAMPER_REJECTED=true"
+          "HOME_KIT_SHA256=$($manifest.sha256)"
+
+      - name: Disponibilizar kit técnico para homologação em casa
         uses: actions/upload-artifact@v4
         with:
           name: desapega-windows-candidate
-          path: src-tauri/target/**/bundle/nsis/*.exe
+          path: qa-home-release/
           if-no-files-found: error
 
   core-linux:

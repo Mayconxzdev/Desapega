@@ -30,4 +30,5 @@ Módulos OpenClaw, conexão OAuth e diagnóstico OmniRoute provenientes da branc
 - [W1: níveis de autonomia e qualificação](42-W1-AUTONOMIA.md)
 
 - [Instalação em outro PC e primeiro uso](43-PRIMEIRO-USO-OUTRO-PC.md)
+- [Entrega para PC de casa e handoff para agente local](44-HANDOFF-PC-CASA.md)
 - [Protocolo de homologação C01–C06/D01–D04](35-HOMOLOGACAO.md)

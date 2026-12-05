@@ -11,6 +11,10 @@ __pycache__/
 data/*
 !data/.gitkeep
 releases/*.exe
+releases/*.manifest.json
+releases/*.exe.integrity.json
+releases/*.exe.native.json
+qa-home-release/
 *.sqlite
 *.sqlite-*
 *.db

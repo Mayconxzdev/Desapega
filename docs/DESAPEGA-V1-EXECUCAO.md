@@ -1,6 +1,6 @@
 # DESAPEGA V1.0 — plano mestre de execução e continuidade
 
-**Data:** 04/12/2026. **Baseline verificada:** `fa30bed87c6cc3bbcb801453426b3a7589aab087`, branch `desapega-nuvem`. Repositório: https://github.com/Mayconxzdev/Desapega. Workspace: `C:\Users\Projeto3\Desktop\MIND\desapega-v1-qa`.
+**Atualização:** 05/12/2026. **Baseline técnica verificada:** `f00d3594b3387e9e754b5de3cf45b02148bb0e28`, branch `desapega-nuvem`, 609/609 testes, npm audit produção 0/0. O guia do PC de casa e a evidência de NSIS estão em [Handoff PC de casa](v1/44-HANDOFF-PC-CASA.md). Repositório: https://github.com/Mayconxzdev/Desapega. Workspace: `C:\Users\Projeto3\Desktop\MIND\desapega-v1-qa`.
 
 Este é o plano único de execução, consolidando decisões do proprietário, missão W1–W12, pesquisas browser-first e simplificação cloud-first. Não é declaração de entrega comercial. Leia também [produto](DESAPEGA.md), [contratos](CONTRATOS_E_ARQUITETURA.md), [roadmap](ROADMAP_E_HOMOLOGACAO.md), [segurança](../SECURITY.md) e [evidências](../IMPLEMENTATION_STATUS.md). Em divergência de tecnologia/prioridade, prevalece a direção atual deste plano; os invariantes de segurança, autorização e integridade continuam obrigatórios. Atualize referências antigas ao alterar capacidades; não replique este plano.
 
@@ -111,9 +111,9 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W6+.1 | [ ] PENDENTE | Multiconexão e rotas gratuitas comprovadas | W6 OpenRouter somente |
 | W6+.2 | [ ] PARCIAL | Voz WhatsApp/Telegram com Groq opcional consentido e cotas locais; 19/19 focal, sem transcrição real confirmada | 7aef9a6 |
 | W6+.3 | [ ] PARCIAL | OmniRoute opcional com rota real zero custo ou dispensar | standalone/smoke W5 |
-| W12.1 | [ ] PARCIAL | Sete métricas com denominador, sem amostra=null e UI recolhida; 10/10 focal, suite final em curso | 23fe548 |
-| W12.2 | [ ] EM_EXECUCAO | Setup leve + CTA de autorização na etapa G; NSIS hash/extração e smoke físico isolado | ChatGPT; d3feb4b; QA da revisão em andamento, sem prova em segundo PC |
-| W12.3 | [ ] PARCIAL | PR #15 aberta para main; origin/desapega-nuvem em 23fe548, CI ainda executando, sem merge | https://github.com/Mayconxzdev/Desapega/pull/15 |
+| W12.1 | [x] QA_OK | Sete métricas com denominador e sem sucesso vazio; 609/609 regressão, ainda sem amostra comercial real | 23fe548, f00d359; commercialProof=false |
+| W12.2 | [x] QA_OK | Setup A–G e ativação expressa; NSIS 42.261.386B NotSigned, 2630/2630 hashes, UI nativa isolada, 609/609 e manifesto técnico; D01/D02 ainda exigem PC de casa | f00d359; SHA256 27FC9864B387C7EAA1783F205B4AD08305BF341C7182F70E80581CC54223DCE7 |
+| W12.3 | [ ] PARCIAL | PR #15 com base CI f00d359 4/4 verde; novo workflow gera kit com manifesto e verificador, aguarda CI da revisão do workflow e integração sem perder trabalhos locais | https://github.com/Mayconxzdev/Desapega/pull/15 |
 | C01 | [ ] PENDENTE | Entrada real WhatsApp/Telegram, mídia | fixtures |
 | C02 | [ ] PENDENTE | Dois anúncios genuínos e verificados | FB histórico |
 | C03 | [ ] PENDENTE | Inbox/resposta real em ambas | Chromium interceptado |
@@ -121,9 +121,9 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | C05 | [ ] PENDENTE | Editar/encerrar ambas com readback | QA |
 | C06 | [ ] PENDENTE | Venda real confirmada e encerrada | W3 QA |
 | D01 | [ ] PENDENTE | Instalação limpa em PC destino, login/QR | histórico parcial |
-| D02 | [ ] PENDENTE | NSIS final, hash, upgrade/uninstall | antigo setup |
+| D02 | [ ] PARCIAL | NSIS, hash, extração e UIA física no SERVIDOR aprovados; upgrade/uninstall e preservação de dados em outro Windows ainda pendentes | f00d359; NotSigned |
 | D03 | [ ] PENDENTE | Inferência real gratuita, L3 sem chave/Ollama | W5/W6 QA |
-| D04 | [ ] PARCIAL | Suite integral anterior 597/599; cenário persona e guard corrigidos e 19/19 focal; nova suite 23fe548 em curso | QA Final 40a382... |
+| D04 | [x] QA_OK | Homologação técnica 609/609 em 154 arquivos, zero falhas/skips, npm audit produção 0/0; CI Windows/Linux/OpenClaw/build verdes; D01/02 e C01–C06 reais pendentes | f00d359; fonte 741f7fe647fc769bb97c118615fc4a57b91704357f95859d0ab2479c963a2480 |
 | A4 | [ ] PENDENTE | 72h reais, gates e amostra comercial | nunca fixture |
 
 Formato de transição: ID | estado anterior → novo | agente | UTC | base/commit | arquivos | teste/comando n/n + falhas/skips | tipo de prova | artefato e SHA256 | risco | próximo ID | lease liberado. Subitem novo só por lacuna independente comprovada, sem renumerar. Não marcar feito por mera instalação de biblioteca.
