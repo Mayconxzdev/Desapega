@@ -53,6 +53,15 @@ try {
   try{
     node scripts/smoke-v1-consolidation.mjs $bundle.DirectoryName
     if($LASTEXITCODE -ne 0){throw 'Smoke do pacote extraido falhou.'}
+    $savedNativeRoot=$env:DESAPEGA_NATIVE_TEST_SIDECAR
+    try{
+      $env:DESAPEGA_NATIVE_TEST_SIDECAR=$bundle.DirectoryName
+      node --test tests/companion-native-launcher.test.js
+      if($LASTEXITCODE -ne 0){throw 'Host Native Messaging empacotado falhou no protocolo binário.'}
+    }finally{
+      if($null -eq $savedNativeRoot){Remove-Item Env:DESAPEGA_NATIVE_TEST_SIDECAR -ErrorAction SilentlyContinue}
+      else{$env:DESAPEGA_NATIVE_TEST_SIDECAR=$savedNativeRoot}
+    }
   }finally{Pop-Location}
   $item=Get-Item -LiteralPath $exe
   $report=[PSCustomObject]@{

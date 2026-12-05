@@ -23,7 +23,8 @@ No GitHub, abra Actions → Desapega Hybrid CI → última execução bem-sucedi
 3. Desapega-Verificar-e-Instalar-PC-Casa.ps1 (inspeção e instalação assistida);
 4. LEIA-ME.txt (guia curto);
 5. 44-HANDOFF-PC-CASA.md (este protocolo completo, também offline dentro do kit);
-6. home-agent-prepare.ps1 (assistente de sincronização e download, quando houver Git e gh CLI no PC do agente).
+6. home-agent-prepare.ps1 (assistente de sincronização e download, quando houver Git e gh CLI no PC do agente);
+7. Desapega-Ativar-Companion.ps1 (assistente opcional para registrar host Native Messaging por navegador com ID real, só após instalação do app e da extensão).
 
 Alternativa no SERVIDOR: os arquivos EXE, manifesto técnico, relatórios de integridade e smoke físico e ZIP histórico já existem em releases/. Não inclua segredos, bancos, sessões, uploads ou dados pessoais no ZIP de distribuição.
 
@@ -52,7 +53,7 @@ Se houver modificações não commitadas, pare esse switch, preserve-as e use ou
     .\scripts\home-agent-prepare.ps1 -Action sync
     .\scripts\home-agent-prepare.ps1 -Action download
 
-O modo `sync` só usa fast-forward e rejeita alterações locais; não apaga, faz force-push ou rebase. O modo `download` precisa do GitHub CLI (`gh`) conectado à conta do proprietário, escolhe apenas CI `success` cujo SHA coincide exatamente com a branch, baixa um kit numa pasta exclusiva, confronta o verificador do artefato com o código rastreado e valida EXE/manifesto antes de qualquer instalação. Se `gh` não estiver disponível, abra o artefato Actions manualmente. Para instalar explicitamente pelo agente: `-Action install -PackageDir <pasta-do-kit>`; se houver banco preexistente, interrompa, faça backup pelo app e solicite consentimento antes de `-AllowExistingDataUpgrade`. Não deixe o próprio script concluir um login externo, pagar um serviço ou confirmar venda. Depois de qualquer merge na main, confira que origin/main contém o HEAD da evolução antes de adotá-la. Nunca usar reset --hard ou rebase para forçar atualização.
+O modo `sync` só usa fast-forward e rejeita alterações **em arquivos rastreados**; preserva pastas não rastreadas como `.serena`, e o próprio Git recusa conflitos de nomes. Não apaga, faz force-push ou rebase. O modo `download` precisa do GitHub CLI (`gh`) conectado à conta do proprietário, escolhe apenas CI `success` cujo SHA coincide exatamente com a branch, baixa um kit numa pasta exclusiva, confronta o verificador do artefato com o código rastreado e valida EXE/manifesto antes de qualquer instalação. Se `gh` não estiver disponível, abra o artefato Actions manualmente. Para instalar explicitamente pelo agente: `-Action install -PackageDir <pasta-do-kit>`; se houver banco preexistente, interrompa, faça backup pelo app e solicite consentimento antes de `-AllowExistingDataUpgrade`. Não deixe o próprio script concluir um login externo, pagar um serviço ou confirmar venda. Depois de qualquer merge na main, confira que origin/main contém o HEAD da evolução antes de adotá-la. Nunca usar reset --hard ou rebase para forçar atualização.
 
 No PC de casa sem Git, extrair o artefato e clicar duas vezes no EXE é o caminho mais simples. O script permite uma inspeção prévia:
 
@@ -113,5 +114,9 @@ Relatório final do agente: por gate, PASS/FAIL/BLOCKED/NOT_RUN, data, máquina,
 - NotSigned: confira hash e origem, não desative SmartScreen ou antivírus.
 - Porta 4177 ocupada: identificar app/processo dono; fechar pelo caminho legítimo, não matar terceiros.
 - Upgrade: backup pelo app, nunca copiar SQLite a quente nem migrar cookies de outro Windows.
+
+### Companion opcional — configuração legítima para Chrome, Edge ou Brave
+
+O instalador contém o Companion MV3 e o script do host, **mas não inscreve a extensão automaticamente nem garante permissão de marketplace**. No PC de casa, o titular deve permitir o carregamento da extensão. O agente pode executar `./Desapega-Ativar-Companion.ps1 -Action inspect -Browser Brave` a partir do kit, e ler o `companionFolder` retornado. Em `brave://extensions` (ou `chrome://extensions` / `edge://extensions`), ativar modo de desenvolvedor, escolher **Carregar sem compactação**, selecionar exatamente a pasta mostrada pelo inspect e copiar o ID de 32 letras da extensão. Só então executar `./Desapega-Ativar-Companion.ps1 -Action register -Browser Brave -ExtensionId <ID_REAL>` com autorização do titular. O script cria manifesto limitado ao ID indicado, escreve apenas a chave HKCU específica do navegador e não acessa sessão/cookies. `-WhatIf` faz prévia, `-Action unregister` desfaz essa inscrição sem afetar outros navegadores. Testar o popup/heartbeat em uma aba de marketplace autorizada e o status no aplicativo. `register` bem-sucedido **não é heartbeat**, nem habilitação de publicação comprovada; em caso de falha use o fluxo Playwright autorizado. Fonte técnica: https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging e https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging.
 
 **Limite explícito:** o kit e a suíte demonstram engenharia técnica. A prova de autonomia em OLX/Facebook depende de instalação em casa, sessões do titular, produto genuíno e observações externas reais.

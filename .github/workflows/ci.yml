@@ -113,6 +113,12 @@ jobs:
           node scripts/test-phase1.mjs --full 2>&1 | Tee-Object -FilePath qa-ci/tests.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Validar registro HKCU Native Messaging em usuário isolado de CI
+        shell: pwsh
+        run: |
+          & ./scripts/qa-companion-registry.ps1 2>&1 | Tee-Object -FilePath qa-ci/companion-native-hkcu.log
+          if (-not $?) { throw 'Host Native Messaging não passou no teste de registro e remoção.' }
+
       - name: Compilar sidecar
         shell: pwsh
         run: |
@@ -223,6 +229,7 @@ jobs:
           [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
           Copy-Item releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Destination $target
           Copy-Item scripts/home-agent-prepare.ps1 -Destination $target
+          Copy-Item releases/Desapega-Ativar-Companion.ps1 -Destination $target
           Copy-Item docs/v1/44-HANDOFF-PC-CASA.md -Destination $target
           @(
             'DESAPEGA — KIT TECNICO PARA PC DE CASA'
@@ -234,6 +241,7 @@ jobs:
             '6. Nao copie cookies, perfis ou sessoes de outro computador.'
             '7. Protocolo C01-C06 e comandos Codex/Antigravity: 44-HANDOFF-PC-CASA.md neste kit.'
             '8. Agente com Git+gh: scripts/home-agent-prepare.ps1 do checkout faz sync/download verificado.'
+            '9. Opcional: Desapega-Ativar-Companion.ps1 prepara Native Messaging por navegador/ID real.'
             'Este candidato nao possui prova comercial; confira Authenticode no manifesto.'
           ) | Set-Content (Join-Path $target 'LEIA-ME.txt') -Encoding utf8
           & ./releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect -SkipNetwork -Manifest $manifestFile -Installer $installer

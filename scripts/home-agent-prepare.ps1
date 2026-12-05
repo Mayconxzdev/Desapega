@@ -65,8 +65,11 @@ if($Action -eq 'status'){
  exit 0
 }
 if($Action -eq 'sync'){
- if($dirty.Count -gt 0){
-  throw "Checkout com $($dirty.Count) alteração(ões) local(is). Preserve-as; use outro clone limpo em vez de switch/reset/clean."
+ # O Git preserva arquivos não rastreados e recusa conflitos de nome.
+ # Só é perigoso fazer fast-forward com modificações rastreadas locais.
+ $trackedDirty=@(& git -C $root diff --name-only; & git -C $root diff --cached --name-only)
+ if($trackedDirty.Count -gt 0){
+  throw "Checkout com $($trackedDirty.Count) alteração(ões) rastreada(s). Preserve-as; use outro clone limpo em vez de switch/reset/clean."
  }
  & git -C $root fetch --quiet origin $Branch 2>$null
  if($LASTEXITCODE -ne 0){throw 'Falha no git fetch.'}
