@@ -22,7 +22,8 @@ No GitHub, abra Actions → Desapega Hybrid CI → última execução bem-sucedi
 2. Desapega-V1-CI-[sha]-candidate.manifest.json (hash, tamanho, versão, origem);
 3. Desapega-Verificar-e-Instalar-PC-Casa.ps1 (inspeção e instalação assistida);
 4. LEIA-ME.txt (guia curto);
-5. 44-HANDOFF-PC-CASA.md (este protocolo completo, também offline dentro do kit).
+5. 44-HANDOFF-PC-CASA.md (este protocolo completo, também offline dentro do kit);
+6. home-agent-prepare.ps1 (assistente de sincronização e download, quando houver Git e gh CLI no PC do agente).
 
 Alternativa no SERVIDOR: os arquivos EXE, manifesto técnico, relatórios de integridade e smoke físico e ZIP histórico já existem em releases/. Não inclua segredos, bancos, sessões, uploads ou dados pessoais no ZIP de distribuição.
 
@@ -43,7 +44,15 @@ Em checkout existente, **primeiro inspecione alterações**, sem sobrescrever na
     git pull --ff-only origin desapega-nuvem
     git rev-parse HEAD
 
-Se houver modificações não commitadas, pare esse switch, preserve-as e use outra pasta limpa para o checkout. Depois de qualquer merge na main, confira que origin/main contém o HEAD da evolução antes de adotá-la. Nunca usar reset --hard ou rebase para forçar atualização.
+Se houver modificações não commitadas, pare esse switch, preserve-as e use outra pasta limpa para o checkout.
+
+**Alternativa automatizada para o agente com Git:** no repositório atualizado execute:
+
+    .\scripts\home-agent-prepare.ps1 -Action status
+    .\scripts\home-agent-prepare.ps1 -Action sync
+    .\scripts\home-agent-prepare.ps1 -Action download
+
+O modo `sync` só usa fast-forward e rejeita alterações locais; não apaga, faz force-push ou rebase. O modo `download` precisa do GitHub CLI (`gh`) conectado à conta do proprietário, escolhe apenas CI `success` cujo SHA coincide exatamente com a branch, baixa um kit numa pasta exclusiva, confronta o verificador do artefato com o código rastreado e valida EXE/manifesto antes de qualquer instalação. Se `gh` não estiver disponível, abra o artefato Actions manualmente. Para instalar explicitamente pelo agente: `-Action install -PackageDir <pasta-do-kit>`; se houver banco preexistente, interrompa, faça backup pelo app e solicite consentimento antes de `-AllowExistingDataUpgrade`. Não deixe o próprio script concluir um login externo, pagar um serviço ou confirmar venda. Depois de qualquer merge na main, confira que origin/main contém o HEAD da evolução antes de adotá-la. Nunca usar reset --hard ou rebase para forçar atualização.
 
 No PC de casa sem Git, extrair o artefato e clicar duas vezes no EXE é o caminho mais simples. O script permite uma inspeção prévia:
 
@@ -56,7 +65,7 @@ O script só abre o instalador quando explicitamente executado com Mode install.
 ## Protocolo de homologação no PC de casa — ordem obrigatória
 
 1. **Pré-instalação D01:** rodar check de hash e ambiente; verificar DNS de OLX, Facebook e WhatsApp pelo sistema; não alterar DNS/proxy. Conferir 4177 livre. Não rodar outro sidecar em paralelo.
-2. **Primeira execução D01:** instalar NSIS por interface normal do Windows, abrir app, passar pelo assistente A–G. O app prepara dependências essenciais, sem modelos pesados. Se algum download exigir consentimento, pedir uma única ação clara.
+2. **Primeira execução D01:** instalar NSIS por interface normal do Windows, abrir app, passar pelo assistente A–G. O app prepara dependências essenciais, sem modelos pesados. Se algum download exigir consentimento, pedir uma única ação clara. Verifique em **Ferramentas avançadas → Extensão** se há heartbeat real. O instalador contém os arquivos do Companion e do host Native Messaging, mas **copiar esses arquivos não equivale a instalar a extensão/registrar HKCU**; a rota `register-manifests` apenas materializa os arquivos. Se o transporte exigir a extensão no navegador utilizado, o agente local deve completar a ativação permitida com o titular, verificar ID/origem real e testar `extensionBridge.connected`, sem simular conexão. O observador de formulários do Chromium é distinto do Companion.
 3. **Conectar OLX:** conta pessoal gratuita do titular, autenticar no navegador aberto, realizar a verificação legítima e confirmar identidade/sessão. Não copiar storageState de outro PC.
 4. **Conectar Facebook:** conta pessoal apta a Marketplace, repetir login e verificação. Se DNS, elegibilidade ou desafio externo bloquear, marcar BLOCKED nessa plataforma; a outra plataforma segue disponível. Não insistir ou contornar CAPTCHA/2FA.
 5. **Canal vendedor C01:** parear WhatsApp via QR/código ou Telegram privado autorizado, confirmar mensagem de ida e volta. Para voz, consentimento específico de envio de áudio ao Groq; sem isso, fotos e texto permanecem funcionais. Não configurar serviço com cobrança.
@@ -95,6 +104,7 @@ Relatório final do agente: por gate, PASS/FAIL/BLOCKED/NOT_RUN, data, máquina,
 
 ## Triagem de falhas frequentes
 
+- Companion/Native Messaging sem conexão: arquivos estão no sidecar, mas registro do host no Windows e carregamento no navegador não são automáticos; um manifesto com ID `aaaaaaaa...` é placeholder e não prova conectividade. Teste heartbeat de aba legítima, autenticação local e operação qualificada, respeitando permissões do navegador. O formulário Playwright/observador pode continuar independente.
 - Facebook não abre: diagnostique DNS da máquina de casa, não presuma o bloqueio visto no SERVIDOR. Não modificar DNS silenciosamente.
 - Sessão expirada: login de novo pelo titular, não importar sessão antiga ou completar CAPTCHA por automação.
 - Rascunho após submit: localizar ID e status do anúncio existente, reconciliar, não publicar duplicata.

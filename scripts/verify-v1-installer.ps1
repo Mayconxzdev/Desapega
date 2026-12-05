@@ -22,6 +22,24 @@ try {
     Where-Object {Test-Path -LiteralPath (Join-Path $_.DirectoryName 'node.exe') -PathType Leaf} |
     Select-Object -First 1
   if(-not $bundle){throw 'Sidecar ausente no instalador.'}
+  $essential=@(
+    'server.mjs',
+    'node.exe',
+    'native-messaging-host.mjs',
+    'extensions\desapega-companion\manifest.json',
+    'extensions\desapega-companion\background.js',
+    'extensions\desapega-companion\content.js',
+    'extensions\desapega-companion\popup.html',
+    'frontend\dist\index.html'
+  )
+  foreach($relative in $essential){
+    $expected=Join-Path $source $relative
+    $installedFile=Join-Path $bundle.DirectoryName $relative
+    if(-not(Test-Path -LiteralPath $expected -PathType Leaf)){throw "Recurso obrigatório ausente da origem: $relative"}
+    if(-not(Test-Path -LiteralPath $installedFile -PathType Leaf)){throw "Instalador não contém recurso obrigatório: $relative"}
+  }
+  # Empacotar extensão não equivale a instalá-la no navegador do usuário.
+  # O handshake no PC de casa continua exigindo verificação independente.
   $files=@(Get-ChildItem -LiteralPath $source -Recurse -File)
   $mismatches=@(foreach($f in $files){
     $relative=$f.FullName.Substring($source.Length+1)
@@ -43,6 +61,8 @@ try {
     Sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Signature=(Get-AuthenticodeSignature -LiteralPath $exe).Status.ToString()
     MatchingSidecarFiles=$files.Count
+    CompanionFilesIncluded=$true
+    NativeMessagingHostIncluded=$true
     CommercialProof=$false
   }
   $json=$report|ConvertTo-Json

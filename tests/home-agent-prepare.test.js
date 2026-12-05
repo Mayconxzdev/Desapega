@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const target=path.join(root,'scripts','home-agent-prepare.ps1');
+const code=readFileSync(target,'utf8');
+const powershell=(args=[])=>spawnSync('powershell.exe',[
+  '-NoProfile','-ExecutionPolicy','Bypass','-File',target,...args,
+],{cwd:root,encoding:'utf8',timeout:30000,maxBuffer:1024*1024});
+
+test('home agent installer never auto-overwrites worktrees and selects only green exact-SHA artifacts',()=>{
+  assert.match(code,/ValidateSet\('status','sync','download','install'\)/);
+  assert.match(code,/merge --ff-only/);
+  assert.match(code,/headSha -eq \$sha/);
+  assert.match(code,/conclusion -eq 'success'/);
+  assert.match(code,/manifest\.gitCommit -cne \$sha/);
+  assert.match(code,/Mode='install'/);
+  assert.doesNotMatch(code,/(?:reset\s+--hard|clean\s+-fd|push\s+--force|Set-ExecutionPolicy)/i);
+});
+
+test('home agent status is non-mutating and reports checked-out branch',()=>{
+  if(process.platform!=='win32') {
+    // The script is Windows-specific; Linux runs the cross-platform contract above.
+    assert.match(code,/\$Action -eq 'status'/);
+    return;
+  }
+  const head=spawnSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).stdout.trim();
+  const before=spawnSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).stdout;
+  const r=powershell(['-Action','status','-RepoDir',root]);
+  assert.equal(r.status,0,r.stderr||r.stdout);
+  const output=JSON.parse(r.stdout.trim());
+  assert.equal(output.headLocal,head);
+  assert.equal(output.repo,'Mayconxzdev/Desapega');
+  assert.ok(['desapega-nuvem','main'].includes(output.branchAtual));
+  assert.equal(spawnSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).stdout,before);
+});
+
+test('home agent install refuses absent package and invalid branch before any side effect',()=>{
+  if(process.platform!=='win32'){
+    assert.match(code,/if\(-not \$PackageDir\)/);
+    return;
+  }
+  const missing=powershell(['-Action','install','-RepoDir',root]);
+  assert.notEqual(missing.status,0);
+  assert.match((missing.stderr||'')+(missing.stdout||''),/PackageDir/i);
+  const invalid=powershell(['-Action','status','-RepoDir',root,'-Branch','unreviewed-code']);
+  assert.notEqual(invalid.status,0);
+  assert.match((invalid.stderr||'')+(invalid.stdout||''),/Somente branches aprovadas/i);
+});

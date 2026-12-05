@@ -167,6 +167,14 @@ jobs:
       - name: Gerar instalador Tauri
         run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci
 
+      - name: Conferir NSIS extraído, sidecar, Companion e Native Messaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setups=@(Get-ChildItem src-tauri/target -Recurse -File -Filter '*.exe' | Where-Object { $_.FullName -match 'bundle[\\/]nsis[\\/]' })
+          if ($setups.Count -ne 1) { throw 'NSIS ausente ou ambíguo na validação do CI' }
+          & ./scripts/verify-v1-installer.ps1 -Installer $setups[0].FullName
+          if (-not $?) { throw 'Pacote extraído não passou no gate de extensão, arquivos e smoke' }
 
       - name: Preparar kit verificável para PC de casa
         shell: pwsh
@@ -214,6 +222,7 @@ jobs:
           $manifestFile=Join-Path $target ($releaseName -replace '\.exe$','.manifest.json')
           [IO.File]::WriteAllText($manifestFile,($manifest|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
           Copy-Item releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Destination $target
+          Copy-Item scripts/home-agent-prepare.ps1 -Destination $target
           Copy-Item docs/v1/44-HANDOFF-PC-CASA.md -Destination $target
           @(
             'DESAPEGA — KIT TECNICO PARA PC DE CASA'
@@ -224,6 +233,7 @@ jobs:
             '5. Nao desative SmartScreen, antivirus ou autenticacao dos marketplaces.'
             '6. Nao copie cookies, perfis ou sessoes de outro computador.'
             '7. Protocolo C01-C06 e comandos Codex/Antigravity: 44-HANDOFF-PC-CASA.md neste kit.'
+            '8. Agente com Git+gh: scripts/home-agent-prepare.ps1 do checkout faz sync/download verificado.'
             'Este candidato nao possui prova comercial; confira Authenticode no manifesto.'
           ) | Set-Content (Join-Path $target 'LEIA-ME.txt') -Encoding utf8
           & ./releases/Desapega-Verificar-e-Instalar-PC-Casa.ps1 -Mode inspect -SkipNetwork -Manifest $manifestFile -Installer $installer
