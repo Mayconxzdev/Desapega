@@ -288,8 +288,11 @@ test('Real Chromium + Desapega Companion MV3: fill_publish_form, read_inbox, ver
   assert.equal(inboxRes.threads[0].conversationExternalId, 'thr-99');
 
   const verifyRes = await sendExt({ kind: 'verify_listing' });
-  assert.equal(verifyRes?.verified, true);
-  assert.equal(verifyRes.title, 'Anunciar Celular');
+  assert.equal(verifyRes?.verified, false,'Nunca inferir que a página atual comprova publicação.');
+  assert.equal(verifyRes.reason, 'seller_side_readback_required');
+  const verifiedLab=await sendExt({kind:'verify_listing',listingUrl:origin+'/anunciar'});
+  assert.equal(verifiedLab?.verified,true,'Somente fixture local com URL exata pode simular resultado positivo.');
+  assert.equal(verifiedLab.title, 'Anunciar Celular');
 
   await page.goto(`${origin}/challenge`, { waitUntil: 'domcontentloaded' });
   let challengeRes = null;

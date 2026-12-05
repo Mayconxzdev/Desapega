@@ -41,6 +41,7 @@ export function inspectNativeMessagingRegistration({dataDir,browser,exec=execFil
   const manifestPath=readDefaultValue(browser,exec);
   const launcherPath=path.join(dataDir,'native-messaging','desapega-native-host.cmd');
   let manifestValid=false;
+  let allowedExtensionIds=[];
   if(manifestPath&&fs.existsSync(manifestPath)){
     try{
       const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
@@ -49,6 +50,7 @@ export function inspectNativeMessagingRegistration({dataDir,browser,exec=execFil
         manifest.allowed_origins.every(origin=>new RegExp('^chrome-extension://[a-p]{32}/$').test(origin)&&
           origin!=='chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/')&&
         typeof manifest.path==='string'&&path.isAbsolute(manifest.path)&&fs.existsSync(manifest.path);
+      if(manifestValid)allowedExtensionIds=manifest.allowed_origins.map(origin=>origin.slice('chrome-extension://'.length,-1));
     }catch{}
   }
   return {
@@ -57,6 +59,7 @@ export function inspectNativeMessagingRegistration({dataDir,browser,exec=execFil
     registered:Boolean(manifestPath),
     manifestExists:Boolean(manifestPath&&fs.existsSync(manifestPath)),
     manifestValid,
+    allowedExtensionIds,
     status:!manifestPath?'not_registered':manifestValid?'registered_valid':'registered_stale',
     managed:managedPath(dataDir,manifestPath),
     hostFilesPrepared:fs.existsSync(launcherPath),

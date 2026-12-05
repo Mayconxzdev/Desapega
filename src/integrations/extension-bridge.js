@@ -136,6 +136,7 @@ export class ExtensionBridgeManager {
       clientId,
       transport,
       extensionVersion: String(envelope.extensionVersion || '0.2.1'),
+      extensionId: /^[a-p]{32}$/.test(String(envelope.extensionId||''))?String(envelope.extensionId):null,
       marketplaceTabs,
       lastSeenMs: this.clock(),
       lastSeenAt: now(),

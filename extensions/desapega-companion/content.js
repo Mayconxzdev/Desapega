@@ -250,10 +250,21 @@
       return { ok: true, verified: written.verified, submitted };
     }
     if (command.kind === 'verify_listing') {
+      // Uma página pública não comprova titularidade, anúncio ativo ou publicação realizada.
+      // Mesmo URL/título coincidentes são apenas observação, não prova de commit.
+      let exactUrlMatch = false;
+      try {
+        const expected=new URL(command.listingUrl);
+        const current=new URL(location.href);
+        exactUrlMatch=expected.origin===current.origin&&expected.pathname===current.pathname;
+      } catch { /* expected URL may be absent */ }
       return {
         ok: true,
-        verified: true,
-        url: location.href,
+        verified: detectPlatform(location.href)==='lab' && exactUrlMatch,
+        ownerVerified: detectPlatform(location.href)==='lab' && exactUrlMatch,
+        exactUrlMatch,
+        reason: 'seller_side_readback_required',
+        url: location.origin+location.pathname,
         title: String(document.title || '').slice(0, 200),
         h1: String(document.querySelector('h1')?.textContent || '').trim().slice(0, 200) || null,
       };

@@ -157,6 +157,12 @@ export function FreeCloudConnect({onChange}) {
         {options.map(item=><option value={item.id} key={item.id}>{item.label}</option>)}
       </select>
     </label>
+    {status&&<div className="stack" aria-label="Provedores salvos neste computador">
+      <strong>Conexões guardadas neste PC</strong>
+      {options.map(item=><div className="muted" key={item.id}>
+        {item.label}: {status.connectedProviders?.includes(item.id)?'Chave cifrada salva e pronta para revalidação de custo/cota':status.pendingProviders?.includes(item.id)?'Chave cifrada salva, uso bloqueado até plano gratuito comprovado':'Ainda sem chave salva'}
+      </div>)}
+    </div>}
     <p className="muted">{selected?.availability!=='free_plan_unverified'
       ? 'Antes de ativar, o Desapega valida a chave, o plano e a cota disponível. Nunca converte automaticamente para plano pago.'
       : 'Este provedor tem modalidade gratuita, mas a API não comprova a modalidade da sua conta. Você pode salvar a chave cifrada neste computador, porém o Groq ficará INATIVO até haver comprovação do plano Free para impedir cobranças.'}</p>
@@ -185,7 +191,7 @@ export function FreeCloudConnect({onChange}) {
       <button type="button" className="btn" disabled={busy||authorizing||!active}
         onClick={()=>run(()=>api.testFreeCloud())}>Testar resposta</button>
       <button type="button" className="btn" disabled={busy||authorizing||!(status?.connectedProviders?.length||status?.pendingProviders?.length)}
-        onClick={()=>run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}>Apagar todas as chaves de IA</button>
+        onClick={()=>{if(window.confirm('Apagar todas as credenciais de IA deste perfil Windows? Esta ação é irreversível e exige colar as chaves novamente.'))void run(async()=>{await api.disconnectFreeCloud();return {state:'disconnected'}})}}>Apagar todas as chaves de IA</button>
     </div>
     {authUrl&&<div className="muted" style={{overflowWrap:'anywhere'}}>
       Link de autorização para a tentativa atual: {authUrl}

@@ -13,6 +13,7 @@ import { api } from '../api.js';
 import { StatusBadge } from './StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from './AiProvisionProgress.jsx';
 import { FreeCloudConnect } from './FreeCloudConnect.jsx';
+import {BrowserCompanionSetup} from './BrowserCompanionSetup.jsx';
 
 const STEPS = [
   { id: 'A', title: 'Diagnóstico', icon: Cpu },
@@ -788,6 +789,7 @@ export function SetupWizard({ onFinished, initialRules, initialStep = 'A' }) {
                 ))}
               </div>
 
+              <BrowserCompanionSetup compact />
               <details className="card stack">
                 <summary>IA na nuvem (opcional)</summary>
                 <FreeCloudConnect />

@@ -68,7 +68,7 @@ async function sendViaLoopback(endpoint, payload) {
   const response = await fetch(`${cfg.localBaseUrl}${endpoint}`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ ...payload, clientId: cfg.clientId }),
+    body: JSON.stringify({ ...payload, extensionId:api.runtime.id, clientId: cfg.clientId }),
   });
   if (!response.ok) {
     throw new Error(`Loopback HTTP ${response.status}`);
@@ -87,6 +87,7 @@ async function dispatchToLocalCore(type, payload) {
     type,
     clientId: cfg.clientId,
     extensionVersion: bridgeState.extensionVersion,
+    extensionId: api.runtime.id,
     sentAt: new Date().toISOString(),
     payload,
   };

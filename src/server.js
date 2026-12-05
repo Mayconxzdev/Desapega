@@ -56,6 +56,7 @@ import { OwnListingsRuntime } from './sales/own-listings.js';
 import { EventHub } from './core/event-hub.js';
 import { ExtensionBridgeManager } from './integrations/extension-bridge.js';
 import { inspectAllNativeMessagingRegistrations,registerNativeMessagingHost } from './integrations/native-messaging-registration.js';
+import {companionSetupState,companionBrowserChoices,registerChosenCompanion,launchSelectedCompanionBrowser,COMPANION_BROWSER_SETTING} from './integrations/companion-setup.js';
 import { MobileCompanionGateway } from './channels/mobile-companion.js';
 import { EmailIntakeParser } from './channels/email-intake.js';
 import { buildAssistedHandoff } from './automation/desktop-assist.js';
@@ -854,6 +855,13 @@ export function createApplication(config = appConfig(), deps = {}) {
         }
         if (route === '/api/events/hub') {
           return json(res, 200, security.redactSecrets(eventHub.status()));
+        }
+        if (route === '/api/extension/setup') {
+          return json(res,200,companionSetupState({store,
+            inventory:engine.browserManager.getBrowserInventory(),
+            extensionDir:extensionBridge.status().extensionDir,
+            registrations:inspectAllNativeMessagingRegistrations({dataDir:config.dataDir}),
+          }));
         }
         if (route === '/api/extension/status') {
           return json(res, 200, security.redactSecrets({
@@ -1685,6 +1693,28 @@ export function createApplication(config = appConfig(), deps = {}) {
           const materialized = extensionBridge.materializeNativeHostFiles({ chromeExtensionIds: ids });
           return json(res, 200, security.redactSecrets(materialized));
         }
+        if(route==='/api/extension/setup'){
+          if(b.confirm!==true)throw new HttpError('Autorize a preparação apenas dos navegadores escolhidos.',400);
+          const inventory=engine.browserManager.getBrowserInventory();
+          const available=companionBrowserChoices(inventory).map(x=>x.id);
+          if(!available.includes(b.olx)||!available.includes(b.facebook)||typeof b.autoOpen!=='boolean')throw new HttpError('Selecione navegadores instalados e confirme a opção de início automático.',400);
+          const result=registerChosenCompanion({choice:{olx:b.olx,facebook:b.facebook,autoOpen:b.autoOpen},
+            store,inventory:engine.browserManager.getBrowserInventory(),
+            extensionDir:extensionBridge.status().extensionDir,
+            registrations:inspectAllNativeMessagingRegistrations({dataDir:config.dataDir}),
+            materialize:options=>extensionBridge.materializeNativeHostFiles(options),
+            registerHost:props=>registerNativeMessagingHost({...props,dataDir:config.dataDir}),
+          });
+          return json(res,200,result);
+        }
+        if(route==='/api/extension/open-browser'){
+          if(b.confirm!==true||!['extensions','olx','facebook'].includes(b.kind))throw new HttpError('Abra somente páginas oficiais e autorizadas.',400);
+          const selected=store.getSetting(COMPANION_BROWSER_SETTING,{})||{};
+          const browser= b.kind==='extensions' ? b.browser : selected[b.kind];
+          if(!browser||b.kind!=='extensions'&&b.browser!==browser)throw new HttpError('Prepare o navegador escolhido para esta plataforma.',409);
+          return json(res,200,launchSelectedCompanionBrowser({browser,kind:b.kind,
+            inventory:engine.browserManager.getBrowserInventory()}));
+        }
         if(route==='/api/extension/register-native-host'){
           if(b.confirm!==true)throw new HttpError('Confirme o registro do host para este navegador.',400);
           const extensionState=extensionBridge.status();
@@ -1880,6 +1910,21 @@ export function createApplication(config = appConfig(), deps = {}) {
           if(!config.disableAutoRestore&&telegram.getStatus().enabled)telegram.start().catch(()=>{});
           if (!config.disableAutoRestore && whatsapp.hasSavedSession()) {
             whatsapp.autoRestoreIfSaved().catch(() => {});
+          }
+          // Abre o navegador pessoal somente com opt-in explícito salvo no perfil.
+          // Sem importar cookies, executar CDP no perfil pessoal ou iniciar navegação em testes.
+          if(!config.disableAutoRestore&&!config.disableBackgroundWorker&&config.port===4177){
+            const saved=store.getSetting(COMPANION_BROWSER_SETTING,{})||{};
+            if(saved.autoOpen===true&&saved.olx&&saved.facebook){
+              const openTimer=setTimeout(()=>{
+                const inventory=engine.browserManager.getBrowserInventory();
+                for(const kind of ['olx','facebook']){
+                  try{launchSelectedCompanionBrowser({browser:saved[kind],kind,inventory});}
+                  catch{/* O navegador pode ter sido removido; manter o app operacional. */}
+                }
+              },1600);
+              openTimer.unref?.();
+            }
           }
 
           resolve();

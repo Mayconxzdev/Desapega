@@ -156,6 +156,9 @@ export const api = {
   getCooperativeMethods: () => request('/api/cooperative/methods').catch(() => null),
   getEventHubStatus: () => request('/api/events/hub').catch(() => null),
   getExtensionStatus: () => request('/api/extension/status').catch(() => null),
+  getCompanionSetup: () => request('/api/extension/setup'),
+  prepareCompanion: payload => request('/api/extension/setup',{method:'POST',body:JSON.stringify(payload)}),
+  openCompanionBrowser: payload => request('/api/extension/open-browser',{method:'POST',body:JSON.stringify({...payload,confirm:true})}),
   registerNativeMessagingHost: payload =>
     request('/api/extension/register-native-host', { method:'POST', body:JSON.stringify(payload) }),
   registerExtensionManifests: (payload = {}) =>
