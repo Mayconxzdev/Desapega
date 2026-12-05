@@ -173,6 +173,13 @@ jobs:
       - name: Gerar instalador Tauri
         run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --ci
 
+      - name: Provisionar Chromium Playwright exclusivo para smoke do pacote
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          npx playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium do Playwright não foi provisionado no runner; não executar smoke incompleto.' }
+
       - name: Conferir NSIS extraído, sidecar, Companion e Native Messaging
         shell: pwsh
         run: |
