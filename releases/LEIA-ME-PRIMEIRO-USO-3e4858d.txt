@@ -1,0 +1,58 @@
+DESAPEGA 0.2.1 — INSTALADOR WINDOWS x64 E CONFIGURACAO DO COMPANION
+Commit de fonte: 3e4858d4715b1cfe88466d6d64432f7f2f8f8d11
+Repositório: https://github.com/Mayconxzdev/Desapega
+CI: https://github.com/Mayconxzdev/Desapega/actions/runs/47584559739
+
+INSTALADOR: Desapega-Setup-20261205-205143-220e0824-candidate.exe
+SHA-256: 5A91F0662EE6916F9884C3ED6F0C95139994E3DD842A4BCD41B99C54C2450C77
+Tamanho: 41.101.066 bytes. Authenticode: NotSigned.
+Nao desative Windows SmartScreen, antivírus nem proteções do navegador.
+
+PASSO A PASSO DO PRIMEIRO USO
+1. Abra o Desapega pelo atalho no Desktop ou Menu Iniciar.
+2. Na Etapa B ("Preparação"), escolha o navegador em que usa OLX e o
+   navegador onde usa Facebook Marketplace, separadamente. No PC de casa,
+   o aplicativo reconheceu Brave e Chrome. Se as duas contas estão no
+   Brave, selecione Brave nos dois campos.
+3. Clique em "Preparar e salvar meus navegadores". O Desapega prepara o
+   Native Messaging e guarda as escolhas no perfil Windows. Nao e
+   necessario copiar ou digitar ID. ID publico fixo do Companion:
+   mmgfcmjffmmedlccbcbjgakpmlgljdmh
+4. "Instalar Companion no [navegador]" abre a tela de extensoes. Nela,
+   ative "Modo do desenvolvedor", clique em "Carregar sem compactação"
+   e escolha a pasta que o aplicativo mostra (botao "Copiar pasta").
+   Extensoes nao oficiais nao podem ser instaladas silenciosamente
+   em perfis pessoais: a confirmacao manual do navegador e obrigatoria.
+   No computador atual, remova antes a extensao ANTIGA se ela tiver
+   ID diferente. Depois recarregue a nova.
+5. "Abrir OLX e Facebook escolhidos" abre as paginas oficiais.
+   Faca login nas contas quando solicitado pelo proprio site.
+   O Companion sincroniza automaticamente enquanto as abas e o Desapega
+   estao abertos e o acesso externo for permitido.
+6. Opcional: marque "Abrir automaticamente minhas paginas de venda ao
+   iniciar o Desapega". Essa escolha fica salva e exige PC ligado.
+7. Clique em "Verificar conexao" e "Testar acesso OLX e Facebook
+   (somente leitura)". O segundo comando diferencia comunicacao da
+   extensao de acesso real as abas; nenhum deles prova publicacao.
+8. WhatsApp: na etapa E, conecte por QR no celular autorizado.
+   Telegram requer token do bot e chat ID. O perfil antigo nao foi
+   recuperado na instalacao limpa deliberada.
+9. IAs: cadastre OpenRouter e/ou Cloudflare (chave e Account ID) uma vez.
+   As credenciais ficam cifradas no SQLite do perfil Windows via DPAPI;
+   voltam ao fechar/abrir e em atualizacoes que preservem o perfil.
+   Groq aceita salvar chave cifrada PENDENTE, sem chamadas ate prova
+   de plano Free. O Desapega nao ativa plano pago automaticamente.
+10. Use foto e informacoes REAIS do celular para homologar publicacao,
+    mensagens e negociacao. C02-C06 e A4 ainda NAO comprovados;
+    bloqueio Cloudflare OLX e/ou Meta exige resolucao legitima.
+
+IMPORTANTE
+- Os arquivos de instalacao nao contem senhas, tokens, cookies nem
+  dados privados do WhatsApp.
+- O computador de casa teve o perfil antigo arquivado em diretório de
+  QA separado ANTES da instalacao limpa. Ele nao foi reimportado.
+- Nao apague %LOCALAPPDATA%\Desapega com o aplicativo instalado, pois
+  esse diretorio tambem abriga o executavel atual. Para recomecar do
+  zero, primeiro desinstale e so depois redefina os dados conscientemente.
+- O instalador passou na validacao de arquivos e na abertura de uma
+  janela Windows isolada. QA tecnico nao significa prova comercial.
