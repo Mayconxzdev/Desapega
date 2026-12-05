@@ -1,12 +1,12 @@
 import {getPlatform} from './registry.js';
-import {listingIdentity} from './listing-evidence.js';
+import {listingIdentity,listingStatus,cardMatchesProduct} from './listing-evidence.js';
 import {detectSecurityChallenge} from '../automation/router.js';
 const controls={
- active:['Reativar','Ativar','Disponível','Mark as available','Relist'],
+ active:['Reativar','Ativar','Disponível','Mark as available','Relist','Publicar','Concluir publicação','Concluir anúncio'],
  paused:['Pausar','Desativar','Pause','Deactivate'],
  sold:['Marcar como vendido','Mark as sold']
 };
-const states={active:/^(ativo|active|disponível|disponivel)$/i,paused:/^(pausado|paused|inativo|inactive|desativado)$/i,sold:/^(vendido|sold)$/i};
+const states={active:/^(ativo|active|disponível|disponivel|em estoque|publicado)$/i,paused:/^(pausado|paused|inativo|inactive|desativado)$/i,sold:/^(vendido|sold)$/i};
 const cardSelector='[data-ad-id],[data-listing-id],[data-testid="listing-item"],[data-testid="marketplace-listing-item"],.olx-ad-card';
 const assisted=reason=>({status:'assisted_required',verified:false,reason});
 async function findCard(page,platform,url){
@@ -26,13 +26,24 @@ async function findCard(page,platform,url){
 async function statusOf(card){
  return (await card.getAttribute('data-status'))||(await card.locator('[data-testid="listing-status"],[data-testid="ad-status"]').count()===1?await card.locator('[data-testid="listing-status"],[data-testid="ad-status"]').innerText():'');
 }
-export async function updateVerifiedAvailability({page,platform,listingUrl,listingId,availability,beforeCommit}){
+export async function updateVerifiedAvailability({page,platform,listingUrl,listingId,availability,beforeCommit,expectedTitle=null,expectedPriceCents=null}){
  if(!states[availability]||!listingIdentity(platform,listingUrl)||typeof beforeCommit!=='function')return assisted('Identidade do anúncio ou operação inválida.');
  const expected=new URL(getPlatform(platform).sellingUrl),actual=new URL(page.url());
  if(actual.origin!==expected.origin||actual.pathname!==expected.pathname||(await detectSecurityChallenge(page)).detected)return assisted('Área de vendas não confirmada.');
  const card=await findCard(page,platform,listingUrl);
  if(!card)return assisted('Anúncio não localizado de forma única.');
+ const observedStatus=listingStatus(await statusOf(card));
  if(states[availability].test((await statusOf(card)).trim()))return {status:'availability_updated',verified:true,listingId,availability,deduplicated:true};
+ const promotingDraft=availability==='active'&&observedStatus==='draft';
+ if(promotingDraft){
+  // A post-commit draft can only be reactivated under a separate durable
+  // availability intent. Confirm the exact existing ID, title and public price
+  // before the new publish action; do not match by a title alone.
+  if(!expectedTitle||!Number.isSafeInteger(expectedPriceCents)||!cardMatchesProduct({title:expectedTitle,text:await card.innerText()},
+     {title:expectedTitle,priceCents:expectedPriceCents}))return assisted('Rascunho sem identidade e preço comprovados.');
+  const displayedTitle=await card.locator('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3').first().innerText().catch(()=>null);
+  if(displayedTitle?.trim()!==expectedTitle.trim())return assisted('Título do rascunho não corresponde ao produto.');
+ }
  const candidates=[];
  for(const name of controls[availability]){
   const button=card.getByRole('button',{name,exact:true});
@@ -51,6 +62,12 @@ export async function updateVerifiedAvailability({page,platform,listingUrl,listi
   if(await button.count()===1&&await button.isVisible()&&await button.isEnabled())currentButtons.push(button);
  }
  if(currentButtons.length!==1)return {status:'awaiting_verification',verified:false,reason:'Ação de disponibilidade mudou antes do clique.'};
+ if(promotingDraft){
+  if(listingStatus(await statusOf(currentCard))!=='draft')return {status:'awaiting_verification',verified:false,reason:'Estado do rascunho mudou antes do clique.'};
+  const displayedTitle=await currentCard.locator('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3').first().innerText().catch(()=>null);
+  if(displayedTitle?.trim()!==expectedTitle.trim()||!cardMatchesProduct({title:displayedTitle,text:await currentCard.innerText()},
+    {title:expectedTitle,priceCents:expectedPriceCents}))return {status:'awaiting_verification',verified:false,reason:'Dados do rascunho mudaram antes do clique.'};
+ }
  if(!states[availability].test((await statusOf(currentCard)).trim()))await currentButtons[0].click({timeout:10000});
  // A fresh GET is a read-only verification; reloading a POST response can resubmit the mutation.
  if((await detectSecurityChallenge(page)).detected)return {status:'awaiting_verification',verified:false,reason:'Verificação de segurança após ação.'};

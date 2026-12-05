@@ -531,7 +531,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       const listing=store.getListing(job.payload?.listingId);
       if(job.platform!=='lab'&&(!listing||listing.platform!==job.platform||listing.productId!==job.productId||!listing.externalUrl))return {status:'assisted_required',reason:'Anúncio externo não identificado.'};
       if(!availabilityJobCurrent(store,job))return {status:'assisted_required',reason:'Solicitação de disponibilidade substituída.'};
-      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,
+      return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,expectedTitle:listing?.data?.title,expectedPriceCents:listing?.data?.priceCents,
         beforeCommit:async()=>{if(!availabilityJobCurrent(store,job))throw Error('Solicitação substituída antes da confirmação.');store.beginJobCommit(job,{listingId:listing?.id});}});
     },
   };
