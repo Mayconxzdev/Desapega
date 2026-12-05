@@ -16,12 +16,28 @@ npm --prefix frontend run build
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar frontend.' }
 
 Write-Host '=== 2/4 Empacotando sidecar Node.js ===' -ForegroundColor Cyan
-if (-not $SkipSidecarBuild) {
-  node scripts/build-sidecar.mjs
-  if ($LASTEXITCODE -ne 0) { throw 'Falha ao empacotar sidecar.' }
-} elseif (-not (Test-Path -LiteralPath (Join-Path $RootDir 'src-tauri\sidecar\server.mjs'))) {
-  throw 'Sidecar atualizado ausente; sem --SkipSidecarBuild execute o empacotador primeiro.'
+if ($SkipSidecarBuild) {
+  throw 'Nao e permitido pular o build do sidecar num pacote de producao: isso pode entregar frontend/backend antigos com EXE novo. Execute sem -SkipSidecarBuild.'
 }
+node scripts/build-sidecar.mjs
+if ($LASTEXITCODE -ne 0) { throw 'Falha ao empacotar sidecar.' }
+
+# Guardrail: a UI entregue pelo HTTP do sidecar precisa ser identica ao Vite mais novo.
+$SourceDist = Join-Path $RootDir 'frontend\dist'
+$PackagedDist = Join-Path $RootDir 'src-tauri\sidecar\frontend\dist'
+if (-not (Test-Path -LiteralPath $PackagedDist -PathType Container)) { throw 'Frontend nao foi incorporado ao sidecar.' }
+$SourceFiles = @(Get-ChildItem -LiteralPath $SourceDist -Recurse -File)
+$PackedFiles = @(Get-ChildItem -LiteralPath $PackagedDist -Recurse -File)
+if ($SourceFiles.Count -eq 0 -or $SourceFiles.Count -ne $PackedFiles.Count) { throw 'Sidecar contem frontend incompleto/desatualizado.' }
+foreach ($SourceFile in $SourceFiles) {
+  $Relative = $SourceFile.FullName.Substring($SourceDist.Length).TrimStart('\')
+  $PackagedFile = Join-Path $PackagedDist $Relative
+  if (-not (Test-Path -LiteralPath $PackagedFile -PathType Leaf)) { throw "Asset ausente no sidecar: $Relative" }
+  $ExpectedHash = (Get-FileHash -LiteralPath $SourceFile.FullName -Algorithm SHA256).Hash
+  $ActualHash = (Get-FileHash -LiteralPath $PackagedFile -Algorithm SHA256).Hash
+  if ($ExpectedHash -ne $ActualHash) { throw "Frontend do sidecar divergente: $Relative" }
+}
+Write-Host "Frontend do sidecar verificado ($($SourceFiles.Count)/$($SourceFiles.Count) hashes)" -ForegroundColor Green
 
 Write-Host '=== 3/4 Configurando ambiente MSVC, Windows SDK e NSIS ===' -ForegroundColor Cyan
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
