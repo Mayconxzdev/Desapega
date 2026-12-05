@@ -13,6 +13,30 @@ function makeTempDir(prefix = 'desapega-gate-a-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+test('login recusado na OLX é bloqueio externo e não persiste sessão', async t => {
+  const dir = makeTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const olx = createAdapter('olx', { config: { dataDir: dir }, security });
+  const page = {
+    url: () => 'https://conta.olx.com.br/acesso',
+    title: async () => 'Minha conta | OLX',
+    locator: () => ({ count: async () => 0, innerText: async () => '' }),
+    getByText: pattern => ({
+      count: async () => Number(pattern.test('Houve um problema ao acessar sua conta.')),
+    }),
+  };
+  const statePath = path.join(dir, 'olx.state.enc');
+  const result = await olx.connectAccount({
+    page,
+    context: { storageState: async () => assert.fail('Login recusado não pode salvar sessão') },
+    storageStatePath: statePath,
+  });
+  assert.equal(result.connected, false);
+  assert.equal(result.blocked, true);
+  assert.equal(result.reasonCode, 'platform_access_denied');
+  assert.equal(fs.existsSync(statePath), false);
+});
+
 test('Gate A.2: OLX URLs corrigidas e authIndicator rejeita /conta público e prompts de login', async () => {
   const olxMeta = getPlatform('olx');
   assert.equal(olxMeta.sellingUrl, 'https://www.olx.com.br/perfil/meus-anuncios');

@@ -1,3 +1,9 @@
+# 05/12/2026 — primeiro comando e conexão de contas (C01)
+
+Base `94fd128` em `desapega-nuvem`. O setup diferencia login pendente, sessão verificada e recusa externa. A recusa da OLX e a rejeição pelo provedor de login não oferecem troca automática de navegador. O WhatsApp ou Telegram autorizado responde a “Desapega, testar conexão” sem cadastrar produto. O exemplo do Galaxy S23 com fotos gera um cadastro a R$ 1.800, mantém R$ 1.650 como piso privado e enfileira intenções nas plataformas. A voz foi retirada da configuração e do runtime padrão dos canais. O contrato local legado de configuração do provedor continua disponível para compatibilidade.
+
+Evidência local na revisão de trabalho: `npm --prefix frontend run build` passou. Os 49 testes focais de contas, navegador, canais, regras e notificações passaram sem falhas ou skips. `node --test tests/persona-ux-e2e.test.js` passou 10/10 no Chromium e inclui a recusa de login interceptada. Foram usados SQLite temporário e transportes simulados. Não houve envio por conta real, anúncio publicado ou instalador novo. C01 permanece PARCIAL. O próximo aceite externo é confirmar o comando do titular e verificar a publicação ativa por plataforma conforme C02. O retorno OAuth e a qualificação de provedores W6+.1 ficam pendentes.
+
 # 05/12/2026 — handoff de instalação no PC de casa (W12.2/D04)
 
 Baseline comercial ainda NÃO comprovada. Fonte do aplicativo: f00d3594b3387e9e754b5de3cf45b02148bb0e28; sourceReleaseId 741f7fe647fc769bb97c118615fc4a57b91704357f95859d0ab2479c963a2480. O registro técnico local qualificado está em %LOCALAPPDATA%/Desapega-QA-W12-Final-b1a27224c0d44fdebd40fb8e3758d7d7/qualification, com 609/609 testes em 154 arquivos, 0 fail/skipped/cancelled/todo, npm audit produção raiz/frontend 0/0 e artefato ligado aos logs. CI do f00d359 run 47463063773 passou os quatro jobs de testes/segurança/build Windows, Linux e OpenClaw laboratório.

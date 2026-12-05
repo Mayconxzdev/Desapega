@@ -123,7 +123,7 @@ const CHALLENGE_PATTERNS = [
 
 /**
  * Detecta desafios de segurança (CAPTCHA, 2FA, bloqueio de plataforma) na página.
- * Sempre tenta contornar — apenas sinaliza para transição ao modo assistido.
+ * Sinaliza a restrição para interromper a tentativa automatizada.
  * @param {import('playwright').Page} page
  */
 export async function detectSecurityChallenge(page) {

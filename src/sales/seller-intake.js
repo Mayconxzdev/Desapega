@@ -20,6 +20,9 @@ export function readIntake(store,sender,ttl=10*60_000){
 export function clearIntake(store,sender){store.deleteSetting(draftKey(sender));}
 export function writeIntake(store,sender,draft){store.setSetting(draftKey(sender),{...draft,updatedAt:Date.now()});}
 const currency=/\b(?:por|pre[çc]o|valor|quero|pe[çc]o)\s*(?:de\s+|[:=]\s*)?(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)\b|R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:[,.]\d{1,2})?)\b/gi;
+const descriptionPrice=new RegExp(`(?:${currency.source})(?:[ \t]+(?:nele|nela)\\b)?`,'gi');
+const privateLimitMarker=/\b(?:pre[çc]o\s+m[ií]nimo|m[ií]nimo|n[ãa]o\s+abaixo\s+de|aceito\s+a\s+partir\s+de|((?:n[ãa]o\s+)?pode\s+negociar\s+at[eé]))(?=$|[\s:=,;.!?])/gi;
+const privateLimitClause=new RegExp(privateLimitMarker.source+String.raw`\s*(?:[:=]\s*|de\s+)?(?:R\$\s*)?(?:(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:,\d{1,2})?)(?=$|[^\d.,]|[.,](?![\d.,])))?`,'gi');
 export function sellerPrice(text,{allowBare=false}={}){
  const source=splitPrivateLimit(text).publicText;
  const tokens=[...source.matchAll(currency)].filter(m=>!/^\s*(?:%|gb\b|tb\b|mb\b|mah\b|hz\b|mp\b)/i.test(source.slice(m.index+m[0].length))).map(m=>m[1]||m[2]);
@@ -34,12 +37,11 @@ export function sellerPrice(text,{allowBare=false}={}){
 }
 export function splitPrivateLimit(text){
  const source=String(text||'');
- const marker=/\b(?:pre[çc]o\s+m[ií]nimo|m[ií]nimo|n[ãa]o\s+abaixo\s+de|aceito\s+a\s+partir\s+de)\b/gi;
- const matches=[...source.matchAll(marker)];
+ const matches=[...source.matchAll(privateLimitMarker)];
  if(!matches.length)return {publicText:source,limitCents:null,invalid:false};
  const values=[];let invalid=false;
- const publicText=source.replace(/\b(?:pre[çc]o\s+m[ií]nimo|m[ií]nimo|n[ãa]o\s+abaixo\s+de|aceito\s+a\s+partir\s+de)\b\s*(?:[:=]\s*|de\s+)?(?:R\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d{2,7}(?:,\d{1,2})?)?(?!\d)/gi,(_,raw)=>{
- if(!raw){invalid=true;return '';}
+ const publicText=source.replace(privateLimitClause,(_,negotiation,raw)=>{
+ if(!raw||/^n[ãa]o\s/i.test(negotiation||'')){invalid=true;return '';}
  const n=Math.round(Number(raw.replace(/\./g,'').replace(',','.'))*100);if(!Number.isSafeInteger(n)||n<=0)invalid=true;else values.push(n);return '';
  });
  if(values.length!==1||matches.length!==1||/\b(?:ou|entre)\b/i.test(source.slice(matches[0].index)))invalid=true;
@@ -47,7 +49,12 @@ export function splitPrivateLimit(text){
 }
 const privacy=/(?:\b(?:cpf|rg|imei|senha|password|pin|chave\s+pix|endere[çc]o|rua|avenida|resid[eê]ncia|telefone|whatsapp|e-?mail)\b|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b\d{11,}\b)/i;
 export function safeSellerDescription(text){
- const src=splitPrivateLimit(text).publicText.replace(/^(?:desapega[\s,:;-]+)?(?:publica|anuncia|cadastra|vende|bota\s+pra\s+vender)\s*(?:esse|essa|este|esta)?\s*/i,'').replace(currency,' ').trim();
+ const src=splitPrivateLimit(text).publicText
+  .replace(/^(?:desapega[\s,:;-]+)?(?:publica|anuncia|cadastra|vende|bota\s+pra\s+vender)\s*(?:esse|essa|este|esta)?\s*/i,'')
+  .replace(descriptionPrice,' ')
+  .replace(/[ \t]+([,.;!?])/g,'$1')
+  .replace(/([.!?])[,.;]+/g,'$1')
+  .trim();
  return src.split(/[\n;]+/).map(s=>s.trim()).filter(s=>s&&!privacy.test(s)&&! /^\d[\d.,\s]*$/.test(s)).join('\n').slice(0,3500);
 }
 export function mergeIntake(previous,{text,fields,photos=[],allowBare=false}){

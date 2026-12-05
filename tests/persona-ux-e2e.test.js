@@ -117,6 +117,22 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       // Avança para Etapa C — OLX e testa "Ignorar por enquanto"
       await page.getByRole('button', { name: 'Próxima etapa' }).click();
       await page.getByRole('heading', { name: /Etapa C — Conectar minha OLX/i }).waitFor({ state: 'visible' });
+      await page.route('**/api/accounts/connect/olx', route => route.fulfill({
+        json: {
+          connected: false,
+          status: 'assisted_required',
+          message: 'O provedor de login recusou esta sessão.',
+          result: { blocked: true, reasonCode: 'identity_provider_rejected' },
+          browserInventory: {
+            browsers: [{ id: 'chromium', label: 'Chromium', official: true, detectedOnDisk: true }],
+            canProvisionChromium: true,
+          },
+        },
+      }));
+      await page.getByRole('button', { name: 'Conectar minha OLX' }).click();
+      await page.getByRole('button', { name: 'Conectar após resolver o acesso' }).waitFor();
+      assert.match(await page.locator('.wizard-body').innerText(), /Acesso bloqueado/);
+      assert.equal(await page.getByRole('button', { name: /Tentar com|Baixar e preparar Chromium/ }).count(), 0);
       await page.getByRole('button', { name: 'Ignorar por enquanto' }).click();
       await page.getByText(/OLX marcado como ignorado/i).waitFor({ state: 'visible' });
       // Pill da etapa C deve ficar 'skipped', NUNCA 'done' verde
@@ -131,6 +147,7 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       // Avança para Etapa E — WhatsApp
       await page.getByRole('button', { name: 'Próxima etapa' }).click();
       await page.getByRole('heading', { name: /Etapa E — Vincular WhatsApp/i }).waitFor({ state: 'visible' });
+      assert.match(await page.locator('.wizard-body').innerText(), /Desapega, testar conexão/);
 
       // Avança para Etapa F — Regras Comerciais
       await page.getByRole('button', { name: 'Próxima etapa' }).click();

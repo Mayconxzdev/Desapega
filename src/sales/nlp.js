@@ -100,6 +100,13 @@ export function extractProductFields(text) {
       break;
     }
   }
+  if (!fields.model) {
+    const shortGalaxyS = src.match(/\bs\s?(\d{2})(?:(\+)|\s+(ultra|plus|fe|5g))?(?=$|[\s,;.!?])/i);
+    if (shortGalaxyS) {
+      const [, generation, plus, variant] = shortGalaxyS;
+      fields.model = `Galaxy S${generation}${plus || (variant ? ` ${variant}` : '')}`;
+    }
+  }
 
   if (/iphone/i.test(fields.model)) fields.brand = 'Apple';
   else if (/galaxy|samsung/i.test(fields.model)) fields.brand = 'Samsung';
@@ -268,6 +275,7 @@ export class SalesNlpProcessor {
   _handleSellerMessage({ senderKey = 'seller', text = '', media = [], isFromMe = false } = {}) {
     let cleanText = String(text ?? '').trim();
     const saleMessage=cleanText.replace(/^desapega[\s,:;-]+/i,'');
+    const connectionProbe=cleanText!==saleMessage&&/^testar\s+conex[ãa]o[.!]?$/i.test(saleMessage);
     const saleAnswer=!media.length&&(!isFromMe||saleMessage!==cleanText||/\s#[0-9a-f]{8,36}[.!]?$/i.test(saleMessage))?this.saleSignals?.answer(saleMessage):null;
     if(saleAnswer)return saleAnswer;
     if(!media.length){const answer=parseFactAnswer(cleanText.replace(/^desapega[\s,:;-]+/i,''));if(answer){const resolved=resolveFactAnswer(this.store,answer);if(resolved)return resolved;}}
@@ -296,6 +304,10 @@ export class SalesNlpProcessor {
       }
     }
 
+    if (connectionProbe && !media.length) {
+      return { ok: true, action: 'seller_connection_confirmed', reply: 'Recebi sua mensagem! Este canal está pronto. Para vender, envie as fotos e escreva o modelo, o estado e o preço do celular.' };
+    }
+
     if(/^(?:cancela|cancelar|descarta|descartar)\s+(?:o\s+)?(?:rascunho|cadastro|envio)\b/i.test(cleanText)){
       clearIntake(this.store,senderKey);this._consumePhotos(senderKey);return {ok:true,action:'draft_cancelled',reply:'Rascunho de cadastro descartado. Nenhum anúncio foi alterado.'};
     }
@@ -317,7 +329,7 @@ export class SalesNlpProcessor {
     if (intent === 'publish_product') {
       const fields=extractProductFields(cleanText);
       if(!fields.title){
-        const title=cleanText.match(/^(?:publica|anuncia|cadastra|vende)\s+(?:esse\s+|essa\s+)?(.{5,90}?)\s+(?:por\s+|R\$)/i)?.[1]?.trim();
+        const title=splitPrivateLimit(cleanText).publicText.match(/^(?:publica|anuncia|cadastra|vende)\s+(?:esse\s+|essa\s+)?(.{5,90}?)\s+(?:por\s+|R\$)/i)?.[1]?.trim();
         if(title)fields.title=title;
       }
       const draft=mergeIntake(pending,{text:cleanText,fields,photos:[...buffered,...media].map(m=>m.url).filter(Boolean),allowBare:Boolean(pending)});

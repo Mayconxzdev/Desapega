@@ -13,14 +13,13 @@ import { api } from '../api.js';
 import { StatusBadge } from './StatusBadge.jsx';
 import { AiProvisionProgress, aiProvisionMessage } from './AiProvisionProgress.jsx';
 import { FreeCloudConnect } from './FreeCloudConnect.jsx';
-import {GroqSpeechConnect} from './GroqSpeechConnect.jsx';
 
 const STEPS = [
   { id: 'A', title: 'Diagnóstico', icon: Cpu },
   { id: 'B', title: 'Preparação', icon: Wrench },
   { id: 'C', title: 'OLX', icon: ShoppingBag },
   { id: 'D', title: 'Facebook', icon: ShoppingBag },
-  { id: 'E', title: 'WhatsApp', icon: MessageSquare },
+  { id: 'E', title: 'Canal no celular', icon: MessageSquare },
   { id: 'F', title: 'Regras', icon: ShieldCheck },
   { id: 'G', title: 'Conclusão', icon: Sparkles },
 ];
@@ -74,7 +73,7 @@ function translateError(raw) {
       raw: text,
     };
   }
-  if (lower.includes('captcha') || lower.includes('2fa') || lower.includes('verificação')) {
+  if (lower.includes('captcha') || lower.includes('2fa')) {
     return {
       friendly:
         'A plataforma solicitou verificação humana (CAPTCHA ou 2FA). Conclua manualmente na janela aberta.',
@@ -82,6 +81,19 @@ function translateError(raw) {
     };
   }
   return { friendly: text, raw: text };
+}
+
+function accountConnectionState(response) {
+  const attempt = response?.result ?? response;
+  if (attempt?.blocked || attempt?.externalImpediment) return 'impedimento_externo';
+  if (response?.account?.status === 'connected' && response.account.hasSession) return 'conectado';
+  if (['auth_timeout', 'not_authenticated', 'not_connected', 'session_expired', 'window_closed_by_user'].includes(attempt?.status)) {
+    return 'login_pendente';
+  }
+  if (/dns|network|err_name_not_resolved|enotfound/i.test(attempt?.diagnosis || attempt?.message || '')) {
+    return 'impedimento_externo';
+  }
+  return 'falha_recuperavel';
 }
 
 function normalizeChecks(checks) {
@@ -166,6 +178,7 @@ export function SetupWizard({ onFinished, initialRules }) {
 
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
+  const [tgStatus, setTgStatus] = useState(null);
 
   const [rules, setRules] = useState({ ...DEFAULT_RULES, ...(initialRules || {}) });
   const [rulesConfirmed, setRulesConfirmed] = useState(false);
@@ -215,8 +228,8 @@ export function SetupWizard({ onFinished, initialRules }) {
         const next = { ...prev };
         for (const plat of ['olx', 'facebook']) {
           const found = arr.find((a) => a.platform === plat);
-          if (found?.status === 'connected') next[plat] = 'conectado';
-          else if(next[plat]==='conectado') next[plat]='falha_recuperavel';
+          if (found?.status === 'connected' && found.hasSession) next[plat] = 'conectado';
+          else if(next[plat]==='conectado') next[plat]='login_pendente';
         }
         return next;
       });
@@ -283,7 +296,13 @@ export function SetupWizard({ onFinished, initialRules }) {
     };
   }, [waStatus?.status, currentStep.id]);
 
-  useEffect(() => { if (currentStep.id === 'E') void loadWhatsApp(); }, [currentStep.id]);
+  useEffect(() => {
+    if (currentStep.id !== 'E') return;
+    void loadWhatsApp();
+    let current = true;
+    api.telegramStatus().then(status => { if (current) setTgStatus(status); }).catch(() => {});
+    return () => { current = false; };
+  }, [currentStep.id]);
 
   // Contador regressivo de expiração do QR Code
   useEffect(() => {
@@ -389,98 +408,47 @@ export function SetupWizard({ onFinished, initialRules }) {
     }
   }
 
-  async function handleConnectPlatform(platform, overrideBrowser = null) {
-    setPlatformStates((p) => ({ ...p, [platform]: 'abrindo_navegador' }));
+  async function handlePlatformAttempt(platform, request, { interactive = false } = {}) {
+    setPlatformStates(p => ({ ...p, [platform]: interactive ? 'abrindo_navegador' : 'verificando_sessao' }));
+    setPlatformDetails(p => ({ ...p, [platform]: null }));
     setError('');
     setInfo('');
+    const timer = interactive ? setTimeout(() => {
+      setPlatformStates(p => p[platform] === 'abrindo_navegador' ? { ...p, [platform]: 'aguardando_usuario' } : p);
+    }, 900) : null;
+    try {
+      const response = await request();
+      clearTimeout(timer);
+      setPlatformDetails(p => ({ ...p, [platform]: response }));
+      if (response?.browserInventory) setBrowserInventory(response.browserInventory);
+      await loadAccounts();
+      const state = accountConnectionState(response);
+      setPlatformStates(p => ({ ...p, [platform]: state }));
+      const message = response?.error || response?.message;
+      if (state === 'conectado') setInfo(message || 'Sessão verificada e salva.');
+      else setError(message || 'A conta ainda não tem uma sessão verificada.');
+    } catch (error) {
+      setPlatformStates(p => ({ ...p, [platform]: accountConnectionState(error) }));
+      setError(error.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function handleConnectPlatform(platform, overrideBrowser = null) {
     const chosen = overrideBrowser !== null ? overrideBrowser : (selectedBrowsers[platform] || '');
     if (overrideBrowser !== null) {
       setSelectedBrowsers((prev) => ({ ...prev, [platform]: overrideBrowser }));
     }
-    try {
-      const timer = setTimeout(() => {
-        setPlatformStates((p) =>
-          p[platform] === 'abrindo_navegador' ? { ...p, [platform]: 'aguardando_usuario' } : p
-        );
-      }, 900);
-
-      const res = await api.connectAccount(platform, chosen ? { preferredBrowser: chosen } : {});
-      clearTimeout(timer);
-      setPlatformDetails((p) => ({ ...p, [platform]: res }));
-      if (res?.browserInventory) setBrowserInventory(res.browserInventory);
-      await loadAccounts();
-
-      if (res?.connected || res?.account?.status === 'connected') {
-        setPlatformStates((p) => ({ ...p, [platform]: 'conectado' }));
-        setInfo(
-          res?.message ||
-            `${platform === 'olx' ? 'OLX' : 'Facebook Marketplace'} conectado e verificado.`
-        );
-      } else {
-        const diagCode = String(res?.diagnosis || res?.state || '').toLowerCase();
-        const isExternal =
-          diagCode.includes('dns') ||
-          diagCode.includes('network') ||
-          diagCode.includes('captcha') ||
-          diagCode.includes('blocked');
-        setPlatformStates((p) => ({
-          ...p,
-          [platform]: isExternal ? 'impedimento_externo' : 'falha_recuperavel',
-        }));
-        setError(res?.error || res?.message || 'Não foi possível confirmar o login na conta.');
-      }
-    } catch (e) {
-      const lower = String(e.message || '').toLowerCase();
-      const isExternal = lower.includes('err_name_not_resolved') || lower.includes('captcha');
-      setPlatformStates((p) => ({
-        ...p,
-        [platform]: isExternal ? 'impedimento_externo' : 'falha_recuperavel',
-      }));
-      setError(e.message);
-    }
+    return handlePlatformAttempt(platform, () => api.connectAccount(platform, chosen ? { preferredBrowser: chosen } : {}), { interactive: true });
   }
 
-  async function handleCheckPlatform(platform) {
-    setPlatformStates((p) => ({ ...p, [platform]: 'verificando_sessao' }));
-    setError('');
-    try {
-      const res = await api.checkAccount(platform);
-      setPlatformDetails((p) => ({ ...p, [platform]: res }));
-      await loadAccounts();
-      if (res?.connected || res?.authenticated) {
-        setPlatformStates((p) => ({ ...p, [platform]: 'conectado' }));
-        setInfo('Sessão validada com sucesso.');
-      } else {
-        setPlatformStates((p) => ({ ...p, [platform]: 'falha_recuperavel' }));
-        setError(res?.error || res?.message || 'Sessão não autenticada.');
-      }
-    } catch (e) {
-      setPlatformStates((p) => ({ ...p, [platform]: 'falha_recuperavel' }));
-      setError(e.message);
-    }
+  function handleCheckPlatform(platform) {
+    return handlePlatformAttempt(platform, () => api.checkAccount(platform));
   }
 
-  async function handleFinishLoginPlatform(platform) {
-    setPlatformStates((p) => ({ ...p, [platform]: 'verificando_sessao' }));
-    setError('');
-    try {
-      const res = await api.finishLoginAccount(platform);
-      setPlatformDetails((p) => ({ ...p, [platform]: res }));
-      await loadAccounts();
-      if (res?.connected || res?.account?.status === 'connected') {
-        setPlatformStates((p) => ({ ...p, [platform]: 'conectado' }));
-        setInfo(
-          res?.message ||
-            `${platform === 'olx' ? 'OLX' : 'Facebook Marketplace'} conectado e verificado.`
-        );
-      } else {
-        setPlatformStates((p) => ({ ...p, [platform]: 'falha_recuperavel' }));
-        setError(res?.error || res?.message || 'Login ainda não foi confirmado na conta.');
-      }
-    } catch (e) {
-      setPlatformStates((p) => ({ ...p, [platform]: 'falha_recuperavel' }));
-      setError(e.message);
-    }
+  function handleFinishLoginPlatform(platform) {
+    return handlePlatformAttempt(platform, () => api.finishLoginAccount(platform));
   }
 
   function handleIgnorePlatform(platform) {
@@ -537,7 +505,7 @@ export function SetupWizard({ onFinished, initialRules }) {
         phoneNumber: String(waSellerPhone ?? '').trim() || String(waLinkedPhone ?? '').trim(),
         text: waTestMsg,
       });
-      setInfo('Mensagem de teste enviada!');
+      setInfo('Mensagem de teste enviada. Para conferir se o Desapega recebe comandos, envie “Desapega, testar conexão” pelo WhatsApp.');
     } catch (e) {
       setError(e.message);
     } finally {
@@ -561,8 +529,9 @@ export function SetupWizard({ onFinished, initialRules }) {
         allowedChatIds: tgChatId.trim() ? [tgChatId.trim()] : [],
         enabled: Boolean(tgToken.trim()),
       });
+      setTgStatus(status);
       setTgToken('');
-      setInfo(status.running?'Telegram conectado e monitorando o chat privado autorizado.':'Configuração salva, mas a conexão do Telegram ainda não foi confirmada.');
+      setInfo(status.running?'Envie “Desapega, testar conexão” no chat privado com o bot.':'Configuração salva, mas a conexão do Telegram ainda não foi confirmada.');
     } catch (e) {
       setError(e.message);
     }
@@ -611,6 +580,7 @@ export function SetupWizard({ onFinished, initialRules }) {
   const olxAcc = accounts.find((a) => a.platform === 'olx');
   const fbAcc = accounts.find((a) => a.platform === 'facebook');
   const waConnected = waStatus?.status === 'connected';
+  const tgConnected = tgStatus?.enabled && tgStatus?.running && tgStatus?.allowedChatIds?.length > 0;
   const qrSrc = waStatus?.qrCodeDataUrl || waStatus?.qrDataUrl || '';
 
   // Estado visual de cada pill do topo (NUNCA marca 'ignorado' como 'done' verde!)
@@ -627,17 +597,17 @@ export function SetupWizard({ onFinished, initialRules }) {
       if (prepState === 'falha') return 'failed';
     }
     if (stepId === 'C') {
-      if (olxAcc?.status === 'connected' || platformStates.olx === 'conectado') return 'done';
+      if (platformStates.olx === 'conectado') return 'done';
       if (platformStates.olx === 'ignorado') return 'skipped';
       if (platformStates.olx === 'falha_recuperavel' || platformStates.olx === 'impedimento_externo') return 'failed';
     }
     if (stepId === 'D') {
-      if (fbAcc?.status === 'connected' || platformStates.facebook === 'conectado') return 'done';
+      if (platformStates.facebook === 'conectado') return 'done';
       if (platformStates.facebook === 'ignorado') return 'skipped';
       if (platformStates.facebook === 'falha_recuperavel' || platformStates.facebook === 'impedimento_externo') return 'failed';
     }
     if (stepId === 'E') {
-      if (waConnected) return 'done';
+      if (waConnected || tgConnected) return 'done';
       if (waIgnored) return 'skipped';
       if (waStatus?.status === 'qr_ready' || waStatus?.status === 'connecting') return 'pending';
     }
@@ -796,8 +766,10 @@ export function SetupWizard({ onFinished, initialRules }) {
                 ))}
               </div>
 
-              <FreeCloudConnect />
-              <GroqSpeechConnect />
+              <details className="card stack">
+                <summary>IA na nuvem (opcional)</summary>
+                <FreeCloudConnect />
+              </details>
               <details className="card stack" aria-label="IA local opcional">
                 <summary>Alternativa local (avançado e opcional)</summary>
                 <strong>Preparação inteligente do modelo local (opcional)</strong>
@@ -821,8 +793,9 @@ export function SetupWizard({ onFinished, initialRules }) {
             const plat = currentStep.id === 'C' ? 'olx' : 'facebook';
             const title = plat === 'olx' ? 'Etapa C — Conectar minha OLX' : 'Etapa D — Conectar meu Facebook Marketplace';
             const acc = plat === 'olx' ? olxAcc : fbAcc;
-            const st = acc?.status === 'connected' ? 'conectado' : platformStates[plat];
+            const st = platformStates[plat];
             const busy = st === 'abrindo_navegador' || st === 'aguardando_usuario' || st === 'verificando_sessao';
+            const accessBlocked = st === 'impedimento_externo';
             const detail = platformDetails[plat];
 
             return (
@@ -836,7 +809,9 @@ export function SetupWizard({ onFinished, initialRules }) {
                   Nunca pedimos nem salvamos sua senha em texto puro. Ao concluir o login na janela,
                   clique em <strong>Terminei o login</strong> (fechar a janela manualmente apenas encerra a tentativa sem comprovar acesso).
                 </p>
-                {plat === 'olx' && <div className="alert alert-info">Se o Google rejeitar o navegador ou a OLX informar um bloqueio de rede, não insista. Confira o acesso em um navegador comum, fora do Desapega, ou utilize uma forma de login oficial alternativa da OLX. O acesso externo não conecta automaticamente o robô.</div>}
+                {accessBlocked && <div className="alert alert-info" role="status">
+                  Confira o login no site oficial, no navegador que você usa normalmente. Se a recusa continuar, procure o suporte da plataforma. Depois de resolver, volte para conectar e verificar a conta.
+                </div>}
                 <div className="card stack">
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <div>
@@ -847,7 +822,9 @@ export function SetupWizard({ onFinished, initialRules }) {
                     </div>
                     <StatusBadge status={st} />
                   </div>
-                  <div className="row" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {!accessBlocked && <details>
+                    <summary>Escolher navegador</summary>
+                    <div className="row" style={{ alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <label className="muted" style={{ fontSize: 12 }} htmlFor={`browser-select-${plat}`}>
                       Navegador para esta conta:
                     </label>
@@ -867,26 +844,27 @@ export function SetupWizard({ onFinished, initialRules }) {
                           </option>
                         ))}
                     </select>
-                  </div>
+                    </div>
+                  </details>}
                   <div className="row">
                     <button
                       className="btn btn-primary"
                       disabled={busy}
                       onClick={() => handleConnectPlatform(plat)}
                     >
-                      {busy ? 'Aguardando conclusão...' : plat === 'olx' ? 'Conectar minha OLX' : 'Conectar meu Facebook Marketplace'}
+                      {busy ? 'Aguardando conclusão...' : accessBlocked ? 'Conectar após resolver o acesso' : plat === 'olx' ? 'Conectar minha OLX' : 'Conectar meu Facebook Marketplace'}
                     </button>
-                    <button className="btn btn-primary" disabled={!busy || st === 'verificando_sessao'} onClick={() => handleFinishLoginPlatform(plat)}>
+                    <button className="btn btn-primary" disabled={st !== 'aguardando_usuario'} onClick={() => handleFinishLoginPlatform(plat)}>
                       Terminei o login
                     </button>
-                    <button className="btn" disabled={busy} onClick={() => handleCheckPlatform(plat)}>
+                    <button className="btn" disabled={busy || accessBlocked || !acc?.hasSession} onClick={() => handleCheckPlatform(plat)}>
                       Verificar sessão
                     </button>
                     <button className="btn" disabled={busy} onClick={() => handleIgnorePlatform(plat)}>
                       Ignorar por enquanto
                     </button>
                   </div>
-                  {detail && !detail.connected && (() => {
+                  {detail && st === 'falha_recuperavel' && (() => {
                     const used = detail.browserChannel || detail.result?.browserChannel || null;
                     const inv = detail.browserInventory || browserInventory;
                     const alternatives = (inv?.browsers || []).filter(
@@ -898,13 +876,13 @@ export function SetupWizard({ onFinished, initialRules }) {
                       <div className="alert alert-info stack" role="status">
                         <div>
                           <strong>
-                            {used ? `Falha ou bloqueio com o navegador "${used}".` : 'Falha ou bloqueio ao abrir a plataforma.'}
+                            {used ? `Falha técnica com o navegador "${used}".` : 'Falha técnica ao abrir a plataforma.'}
                           </strong>{' '}
                           {shownAlts.length > 0
                             ? 'Você pode testar com outro navegador compatível já disponível nesta máquina:'
                             : inv?.canProvisionChromium
                               ? 'Nenhum outro navegador oficial está pronto ainda. Posso baixar e preparar o Chromium embutido para testar:'
-                              : 'Se o bloqueio vier do Cloudflare/anti-bot da plataforma, não fazemos bypass automático; confira o acesso no navegador comum ou instale Chrome/Edge oficial.'}
+                              : 'Confira se o navegador está instalado e tente novamente.'}
                         </div>
                         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
                           {shownAlts.map((alt) => (
@@ -933,7 +911,7 @@ export function SetupWizard({ onFinished, initialRules }) {
                   {detail && (
                     <details className="tech-details">
                       <summary>Detalhes técnicos</summary>
-                      <pre>{JSON.stringify(detail, null, 2)}</pre>
+                      <p className="muted">{detail.result?.reasonCode || detail.status || 'Sem código de diagnóstico'}</p>
                     </details>
                   )}
                 </div>
@@ -944,9 +922,10 @@ export function SetupWizard({ onFinished, initialRules }) {
           {currentStep.id === 'E' && (
             <div className="stack">
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <h3 style={{ margin: 0 }}>Etapa E — Vincular WhatsApp (e Telegram opcional)</h3>
-                <StatusBadge status={waIgnored ? 'ignorado' : waStatus?.status || 'disconnected'} />
+                <h3 style={{ margin: 0 }}>Etapa E — Vincular WhatsApp ou Telegram</h3>
+                <StatusBadge status={waConnected || tgConnected ? 'connected' : waIgnored ? 'ignorado' : waStatus?.status || 'disconnected'} />
               </div>
+              <p className="muted">Conecte o WhatsApp ou o Telegram. Envie <strong>Desapega, testar conexão</strong> pelo canal escolhido e aguarde a resposta. Depois, use texto e fotos reais para cadastrar um celular.</p>
               <div className="grid-2">
                 <div className="card stack">
                   <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -1066,9 +1045,12 @@ export function SetupWizard({ onFinished, initialRules }) {
                 </div>
 
                 <div className="card stack">
-                  <strong>Telegram (opcional)</strong>
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <strong>Telegram</strong>
+                    <StatusBadge status={tgConnected ? 'connected' : 'disconnected'} />
+                  </div>
                   <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-                    Se desejar receber notificações ou enviar comandos também pelo Telegram, informe o token do seu bot.
+                    Para usar o Telegram, informe o token do seu bot e o ID do chat privado.
                   </p>
                   <div className="field">
                     <label htmlFor="tg-bot-token">Bot Token</label>
@@ -1119,7 +1101,7 @@ export function SetupWizard({ onFinished, initialRules }) {
               <div className="card stack">
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <strong>Estado geral do Desapega</strong>
-                  <StatusBadge status={diag?.status || 'homologacao_real'} label={diag?.status === 'homologacao_real' ? 'Operação comercial pendente' : undefined} />
+                      <StatusBadge status={readiness?.commercialReady ? 'ready' : 'homologacao_real'} label={readiness?.commercialReady ? 'Operação pronta' : 'Operação comercial pendente'} />
                 </div>
                 <div className="grid-3">
                   <div className="card" style={{ background: 'var(--surface-muted)' }}>
@@ -1131,15 +1113,15 @@ export function SetupWizard({ onFinished, initialRules }) {
                   <div className="card" style={{ background: 'var(--surface-muted)' }}>
                     <div className="kpi-label">Contas de venda</div>
                     <div style={{ fontSize: 13, marginTop: 4 }}>
-                      OLX: {olxAcc?.status === 'connected' ? 'Conectada' : platformStates.olx === 'ignorado' ? 'Ignorada' : 'Pendente'}
+                      OLX: {platformStates.olx === 'conectado' ? 'Conectada' : platformStates.olx === 'ignorado' ? 'Ignorada' : platformStates.olx === 'impedimento_externo' ? 'Acesso bloqueado' : 'Pendente'}
                       {' • '}
-                      FB: {fbAcc?.status === 'connected' ? 'Conectado' : platformStates.facebook === 'ignorado' ? 'Ignorado' : 'Pendente'}
+                      FB: {platformStates.facebook === 'conectado' ? 'Conectado' : platformStates.facebook === 'ignorado' ? 'Ignorado' : platformStates.facebook === 'impedimento_externo' ? 'Acesso bloqueado' : 'Pendente'}
                     </div>
                   </div>
                   <div className="card" style={{ background: 'var(--surface-muted)' }}>
-                    <div className="kpi-label">WhatsApp</div>
+                    <div className="kpi-label">Canal no celular</div>
                     <div style={{ fontSize: 13, marginTop: 4 }}>
-                      {waConnected ? 'Conectado' : waIgnored ? 'Ignorado' : 'Pendente'}
+                      {waConnected && tgConnected ? 'WhatsApp e Telegram' : waConnected ? 'WhatsApp conectado' : tgConnected ? 'Telegram conectado' : 'Pendente'}
                     </div>
                   </div>
                 </div>

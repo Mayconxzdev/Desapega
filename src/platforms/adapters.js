@@ -316,6 +316,14 @@ export class MarketplaceAdapter {
       }
     };
 
+    const blockedLogin = (reasonCode, reason, { recoverable = false } = {}) => {
+      emitState(CONNECT_STATES.NEEDS_INTERVENTION, reason);
+      return {
+        connected: false, platform: this.platform.id, status: 'assisted_required',
+        state: CONNECT_STATES.NEEDS_INTERVENTION, reasonCode, blocked: true, recoverable, reason,
+      };
+    };
+
     emitState(CONNECT_STATES.OPENING_BROWSER);
 
     // Pré-checagem de DNS antes de tentar navegar para detectar impedimentos externos (ex.: NXDOMAIN)
@@ -371,16 +379,7 @@ export class MarketplaceAdapter {
       const challenge = await detectSecurityChallenge(activePage);
       if (challenge.detected) {
         this.#recordBlock('connectAccount', challenge.reason, activePage.url());
-        emitState(CONNECT_STATES.NEEDS_INTERVENTION, challenge.reason);
-        return {
-          connected: false,
-          platform: this.platform.id,
-          status: 'assisted_required',
-          state: CONNECT_STATES.NEEDS_INTERVENTION,
-          blocked: true,
-          recoverable: true,
-          reason: challenge.reason,
-        };
+        return blockedLogin('login_security_challenge', 'A plataforma solicitou uma verificação ou restringiu o acesso.', { recoverable: true });
       }
 
       emitState(CONNECT_STATES.WAITING_USER);
@@ -401,9 +400,11 @@ export class MarketplaceAdapter {
       );
 
       if (authOutcome === 'identity_provider_rejected') {
-        const reason='O provedor de login recusou esta sessão. Use o navegador convencional para acessar sua conta ou procure o suporte da plataforma. Não repetiremos automaticamente.';
-        emitState(CONNECT_STATES.NEEDS_INTERVENTION, reason);
-        return {connected:false,platform:this.platform.id,status:'assisted_required',state:CONNECT_STATES.NEEDS_INTERVENTION,reasonCode:'identity_provider_rejected',blocked:true,recoverable:true,reason};
+        return blockedLogin(authOutcome, 'O provedor de login recusou esta sessão.');
+      }
+      if (authOutcome === 'platform_access_denied') {
+        this.#recordBlock('connectAccount', authOutcome, activePage.url());
+        return blockedLogin(authOutcome, 'A plataforma recusou o acesso à conta.');
       }
       if (windowClosedManually || authOutcome === 'window_closed') {
         const msg = 'Janela do navegador fechada manualmente antes da confirmação de login.';
@@ -441,8 +442,16 @@ export class MarketplaceAdapter {
         const verifyPage=separate ? await activeContext.newPage() : activePage;
         try {
           await verifyPage.goto(this.platform.sellingUrl,{waitUntil:'domcontentloaded',timeout:30000});
-          sellingAreaVerified=isAllowedUrl(this.platform.id,verifyPage.url()) &&
-            !(await detectSecurityChallenge(verifyPage)).detected && await this.#hasAuthIndicator(verifyPage);
+          if (isAllowedUrl(this.platform.id, verifyPage.url())) {
+            const challenge = await detectSecurityChallenge(verifyPage);
+            if (challenge.detected) {
+              this.#recordBlock('connectAccount', challenge.reason, verifyPage.url());
+              return blockedLogin('selling_area_restricted', 'A plataforma restringiu o acesso à área dos seus anúncios.');
+            }
+            sellingAreaVerified = await this.#hasAuthIndicator(verifyPage);
+          } else {
+            sellingAreaVerified = false;
+          }
         } finally { if(separate) await verifyPage.close().catch(()=>{}); }
       }
 
@@ -535,7 +544,8 @@ export class MarketplaceAdapter {
           platform: this.platform.id,
           status: 'assisted_required',
           blocked: true,
-          reason: challenge.reason,
+          reasonCode: 'selling_area_restricted',
+          reason: 'A plataforma solicitou uma verificação ou restringiu o acesso à área dos seus anúncios.',
         };
       }
       const isAuth = await this.#hasAuthIndicator(activePage);
@@ -1371,11 +1381,18 @@ export class MarketplaceAdapter {
         this._resolveFinishLogin = null;
         return 'window_closed';
       }
-      // Rejeição OAuth em popup: Sempre tentar outro motor para contornar o provedor.
+      // Reconheça a recusa oficial antes de aceitar o sinal de fim do login.
       const openPages=page.context?.()?.pages?.() || [page];
       if(openPages.some(p=>{try{const u=new URL(p.url());return u.hostname==='accounts.google.com' && /\/signin\/rejected(?:\/|$)/.test(u.pathname);}catch{return false;}})){
         this._resolveFinishLogin=null;
         return 'identity_provider_rejected';
+      }
+      if (isAllowedUrl(this.platform.id, page.url()) && typeof page.getByText === 'function') {
+        const denial = /houve um problema ao acessar sua conta|sorry, you have been blocked/i;
+        if (await page.getByText(denial).count().catch(() => 0)) {
+          this._resolveFinishLogin = null;
+          return 'platform_access_denied';
+        }
       }
       if (finishTriggered || (await this.#hasAuthIndicator(page))) {
         this._resolveFinishLogin = null;

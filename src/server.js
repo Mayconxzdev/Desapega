@@ -322,10 +322,10 @@ export function createApplication(config = appConfig(), deps = {}) {
   const speechGateway=new GroqSpeechGateway({store,dataDir:config.dataDir});
   const whatsapp =
     deps.whatsapp ??
-    new WhatsAppChannel({ store, security, dataDir: config.dataDir,speechGateway });
+    new WhatsAppChannel({ store, security, dataDir: config.dataDir });
   const telegram =
     deps.telegram ??
-    new TelegramChannel({ store, security, dataDir:config.dataDir,speechGateway });
+    new TelegramChannel({ store, security, dataDir: config.dataDir });
   const notifications=new NotificationRuntime({store,whatsapp,telegram});
   const saleSignals=new SaleSignalRuntime({store,notifications,level:()=>autonomy.status({ready:autonomyReady()}).expandedAutonomy?'A4':'A0'});
   const negotiation = deps.negotiation ?? new NegotiationEngine({ store, whatsapp, aiRouter, notifications, agents, saleSignals });
@@ -573,9 +573,9 @@ export function createApplication(config = appConfig(), deps = {}) {
   // Conecta mensagens recebidas do vendedor no WhatsApp e Telegram ao processador NLP
   whatsapp.onMessage(async (msg) => {
     if (!msg.isAuthorizedSeller) return;
-    if(msg.voiceUnsupported){
-      if(!msg.text&&!msg.media?.length){await whatsapp.sendMessage(msg.from,'N?o consegui transcrever esse ?udio. Envie as informa??es por texto, ou conecte a transcri??o opcional nas configura??es.').catch(()=>{});return;}
-      await whatsapp.sendMessage(msg.from,'O ?udio n?o foi transcrito. Envie os detalhes por texto; s? usarei as informa??es recebidas com clareza.').catch(()=>{});
+    if (msg.voiceUnsupported && !msg.text && !msg.media?.length) {
+      await whatsapp.sendMessage(msg.from, 'Envie os dados do celular por texto. Você também pode anexar fotos.').catch(() => {});
+      return;
     }
     const result = await nlp.handleSellerMessage({
       senderKey: `wa:${whatsapp.dedicatedMode===false?whatsapp.connectedPhone:whatsapp.authorizedSellerPhone}`,
@@ -592,9 +592,9 @@ export function createApplication(config = appConfig(), deps = {}) {
   });
 
   telegram.onMessage(async (msg) => {
-    if(msg.voiceUnsupported){
-      await telegram.sendMessage(msg.chatId,'O ?udio n?o foi transcrito. Envie os dados em texto ou conecte a transcri??o opcional nas configura??es.').catch(()=>{});
-      if(!msg.text&&!msg.media?.length)return;
+    if (msg.voiceUnsupported && !msg.text && !msg.media?.length) {
+      await telegram.sendMessage(msg.chatId, 'Envie os dados do celular por texto. Você também pode anexar fotos.').catch(() => {});
+      return;
     }
     const result = await nlp.handleSellerMessage({
       senderKey: `tg:${msg.chatId}`,

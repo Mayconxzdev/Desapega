@@ -173,6 +173,91 @@ test('Telegram: desabilitado por padrão, configurável e long-polling com filtr
   }
 });
 
+test('WhatsApp e Telegram: texto com fotos cadastra o S23 sem revelar o piso de negociação', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'desapega-seller-photo-'));
+  const store = new Store(dir);
+  try {
+    const nlp = new SalesNlpProcessor({ store });
+    for (const [senderKey, isFromMe] of [['wa:5511988887777', true], ['tg:42', false]]) {
+      const input = {
+        senderKey,
+        isFromMe,
+        messageIds: ['seller-photo-1', 'seller-photo-2'],
+        text: 'S23 de 128 GB, bem conservado, com caixa. Quero 1800 nele, pode negociar até 1650.',
+        media: [{ url: '/api/media/foto1.jpg' }, { url: '/api/media/foto2.jpg' }],
+      };
+      const result = await nlp.handleSellerMessage(input);
+      assert.equal(result.action, 'product_queued');
+      assert.equal(result.product.title, 'Galaxy S23 128 GB');
+      assert.equal(result.product.brand, 'Samsung');
+      assert.equal(result.product.condition, 'bem conservado');
+      assert.equal(result.product.priceCents, 180000);
+      assert.equal(result.product.minPriceCents, 165000);
+      assert.deepEqual(result.product.photos, ['/api/media/foto1.jpg', '/api/media/foto2.jpg']);
+      assert.match(result.product.description, /com caixa/);
+      assert.doesNotMatch(result.product.description, /1\.?650|negociar|nele/i);
+      assert.match(result.reply, /ainda não publicado/i);
+      assert.doesNotMatch(result.reply, /1\.?650/);
+      assert.deepEqual(result.jobs.map(j => j.platform), ['olx', 'facebook']);
+      assert.equal((await nlp.handleSellerMessage(input)).action, 'duplicate_command');
+    }
+    assert.equal(store.listProducts().length, 2);
+    assert.equal(store.listJobs().length, 4);
+    const rejected = await nlp.handleSellerMessage({
+      senderKey: 'tg:42',
+      text: 'S24 Ultra de 256 GB. Quero 2500, não pode negociar até 2000.',
+      media: [{ url: '/api/media/foto3.jpg' }],
+    });
+    assert.equal(rejected.action, 'clarification_needed');
+    assert.equal(store.listProducts().length, 2);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Desapega, testar conexão recebe WhatsApp ou Telegram e enfileira a resposta só para o vendedor', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'desapega-seller-probe-'));
+  const store = new Store(dir);
+  const sellerPhone = '5511988887777';
+  const probe = 'Desapega, testar conexão';
+  const whatsapp = new WhatsAppChannel({ store, dataDir: dir, debounceMs: 0 });
+  whatsapp.setDedicatedMode(false);
+  whatsapp.connectedPhone = sellerPhone;
+  const telegram = new TelegramChannel({ store, fetchImpl: async () => Response.json({ ok: true, result: [
+    { update_id: 1, message: { message_id: 1, chat: { id: 33, type: 'private' }, from: { id: 33 }, text: probe } },
+    { update_id: 2, message: { message_id: 2, chat: { id: 42, type: 'private' }, from: { id: 42 }, text: probe } },
+  ] }) });
+  telegram.configure({ botToken: '123:synthetic', enabled: true, allowedChatIds: ['42'] });
+  const config = appConfig({ port: 0, dataDir: dir, disableBackgroundWorker: true, disableAutoRestore: true });
+  const app = createApplication(config, { store, whatsapp, telegram });
+  try {
+    const sendFromPhone = (id, text, phone = sellerPhone) => whatsapp._handleIncomingMessage({
+      key: { remoteJid: `${phone}@s.whatsapp.net`, fromMe: true, id },
+      message: { conversation: text },
+    });
+    await sendFromPhone('probe-1', probe);
+    await sendFromPhone('probe-1', probe);
+    await sendFromPhone('other-chat', probe, '5511999990000');
+    await sendFromPhone('personal-note', 'testar conexão');
+    assert.equal((await telegram.pollOnce()).length, 1);
+    assert.equal((await telegram.pollOnce()).length, 0);
+
+    const responses = store.listOutbox({ status: 'pending' });
+    assert.equal(responses.length, 2);
+    assert.deepEqual(responses.map(({ payload }) => payload.route).sort((a, b) => a.channel.localeCompare(b.channel)), [
+      { channel: 'telegram', recipient: '42' },
+      { channel: 'whatsapp', recipient: sellerPhone },
+    ]);
+    for (const { payload } of responses) assert.match(payload.text, /recebi sua mensagem/i);
+    assert.equal(store.listProducts().length, 0);
+    assert.equal(store.listJobs().length, 0);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('SalesNlpProcessor: comandos em português, associação de fotos e clarificação sem inventar dados', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'desapega-nlp-'));
   const store = new Store(dir);
