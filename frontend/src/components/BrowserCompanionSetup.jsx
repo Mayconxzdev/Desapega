@@ -82,9 +82,11 @@ export function BrowserCompanionSetup({compact=false}){
   const clients=Array.isArray(bridge?.activeClients)?bridge.activeClients:[];
   const tabs=clients.flatMap(c=>Array.isArray(c.marketplaceTabs)?c.marketplaceTabs:[]);
   const observed=new Set(tabs.map(t=>readableTab(t.url)));
-  const duplicates=clients.length>1;
+  // Uma instalação em Brave e outra em Chrome são legítimas: uma ponte por navegador escolhido.
+  const expectedClients=new Set([olx,facebook].filter(Boolean)).size;
+  const duplicates=clients.filter(c=>c.extensionId===setup?.expectedExtensionId).length>expectedClients;
   const legacyClients=clients.some(c=>c.extensionId&&c.extensionId!==setup?.expectedExtensionId);
-  const identityUnverified=clients.length>0&&!clients.some(c=>c.extensionId===setup?.expectedExtensionId);
+  const identityUnverified=clients.some(c=>!c.extensionId);
   return <section className="card stack" aria-label="Preparação automática dos navegadores">
     <strong>Meus navegadores e Companion</strong>
     <p className="muted">Escolha o navegador onde usa cada conta. O Desapega detecta o que já está instalado, prepara a comunicação local e guarda sua escolha. O navegador exige que você aprove o carregamento da extensão uma vez.</p>

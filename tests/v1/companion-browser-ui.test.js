@@ -34,7 +34,11 @@ test('Windows browser onboarding UI selects browsers, registers host, opens trus
     chosen.push(body);
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({selected:body,expectedExtensionId:makeState().expectedExtensionId,registration:[{browser:'brave',registered:true},{browser:'chrome',registered:true}],installationRequiresApproval:true})});
   });
-  await page.route('**/api/extension/status',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({connected:false,activeClients:[],nativeMessagingRegistrations:[]})}));
+  let legacyClient=false;
+  await page.route('**/api/extension/status',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({connected:true,
+    activeClients:[{extensionId:'mmgfcmjffmmedlccbcbjgakpmlgljdmh',marketplaceTabs:[{url:'https://www.olx.com.br/'}]},
+      {extensionId:legacyClient?'bbmojjknpiacfmedgggffoeiokdilbpn':'mmgfcmjffmmedlccbcbjgakpmlgljdmh',marketplaceTabs:[{url:'https://www.facebook.com/marketplace/'}]}],
+    nativeMessagingRegistrations:[]})}));
   await page.route('**/api/extension/open-browser',route=>{
     opened.push(JSON.parse(route.request().postData()));
     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({launched:true})});
@@ -57,5 +61,9 @@ test('Windows browser onboarding UI selects browsers, registers host, opens trus
   await setup.getByRole('button',{name:'Abrir OLX e Facebook escolhidos'}).click();
   assert.deepEqual(opened.map(x=>[x.browser,x.kind]),[['brave','extensions'],['brave','olx'],['chrome','facebook']]);
   assert.ok(opened.every(x=>x.confirm===true));
+  assert.equal(await setup.getByRole('alert').count(),0,'Brave + Chrome com a mesma extensão são duas pontes válidas.');
+  legacyClient=true;
+  await setup.getByRole('button',{name:'Verificar conexão'}).click();
+  await setup.getByText('Há uma extensão antiga',{exact:false}).waitFor();
   assert.deepEqual(errors,[]);
 });
