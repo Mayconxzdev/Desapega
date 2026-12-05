@@ -27,8 +27,9 @@ $root=(Resolve-Path -LiteralPath $RepoDir).Path
 if(-not (Get-Command git -ErrorAction SilentlyContinue)){throw 'Git não instalado. O agente local deve instalar o Git antes de sincronizar fontes.'}
 $top=(& git -C $root rev-parse --show-toplevel 2>$null)
 if($LASTEXITCODE -ne 0 -or -not $top){throw 'Execute dentro do checkout do Desapega.'}
-$top=[IO.Path]::GetFullPath(([string]$top).Trim())
-if($top.TrimEnd('\','/') -ine $root.TrimEnd('\','/')){throw 'O caminho indicado não é a raiz do repositório.'}
+$top=[IO.Path]::GetFullPath(([string]$top).Trim().Replace('/',[IO.Path]::DirectorySeparatorChar))
+$rootCanonical=[IO.Path]::GetFullPath($root.Replace('/',[IO.Path]::DirectorySeparatorChar))
+if($top.TrimEnd('\','/') -ine $rootCanonical.TrimEnd('\','/')){throw 'O caminho indicado não é a raiz do repositório.'}
 $origin=(& git -C $root remote get-url origin 2>$null)
 if($LASTEXITCODE -ne 0 -or $origin -notmatch '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/|https://[^/@]+@github\.com/)(Mayconxzdev/Desapega)(\.git)?/?$'){
  throw 'Origin não corresponde ao repositório oficial Mayconxzdev/Desapega.'
