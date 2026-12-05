@@ -23,6 +23,9 @@ function run(name,args,cwd=root){
  if(result.error||result.status!==0)throw Error(name+' failed; see '+log);
  return stdout;
 }
+// Build the exact frontend sources before browser/UI tests; stale dist
+// files could otherwise yield false negatives or validate the wrong revision.
+run('frontend-build',['--prefix','frontend','run','build']);
 const testOutput=run('homologation',['run','test:homologation']);
 const t=validateTapSummary(testOutput,0);
 const summary=testOutput.match(/^PHASE1_TEST_GATE=(.+)$/m);
