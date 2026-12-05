@@ -172,6 +172,9 @@ export function SetupWizard({ onFinished, initialRules }) {
   const [errorObj, setErrorObj] = useState(null);
   const [info, setInfo] = useState('');
   const [finishing, setFinishing] = useState(false);
+  const [ownerAuthorized,setOwnerAuthorized]=useState(false);
+  const [activatingCommerce,setActivatingCommerce]=useState(false);
+  const [activationResult,setActivationResult]=useState(null);
 
   const pollTimerRef = useRef(null);
   const autoPrepRef = useRef(false);
@@ -574,6 +577,21 @@ export function SetupWizard({ onFinished, initialRules }) {
     } catch (e) {
       setError(e.message);
     }
+  }
+
+  async function handleActivateCommerce() {
+    if(activatingCommerce||!ownerAuthorized||!rulesConfirmed)return;
+    setActivatingCommerce(true);setError('');setInfo('');
+    try{
+      const connected=accounts.filter(a=>['olx','facebook'].includes(a.platform)&&a.status==='connected'&&a.hasSession).map(a=>a.platform);
+      if(!connected.length)throw Error('Conecte e verifique uma conta de venda antes de ativar.');
+      const result=await api.setLiveMode({enabled:true,confirmOwnerAuthorization:true,platforms:connected});
+      const approved=result.authorizedPlatforms||[];
+      if(!approved.length||!result.livePublishingEnabled)throw Error('Nenhuma operação externa foi autorizada. Confira a sessão.');
+      setActivationResult({platforms:approved,expiresAt:result.expiresAt});
+      setReadiness(await api.getSetupReadiness());
+      setInfo('Operação comercial ativada para '+approved.map(id=>id==='facebook'?'Facebook':'OLX').join(' e ')+'.');
+    }catch(error){setError(error.message);}finally{setActivatingCommerce(false);}
   }
 
   async function handleFinishWizard() {
@@ -1126,7 +1144,23 @@ export function SetupWizard({ onFinished, initialRules }) {
                   </div>
                 </div>
                 <div className="stack">
-                  {readiness&&<div className="stack" role="status"><strong>{readiness.commercialReady?'Requisitos comerciais verificados':'Configuração ainda não habilita vendas externas'}</strong>{Object.entries(readiness.platforms).map(([id,p])=><div key={id} className="muted">{id==='olx'?'OLX':'Marketplace'}: {p.ready?'operações autorizadas e homologadas':({login_required:'login necessário',live_disabled:'operações externas desativadas',authorization_required:'autorização necessária',homologation_required:'homologação necessária'}[p.reason]||'pendente')} ({Object.keys(p.operations).length-p.pending.length}/{Object.keys(p.operations).length})</div>)}<div className="muted">Canal do vendedor: {readiness.channels.ready?'conectado':'pendente'} • IA: {readiness.ai.provider}</div></div>}
+                  {readiness&&<div className="stack" role="status"><strong>{readiness.commercialReady?'Requisitos comerciais verificados':'Configuração ainda não habilita vendas externas'}</strong>{Object.entries(readiness.platforms||{}).map(([id,p])=><div key={id} className="muted">{id==='olx'?'OLX':'Marketplace'}: {p.ready?'operações autorizadas e homologadas':({login_required:'login necessário',live_disabled:'operações externas desativadas',authorization_required:'autorização necessária',homologation_required:'homologação necessária'}[p.reason]||'pendente')} ({Object.keys(p.operations||{}).length-(p.pending?.length||0)}/{Object.keys(p.operations||{}).length})</div>)}<div className="muted">Canal do vendedor: {readiness.channels?.ready?'conectado':'pendente'} • IA: {readiness.ai?.provider||'regras locais'}</div></div>}
+                  <div className="card stack">
+                    <strong>Último passo: autorizar a operação comercial</strong>
+                    <p className="muted">Com as contas conectadas e suas regras confirmadas, o Desapega poderá publicar e responder automaticamente sem solicitar aprovação por anúncio. Segurança, limites de preço, login e restrições de cada plataforma continuam sendo respeitados.</p>
+                    {activationResult
+                      ? <div role="status" className="alert alert-success">Operação ativada para: {activationResult.platforms.map(x=>x==='facebook'?'Facebook Marketplace':'OLX').join(' e ')}. Consulte o estado individual de cada plataforma no painel.</div>
+                      : <>
+                        <label className="row"><input type="checkbox" checked={ownerAuthorized} onChange={e=>setOwnerAuthorized(e.target.checked)} /> Sou titular das contas conectadas e autorizo publicação e atendimento automáticos dentro das regras informadas.</label>
+                        <button className="btn btn-primary" type="button"
+                          disabled={!rulesConfirmed||!ownerAuthorized||activatingCommerce||!accounts.some(a=>['olx','facebook'].includes(a.platform)&&a.status==='connected'&&a.hasSession)}
+                          onClick={handleActivateCommerce}>
+                          {activatingCommerce?'Verificando contas...':'Ativar publicação e atendimento'}
+                        </button>
+                        {!rulesConfirmed&&<div className="muted">Confirme as regras comerciais na etapa anterior.</div>}
+                        {!accounts.some(a=>['olx','facebook'].includes(a.platform)&&a.status==='connected'&&a.hasSession)&&<div className="muted">Conecte e verifique pelo menos uma das contas para ativar. Você pode concluir a instalação e conectar depois.</div>}
+                      </>}
+                  </div>
                   <button className="btn btn-primary" disabled={finishing} onClick={handleFinishWizard}>
                     {finishing ? 'Finalizando...' : 'Ir para o Painel Principal'}
                   </button>

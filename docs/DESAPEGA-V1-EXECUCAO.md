@@ -112,7 +112,7 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W6+.2 | [ ] PARCIAL | Voz WhatsApp/Telegram com Groq opcional consentido e cotas locais; 19/19 focal, sem transcrição real confirmada | 7aef9a6 |
 | W6+.3 | [ ] PARCIAL | OmniRoute opcional com rota real zero custo ou dispensar | standalone/smoke W5 |
 | W12.1 | [ ] PARCIAL | Sete métricas com denominador, sem amostra=null e UI recolhida; 10/10 focal, suite final em curso | 23fe548 |
-| W12.2 | [ ] PARCIAL | Setup Windows legado verificado, guia físico e script de release com SHA/manifesto; candidato da revisão final pendente de QA | docs/v1/43; scripts/build-installer.ps1 |
+| W12.2 | [ ] EM_EXECUCAO | Setup leve + CTA de autorização na etapa G; NSIS hash/extração e smoke físico isolado | ChatGPT; d3feb4b; QA da revisão em andamento, sem prova em segundo PC |
 | W12.3 | [ ] PARCIAL | PR #15 aberta para main; origin/desapega-nuvem em 23fe548, CI ainda executando, sem merge | https://github.com/Mayconxzdev/Desapega/pull/15 |
 | C01 | [ ] PENDENTE | Entrada real WhatsApp/Telegram, mídia | fixtures |
 | C02 | [ ] PENDENTE | Dois anúncios genuínos e verificados | FB histórico |

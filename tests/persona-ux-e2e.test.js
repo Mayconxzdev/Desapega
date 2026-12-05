@@ -145,6 +145,11 @@ test('Real-UI 8-Persona Playwright QA Suite (Desapega Hybrid 2.0)', async (t) =>
       const stepGText = await page.locator('.wizard-body').innerText();
       assert.match(stepGText, /OLX:\s*Ignorada/i);
       assert.match(stepGText, /FB:\s*Ignorado/i);
+      // No account or owner consent: never accidentally activate real selling.
+      const activation=page.getByRole('button',{name:'Ativar publicação e atendimento'});
+      assert.equal(await activation.isDisabled(),true);
+      assert.equal(await page.getByLabel(/Sou titular das contas conectadas/).isChecked(),false);
+      assert.match(stepGText,/Último passo: autorizar a operação comercial/);
 
       await page.getByRole('button', { name: 'Ir para o Painel Principal' }).click();
       await page.locator('.app-shell').waitFor({ state: 'visible', timeout: 8000 });

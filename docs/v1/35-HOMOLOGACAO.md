@@ -29,7 +29,10 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib --target x86_64-pc-windows
 
 `qualify:autonomy` exige suíte completa sem fail/skip/cancelled/todo e valida auditoria npm de produção em raiz/frontend. Salva `qualification.json`, artefato e hashes dos logs. Registre *sourceReleaseId*, HEAD, quantidade de testes, duração, hashes, ambiente e tipo de prova. Não compartilhe dados pessoais, chave/cookie, piso, QR ou texto de comprador nos relatórios. Se a suíte falhar, corrigir o código e executar novamente; não editar o TAP para forçar verde.
 
-Para novo instalador: `powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1` e `powershell -ExecutionPolicy Bypass -File scripts/verify-v1-installer.ps1 -Installer <caminho-do-exe>`. Guardar SHA256, bytes, versão interna e Authenticode. **NotSigned é uma limitação explícita**. Não reduzir controles Windows para permitir instalação.
+Para novo instalador: `powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1` e `powershell -ExecutionPolicy Bypass -File scripts/verify-v1-installer.ps1 -Installer <caminho-do-exe>`.
+
+Após compilar **a mesma revisão já homologada**, registre as provas: `scripts/verify-v1-installer.ps1 -Installer <exe> -ReportPath <integridade.json>` verifica arquivos extraídos e MCP; `scripts/qa-native-installer.ps1 -Installer <exe> -ReportPath <nativo.json>` abre uma janela real e o sidecar somente em perfil isolado, verifica autenticação e encerra os processos próprios. Não executa operações de marketplace nem substitui teste em outro PC. Após ambos e a qualificação integral, `node scripts/write-release-manifest.mjs <exe> <qualificacao> <integridade.json> <nativo.json>` cria o manifesto com SHA-256, estado NotSigned e `commercialProof=false`; recusa revisão ou artefatos divergentes. Copie candidato e manifesto juntos. D01/D02 ainda exigem instalação limpa, upgrade e desinstalação em Windows de destino.
+ Guardar SHA256, bytes, versão interna e Authenticode. **NotSigned é uma limitação explícita**. Não reduzir controles Windows para permitir instalação.
 
 ## Matriz física e comercial
 

@@ -4,7 +4,8 @@
 #>
 param(
   [Parameter(Mandatory=$true)][string]$Installer,
-  [string]$SevenZip = (Join-Path $env:ProgramFiles '7-Zip\7z.exe')
+  [string]$SevenZip = (Join-Path $env:ProgramFiles '7-Zip\7z.exe'),
+  [string]$ReportPath
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
@@ -36,14 +37,21 @@ try {
     if($LASTEXITCODE -ne 0){throw 'Smoke do pacote extraido falhou.'}
   }finally{Pop-Location}
   $item=Get-Item -LiteralPath $exe
-  [PSCustomObject]@{
+  $report=[PSCustomObject]@{
     Installer=$item.FullName
     Bytes=$item.Length
     Sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Signature=(Get-AuthenticodeSignature -LiteralPath $exe).Status.ToString()
     MatchingSidecarFiles=$files.Count
     CommercialProof=$false
-  }|ConvertTo-Json
+  }
+  $json=$report|ConvertTo-Json
+  if($ReportPath){
+    $full=[IO.Path]::GetFullPath($ReportPath)
+    if(Test-Path -LiteralPath $full){throw 'Report path already exists.'}
+    [IO.File]::WriteAllText($full,$json,[Text.UTF8Encoding]::new($false))
+  }
+  $json
 }finally{
   Remove-Item -LiteralPath $extract -Recurse -Force
 }
