@@ -46,7 +46,18 @@ test('the connection field sends a pasted key only after consent',async t=>{
   if(await later.isVisible())await later.click();
   await page.getByRole('button',{name:'Configurações',exact:true}).click();
   await status;
+  // A interface simplificada mantém IA opcional recolhida até o usuário solicitá-la.
+  await page.getByText('IA na nuvem (opcional)',{exact:true}).click();
   const section=page.getByRole('region',{name:'Inteligência gratuita na nuvem'});
+  const providerSelect=section.getByLabel('Provedor gratuito');
+  assert.deepEqual(await providerSelect.locator('option').allTextContents(),['OpenRouter','Cloudflare Workers AI','GroqCloud']);
+  await providerSelect.selectOption('cloudflare');
+  assert.equal(await section.getByLabel('ID da conta Cloudflare').isVisible(),true);
+  assert.equal(await section.getByRole('button',{name:'Conectar gratuitamente'}).isDisabled(),true);
+  await providerSelect.selectOption('groq');
+  assert.equal(await section.getByText('a API ainda não comprova',{exact:false}).isVisible(),true);
+  assert.equal(await section.getByRole('button',{name:'Conectar gratuitamente'}).isDisabled(),true);
+  await providerSelect.selectOption('openrouter');
   const input=section.getByLabel('Chave de conexão');
   const paste=value=>input.evaluate((field,text)=>{
     const clipboardData=new DataTransfer();
@@ -59,7 +70,7 @@ test('the connection field sends a pasted key only after consent',async t=>{
   await paste('texto '+key);
   assert.equal(inspections,0);
   await paste(key);
-  await section.getByText('Conta gratuita reconhecida.',{exact:false}).waitFor();
+  await section.getByText('Plano gratuito verificado',{exact:false}).waitFor();
   assert.equal(inspections,1);
   assert.equal(await input.inputValue(),'');
 });
@@ -84,7 +95,7 @@ test('revoking consent cancels a connection while provider verification is pendi
   assert.notEqual(store.getSetting('ai.config',{}).cloudOptIn,true);
 });
 
-test('PKCE protects the callback state and uses an ephemeral loopback with zero credit limit',async t=>{
+test('PKCE protects the callback state and denial via a fresh private loopback path',async t=>{
   let ran=0;
   const o=new OpenRouterOAuth({connect:async()=>({state:'eligible'}),fetcher:async()=>{
     ran++;
@@ -95,16 +106,16 @@ test('PKCE protects the callback state and uses an ephemeral loopback with zero 
   const callback=new URL(auth.searchParams.get('callback_url'));
   assert.equal(callback.hostname,'127.0.0.1');
   assert.ok(Number(callback.port)>0);
-  assert.equal(callback.pathname,'/api/ai/oauth/callback');
-  assert.ok(callback.searchParams.get('callback_nonce'));
+  assert.match(callback.pathname,/^\/api\/ai\/oauth\/callback\/[A-Za-z0-9_-]{43}$/);
+  assert.equal(callback.searchParams.has('callback_nonce'),false);
   assert.equal(callback.searchParams.has('state'),false);
   assert.equal(auth.searchParams.get('key_label'),'Desapega');
-  assert.equal(auth.searchParams.get('limit'),'0');
+  assert.equal(auth.searchParams.has('limit'),false);
   assert.equal(auth.searchParams.get('expiration'),'never');
   const invalid=new URL(callback);
-  invalid.searchParams.set('callback_nonce','invalid');
+  invalid.pathname='/api/ai/oauth/callback/invalid';
   invalid.searchParams.set('error','access_denied');
-  assert.equal((await fetch(invalid)).status,400);
+  assert.equal((await fetch(invalid)).status,404);
   assert.equal(o.status().state,'awaiting');
   callback.searchParams.append('code','fixture-code');
   callback.searchParams.append('state',auth.searchParams.get('state'));

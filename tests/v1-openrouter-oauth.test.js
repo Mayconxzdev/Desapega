@@ -22,3 +22,27 @@ test('duplicate callback while exchange pending cannot mint a second key',async 
  let release,exchanges=0,connected=0;const gate=new Promise(r=>release=r);const o=new OpenRouterOAuth({connect:async()=>{connected++;return {state:'eligible'}},fetcher:async()=>{exchanges++;await gate;return {ok:true,json:async()=>({key:'test-secret'})}}});t.after(()=>{release();o.cancel()});
  const first=await o.start();assert.equal((await fetch(callback(first.authorizationUrl))).status,200);assert.equal((await fetch(callback(first.authorizationUrl))).status,404);o.cancel();release();await new Promise(r=>setTimeout(r,20));assert.equal(exchanges,1);assert.equal(connected,0);
 });
+test('OpenRouter can replace the callback query with only its documented code and state',async t=>{
+ const o=new OpenRouterOAuth({connect:async()=>({state:'eligible'}),fetcher:async()=>({ok:true,json:async()=>({key:'fixture-key'})})});
+ t.after(()=>o.cancel());
+ const auth=new URL((await o.start()).authorizationUrl);
+ const cb=new URL(auth.searchParams.get('callback_url'));
+ cb.search=new URLSearchParams({code:'fixture-code',state:auth.searchParams.get('state')}).toString();
+ assert.equal((await fetch(cb)).status,200);
+ assert.equal((await wait(o)).state,'eligible');
+});
+test('an OAuth denial without state is valid only on the active private path',async t=>{
+ const o=new OpenRouterOAuth({connect:async()=>assert.fail('external denial cannot create a connection'),fetcher:async()=>assert.fail('denial cannot exchange a code')});
+ t.after(()=>o.cancel());
+ const auth=new URL((await o.start()).authorizationUrl);
+ const cb=new URL(auth.searchParams.get('callback_url'));
+ cb.searchParams.set('error','access_denied');
+ const invalid=new URL(cb);
+ invalid.pathname='/api/ai/oauth/callback/another-attempt';
+ assert.equal((await fetch(invalid)).status,404);
+ const mixed=callback(auth.href,{error:'access_denied'});
+ assert.equal((await fetch(mixed)).status,400);
+ assert.equal(o.status().state,'awaiting');
+ assert.equal((await fetch(cb)).status,200);
+ assert.equal(o.status().state,'denied');
+});

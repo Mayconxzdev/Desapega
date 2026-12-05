@@ -14,6 +14,9 @@ releases/*.exe
 releases/*.manifest.json
 releases/*.exe.integrity.json
 releases/*.exe.native.json
+releases/*-integridade.json
+releases/LEIA-ME-PC-CASA-*.txt
+releases/pc-casa-*/
 qa-home-release/
 *.sqlite
 *.sqlite-*

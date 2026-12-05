@@ -1,212 +1,134 @@
-import React, { useEffect,useState } from 'react';
-import { Pause, Play, RefreshCw, AlertTriangle } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, Pause, Play } from 'lucide-react';
 import { api, formatDateTime } from '../api.js';
 import { StatusBadge } from '../components/StatusBadge.jsx';
+import { MARKETPLACES, accountPresentation, channelConnections, verifiedListing, verifiedSession } from '../sales-state.js';
 
-const JOB_KIND_LABELS = {
-  'prepare-listing': 'Preparar anúncio',
-  'publish-listing': 'Publicar anúncio',
-  'sync-inbox': 'Sincronizar caixa de entrada',
-  'reply-buyer': 'Responder comprador',
-  'update-listing': 'Atualizar anúncio',
-  'edit-listing': 'Editar anúncio',
-};
+function nextCheck(item) {
+  if (item?.status === 'running') return 'Consultando mensagens';
+  if (item?.status === 'scheduled' && item.nextAt) {
+    const time = formatDateTime(item.nextAt);
+    if (time !== '—') return 'Próxima consulta ' + time;
+  }
+  if (item?.status === 'waiting') return 'Aguardando a próxima consulta';
+  return '';
+}
+
+function nextSetupStep(data, channels) {
+  if (!channels.whatsapp && !channels.telegram) return ['Conectar pelo celular', 'E'];
+  const market = MARKETPLACES.find(item => !verifiedSession(data.accounts.find(account => account.platform === item.id)));
+  if (!data.accounts.some(verifiedSession) && market) return ['Conectar conta de venda', market.setupStep];
+  if (!data.setup?.rulesConfirmed) return ['Confirmar regras', 'F'];
+  return ['Revisar configuração', 'G'];
+}
 
 export function OverviewView({ data, onRefresh, onOpenWizard, onNavigate }) {
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  const [msg, setMsg] = useState('');
-  const [metrics,setMetrics]=useState(null);
-  useEffect(()=>{let active=true;api.getCooperativeStatus().then(s=>{if(active)setMetrics(s?.commercialMetrics??null)}).catch(()=>{});return()=>{active=false;}},[]);
+  const [error, setError] = useState('');
+  const accounts = data.accounts || [];
+  const listings = data.listings || [];
+  const channels = channelConnections(data);
+  const connected = channels.whatsapp || channels.telegram;
+  const paused = Boolean(data.worker?.paused ?? data.workerPaused);
+  const activeListings = listings.filter(verifiedListing);
+  const approvals = (data.approvals || []).filter(approval => approval.status === 'pending');
+  const readiness = data.readiness?.platforms;
+  const platformIsReady = market => {
+    const operations = readiness?.[market.id]?.operations;
+    return operations?.readInbox?.ready === true && operations?.sendMessage?.ready === true;
+  };
+  const canAttend = connected && MARKETPLACES.some(platformIsReady);
+  const hasEligibleListing = activeListings.some(listing => MARKETPLACES.some(market =>
+    market.id === listing.platform && platformIsReady(market)
+  ));
+  const [setupAction, setupStep] = nextSetupStep({ ...data, accounts }, channels);
 
-  const products = data?.products || [];
-  const listings = data?.listings || [];
-  const jobs = data?.jobs || [];
-  const accounts = data?.accounts || [];
-  const approvals = data?.approvals || [];
-  const conversations = data?.conversations || [];
-  const workerPaused = Boolean(data?.worker?.paused ?? data?.workerPaused);
-  const waStatus = data?.whatsapp?.status || 'disconnected';
-
-  const pendingApprovals = approvals.filter((a) => a.status === 'pending');
-  const publishedListings = listings.filter((l) => l.status === 'published');
-  const draftListings = listings.filter((l) => l.status === 'draft' || l.status === 'prepared');
+  let heading = 'Conclua a configuração';
+  let description = 'Conecte seu canal pelo celular e verifique uma conta de venda para acompanhar os anúncios.';
+  if (paused) {
+    heading = 'Atendimento pausado';
+    description = 'Retome quando quiser que o Desapega volte a processar anúncios e mensagens.';
+  } else if (canAttend) {
+    heading = hasEligibleListing ? 'Atendimento ativo' : 'Aguardando anúncios ativos';
+    description = hasEligibleListing
+      ? 'O Desapega verifica as mensagens das contas habilitadas. Você recebe os avisos pelo celular.'
+      : 'Envie texto e fotos pelo chat ou busque os anúncios que já publicou.';
+  } else if (data.livePublishingEnabled) {
+    heading = 'Atendimento ainda indisponível';
+    description = 'Confira a sessão da plataforma e os requisitos de atendimento.';
+  }
 
   async function toggleWorker() {
     setBusy(true);
-    setErr('');
-    setMsg('');
+    setError('');
     try {
-      if (workerPaused) {
-        await api.resumeWorker();
-        setMsg('Automação retomada.');
-      } else {
-        await api.pauseWorker();
-        setMsg('Automação pausada.');
-      }
+      if (paused) await api.resumeWorker();
+      else await api.pauseWorker();
       await onRefresh();
-    } catch (e) {
-      setErr(e.message || 'Falha ao alterar estado da automação.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleRunQueue() {
-    setBusy(true);
-    setErr('');
-    setMsg('');
-    try {
-      const results = await api.runJobs();
-      const count = Array.isArray(results) ? results.length : 0;
-      setMsg(count > 0 ? `Fila processada: ${count} tarefa(s) executada(s).` : 'Fila verificada: nenhuma tarefa pendente.');
-      await onRefresh();
-    } catch (e) {
-      setErr(e.message || 'Não foi possível executar a fila.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleRefreshClick() {
-    setBusy(true);
-    setErr('');
-    try {
-      await onRefresh();
-      const fresh=await api.getCooperativeStatus();setMetrics(fresh?.commercialMetrics??null);
-    } catch (e) {
-      setErr(e.message || 'Falha ao atualizar painel.');
+    } catch (err) {
+      setError(err.message || 'Não foi possível alterar o atendimento.');
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="stack">
-      {err && <div className="alert alert-danger" role="alert">{err}</div>}
-      {msg && <div className="alert alert-info" role="status">{msg}</div>}
-
-      <div className="card row" style={{ justifyContent: 'space-between' }}>
+    <div className="stack home-view">
+      {error && <div className="alert alert-danger" role="alert">{error}</div>}
+      <section className="card home-state" aria-labelledby="home-state-title">
         <div>
-          <div style={{ fontWeight: 700, fontSize: 15 }}>
-            Estado da operação: {workerPaused ? 'Pausada pelo usuário' : 'Ativa em segundo plano'}
-          </div>
-          <div className="muted" style={{ fontSize: 12 }}>
-            Modo de publicação: {data?.livePublishingEnabled ? 'Publicação real habilitada' : 'Rascunho seguro (requer homologação)'}
-          </div>
+          <h2 id="home-state-title">{heading}</h2>
+          <p className="muted">{description}</p>
         </div>
-        <div className="row">
-          <button className="btn" type="button" onClick={onOpenWizard}>Assistente inicial</button>
-          <button className="btn" type="button" disabled={busy} onClick={handleRunQueue}>Executar fila agora</button>
-          <button className={`btn ${workerPaused ? 'btn-primary' : 'btn-warning'}`} type="button" disabled={busy} onClick={toggleWorker}>
-            {workerPaused ? <><Play size={15} aria-hidden="true" /> Retomar automação</> : <><Pause size={15} aria-hidden="true" /> Pausar automação</>}
+        {paused || canAttend ? (
+          <button type="button" className={'btn' + (paused ? ' btn-primary' : '')} onClick={toggleWorker} disabled={busy}>
+            {paused ? <Play size={16} aria-hidden="true" /> : <Pause size={16} aria-hidden="true" />}
+            {paused ? 'Retomar automação' : 'Pausar automação'}
           </button>
-          <button className="btn" type="button" disabled={busy} onClick={handleRefreshClick} aria-label="Atualizar painel" title="Atualizar painel">
-            <RefreshCw size={15} aria-hidden="true" />
+        ) : (
+          <button type="button" className="btn btn-primary" onClick={() => onOpenWizard(setupStep)}>
+            {setupAction}<ArrowRight size={16} aria-hidden="true" />
           </button>
-        </div>
-      </div>
+        )}
+      </section>
 
-      <div className="grid-4">
-        <div className="card">
-          <div className="kpi-label">Celulares cadastrados</div>
-          <div className="kpi-value">{products.length}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Anúncios publicados / rascunhos</div>
-          <div className="kpi-value">{publishedListings.length}</div>
-          <div className="muted" style={{ fontSize: 12 }}>
-            {publishedListings.length} publicado(s) • {draftListings.length} rascunho(s)
-          </div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Conversas ativas</div>
-          <div className="kpi-value">{conversations.length}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Aprovações pendentes</div>
-          <div className="kpi-value" style={{ color: pendingApprovals.length ? 'var(--warning)' : 'inherit' }}>
-            {pendingApprovals.length}
-          </div>
-        </div>
-      </div>
+      {approvals.length > 0 && <p className="alert alert-warning" role="status">
+        {approvals.length === 1 ? 'Uma decisão aguarda sua resposta.' : approvals.length + ' decisões aguardam sua resposta.'}
+        {' '}Confira os avisos no canal que você conectou.
+      </p>}
 
-      <details className="card stack" aria-label="Indicadores de confiabilidade">
-        <summary>Saúde e confiabilidade da automação</summary>
-        {metrics ? <div className="grid-3">
-          {[
-           ['Publicações verificadas',metrics.publish_success_rate?.value===null?'Sem amostra':metrics.publish_success_rate.value+'%'],
-           ['Tempo até resposta',metrics.reply_p95?.ms===null?'Sem amostra':(metrics.reply_p95.ms/1000).toFixed(1)+' s (p95)'],
-           ['Respostas corrigidas',metrics.guard_reject_rate?.value===null?'Sem amostra':metrics.guard_reject_rate.value+'%'],
-           ['Cota texto',metrics.quota_burn_pct?.openrouter?.value===null?'Não conectada':metrics.quota_burn_pct.openrouter.value+'%'],
-           ['Cota áudio',metrics.quota_burn_pct?.groq?.value===null?'Não conectada':metrics.quota_burn_pct.groq.value+'%'],
-           ['Rascunho após sucesso',metrics.draft_leak?.value===null?'Sem observação':String(metrics.draft_leak.value)],
-           ['Venda marcada por engano',metrics.false_sale_rate?.value===null?'Sem amostra':metrics.false_sale_rate.value+'%'],
-           ['Autonomia',metrics.autonomy_level??'A0']
-          ].map(([name,value])=><div className="card" key={name}><div className="kpi-label">{name}</div><div className="kpi-value" style={{fontSize:18}}>{value}</div></div>)}
-        </div> : <p className="muted">Os indicadores aparecem quando o sistema reunir evidências.</p>}
-        <p className="muted" style={{fontSize:12}}>Últimos 30 dias. Valores sem amostra não são tratados como sucesso. Tempo de resposta é medido da criação da tarefa à confirmação. Não inclui dados de compradores.</p>
-      </details>
-
-      {pendingApprovals.length > 0 && (
-        <div className="card stack">
-          <div className="card-header" style={{ marginBottom: 4 }}>
-            <h3 className="card-title row"><AlertTriangle size={16} color="#b45309" aria-hidden="true" /> Pendências aguardando sua decisão</h3>
-            <button className="btn btn-sm" type="button" onClick={() => onNavigate('conversas')}>Ver em Conversas</button>
-          </div>
-          {pendingApprovals.slice(0, 4).map((ap) => (
-            <div key={ap.id} className="row" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+      <section className="card stack" aria-labelledby="home-accounts-title">
+        <div className="section-heading">
+          <h2 id="home-accounts-title" className="card-title">Contas de venda</h2>
+          <button type="button" className="btn btn-sm" onClick={() => onNavigate('anuncios')}>Ver anúncios</button>
+        </div>
+        <ul className="detail-list">
+          {MARKETPLACES.map(market => {
+            const account = accounts.find(item => item.platform === market.id);
+            const presentation = accountPresentation(account);
+            const count = activeListings.filter(listing => listing.platform === market.id).length;
+            const schedule = nextCheck(data.inboxSchedule?.platforms?.[market.id]);
+            return <li key={market.id} className="detail-row">
               <div>
-                <strong>{ap.summary}</strong>
-                <div className="muted" style={{ fontSize: 12 }}>{formatDateTime(ap.createdAt ?? ap.created_at)}</div>
-              </div>
-              <StatusBadge status={ap.status} />
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="grid-2">
-        <div className="card stack">
-          <div className="card-header" style={{ marginBottom: 4 }}>
-            <h3 className="card-title">Conexões</h3>
-            <button className="btn btn-sm" type="button" onClick={() => onNavigate('configuracoes')}>Gerenciar</button>
-          </div>
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span>OLX Brasil</span>
-            <StatusBadge status={accounts.find((a) => a.platform === 'olx')?.status || 'disconnected'} />
-          </div>
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span>Facebook Marketplace</span>
-            <StatusBadge status={accounts.find((a) => a.platform === 'facebook')?.status || 'disconnected'} />
-          </div>
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span>WhatsApp</span>
-            <StatusBadge status={waStatus} />
-          </div>
-        </div>
-
-        <div className="card stack">
-          <div className="card-header" style={{ marginBottom: 4 }}>
-            <h3 className="card-title">Fila recente</h3>
-            <button className="btn btn-sm" type="button" onClick={() => onNavigate('atividade')}>Ver atividade</button>
-          </div>
-          {jobs.length === 0 ? (
-            <div className="muted">Nenhuma tarefa na fila.</div>
-          ) : (
-            jobs.slice(0, 5).map((j) => {
-              const kind = j.kind ?? j.type;
-              const kindLabel = JOB_KIND_LABELS[kind] || kind || 'Tarefa';
-              return (
-                <div key={j.id} className="row" style={{ justifyContent: 'space-between', fontSize: 13 }}>
-                  <span>{kindLabel} ({String(j.platform || '').toUpperCase()})</span>
-                  <StatusBadge status={j.status} />
+                <strong>{market.name}</strong>
+                <div className="muted">
+                  {count === 1 ? '1 anúncio ativo verificado' : count + ' anúncios ativos verificados'}
+                  {schedule && !paused ? ' · ' + schedule : ''}
                 </div>
-              );
-            })
-          )}
-        </div>
-      </div>
+              </div>
+              <StatusBadge {...presentation} />
+            </li>;
+          })}
+        </ul>
+      </section>
+
+      <section className="card stack" aria-labelledby="home-channel-title">
+        <h2 id="home-channel-title" className="card-title">Canal no celular</h2>
+        <ul className="detail-list">
+          <li className="detail-row"><span>WhatsApp</span><StatusBadge status={channels.whatsapp ? 'connected' : 'disconnected'} /></li>
+          <li className="detail-row"><span>Telegram</span><StatusBadge status={channels.telegram ? 'connected' : 'disconnected'} /></li>
+        </ul>
+      </section>
     </div>
   );
 }

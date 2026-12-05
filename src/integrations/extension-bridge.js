@@ -338,11 +338,17 @@ export class ExtensionBridgeManager {
       fs.existsSync(path.join(EXTENSION_DIR, 'background.js')) &&
       fs.existsSync(path.join(EXTENSION_DIR, 'content.js'));
 
+    const hostDir=this.dataDir?path.join(this.dataDir,'native-messaging'):null;
+    const nativeHostFilesPrepared=Boolean(hostDir&&
+      fs.existsSync(path.join(hostDir,'desapega-native-host.cmd'))&&
+      ['chromium','chrome','edge','brave'].some(browser=>
+        fs.existsSync(path.join(hostDir,NATIVE_HOST_NAME+'.'+browser+'.json'))));
     return {
       hostName: NATIVE_HOST_NAME,
       extensionDir: EXTENSION_DIR,
       nativeHostScript: NATIVE_HOST_SCRIPT,
       extensionFilesPresent,
+      nativeHostFilesPrepared,
       browsersSupported: ['chrome', 'edge', 'firefox'],
       connected: active.length > 0,
       activeClients: active,

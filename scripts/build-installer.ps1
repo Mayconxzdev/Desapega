@@ -38,8 +38,17 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'MSVC não 
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
 
 Write-Host '=== 4/4 Compilando Tauri v2 e instalador NSIS ===' -ForegroundColor Cyan
-npx tauri build --target x86_64-pc-windows-msvc
-if ($LASTEXITCODE -ne 0) { throw 'Falha no build Tauri/NSIS.' }
+$buildPreference=$ErrorActionPreference
+try {
+  # Windows PowerShell 5.1 transforma stderr informativo de CLI nativa em NativeCommandError.
+  # Apenas a chamada nativa usa Continue; o código de saída continua obrigatório.
+  $ErrorActionPreference='Continue'
+  npx tauri build --target x86_64-pc-windows-msvc
+  $tauriExitCode=$LASTEXITCODE
+} finally {
+  $ErrorActionPreference=$buildPreference
+}
+if ($tauriExitCode -ne 0) { throw "Falha no build Tauri/NSIS (exit $tauriExitCode)." }
 
 $ReleasesDir = Join-Path $RootDir 'releases'
 New-Item -ItemType Directory -Force -Path $ReleasesDir | Out-Null

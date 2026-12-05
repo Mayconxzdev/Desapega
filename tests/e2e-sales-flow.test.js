@@ -115,7 +115,7 @@ test('E2E Phase 7: fluxo completo de venda (WhatsApp -> /lab Playwright -> Inbox
     const labResultText = await page.locator('#published-result').innerText();
     assert.match(labResultText, /iPhone 13/i);
     assert.match(labResultText, /1900/);
-    assert.ok(sentToSeller.some((m) => m.text.includes('Anúncio publicado em lab')));
+    assert.ok(sentToSeller.some((m) => m.text.includes('Anúncio ativo em lab')));
 
     // 3) Simula caixa de entrada / chat de comprador na página /lab
     await page.evaluate(() => {

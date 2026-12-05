@@ -54,16 +54,23 @@ if($exe){
 $registered=$null
 try{$registered=(Get-Item -LiteralPath $registration -ErrorAction Stop).GetValue('')}catch{}
 $plannedId=if($ExtensionId -cmatch '^[a-p]{32}$'){$ExtensionId}else{''}
+$registeredManifestExists=[bool]($registered -and (Test-Path -LiteralPath ([string]$registered) -PathType Leaf))
+$registeredPath=if($registered){[IO.Path]::GetFullPath([string]$registered)}else{''}
+$isManagedRegistration=$registeredPath.StartsWith(($managed.TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase)
+$managedFileNames=@(($hostName+'.chromium.json'),($hostName+'.'+$Browser.ToLowerInvariant()+'.json'))
+$staleManagedRegistration=[bool]($registered -and -not $registeredManifestExists -and $isManagedRegistration -and
+ ([IO.Path]::GetFileName($registeredPath) -in $managedFileNames))
 $report=[ordered]@{
  schema='desapega.companion-setup.v1';checkedAt=[DateTime]::UtcNow.ToString('o')
  mode=$Action;browser=$Browser;installedApp=[bool]$exe;sidecarIncluded=[bool]$sidecar
- extensionIdSupplied=[bool]$plannedId;registered=[bool]$registered
+ extensionIdSupplied=[bool]$plannedId;registered=[bool]$registered;registeredManifestExists=$registeredManifestExists
  registeredManifest=if($registered){[IO.Path]::GetFileName([string]$registered)}else{$null}
- nativeHost='not_verified';commercialProof=$false
+ nativeHost=if($staleManagedRegistration){'stale_registry_missing_manifest'}else{'not_verified'};commercialProof=$false
  companionFolder=if($sidecar){Join-Path $sidecar 'extensions\desapega-companion'}else{$null}
 }
 if($Action -eq 'inspect'){
  $report.next=if(-not $sidecar){'Instale o NSIS verificado antes de ativar a extensão.'}
+ elseif($staleManagedRegistration){'Registro antigo aponta para manifesto inexistente. Carregue a extensão e execute register com ID real para corrigir o registro deste navegador.'}
  elseif(-not $registered){'Carregue a extensão Companion no navegador e execute register com o ID real.'}
  else{'Abra a extensão na aba OLX/Marketplace e verifique heartbeat real no Desapega.'}
  Write-Output ($report|ConvertTo-Json -Compress)
@@ -72,7 +79,7 @@ if($Action -eq 'inspect'){
 if($Action -eq 'register'){
  if(-not $plannedId){throw 'ID inválido. Copie o ID de 32 letras a–p da extensão carregada pelo navegador. Não use ID fictício.'}
  if(-not $sidecar){throw 'NSIS/sidecar instalado não encontrado; execute inspect para diagnóstico.'}
- if($registered -and ([IO.Path]::GetFullPath([string]$registered) -ine $expectedManifest)){
+ if($registered -and ([IO.Path]::GetFullPath([string]$registered) -ine $expectedManifest) -and -not $staleManagedRegistration){
   throw 'Já existe outro registro desta ponte. Não sobrescrever sem inspeção e autorização.'
  }
  $node=(Join-Path $sidecar 'node.exe')
@@ -116,7 +123,7 @@ if($Action -eq 'register'){
  exit 0
 }
 if(-not $registered){$report.next='Nenhum registro para remover.';Write-Output ($report|ConvertTo-Json -Compress);exit 0}
-if(([IO.Path]::GetFullPath([string]$registered)) -ine $expectedManifest){
+if(([IO.Path]::GetFullPath([string]$registered)) -ine $expectedManifest -and -not $staleManagedRegistration){
  throw 'O registro pertence a outro caminho. Recusado remover configuração de terceiros.'
 }
 if($PSCmdlet.ShouldProcess($registration,'Remover somente esta inscrição do host')){

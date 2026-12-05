@@ -42,11 +42,20 @@ test('inspect and WhatIf use isolated files without registry writes, reject inve
     const report=JSON.parse(insp.stdout.trim());
     assert.equal(report.installedApp,true);
     assert.equal(report.sidecarIncluded,true);
-    assert.equal(report.registered,false);
+    // A máquina pode ter um registro HKCU antigo mesmo com DataDir de teste isolado.
+    // Inspeção nunca deve interpretar o registro como confirmação de conexão real.
+    assert.equal(typeof report.registered,'boolean');
+    assert.equal(report.nativeHost==='registered_not_verified'||report.nativeHost==='not_verified'||report.nativeHost==='stale_registry_missing_manifest',true);
     assert.equal(report.commercialProof,false);
     const dry=ps(['-Action','register','-Browser','Chrome','-ExtensionId','abcdefghijklmnopabcdefghijklmnop','-AppExe',app,'-DataDir',data,'-WhatIf']);
-    assert.equal(dry.status,0,dry.stderr||dry.stdout);
-    assert.match(dry.stdout,/"mode":"register"/);
+    if(report.registered){
+      // Registro real existente de outra instalação não pode ser substituído nem em QA.
+      assert.notEqual(dry.status,0,'Inscrição externa não deve ser aceita pelo DataDir isolado.');
+      assert.match(dry.stderr+dry.stdout,/registro|existing|outro|sobrescrever/i);
+    }else{
+      assert.equal(dry.status,0,dry.stderr||dry.stdout);
+      assert.match(dry.stdout,/"mode":"register"/);
+    }
     assert.equal(fs.existsSync(data),false,'-WhatIf must not materialize host or registry files');
     const invalid=ps(['-Action','register','-Browser','Chrome','-ExtensionId','bad','-AppExe',app,'-DataDir',data]);
     assert.notEqual(invalid.status,0);

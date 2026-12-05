@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Store } from '../../src/store.js';
 import { AiRouter } from '../../src/ai/router.js';
 import { CommercialGateway } from '../../src/ai/gateway.js';
+import { FREE_CLOUD_MODEL } from '../../src/ai/free-cloud.js';
 import { ModelRegistry } from '../../src/ai/model-registry.js';
 import { buyerClassificationMessages } from '../../src/ai/buyer-agent-contract.js';
 import { selectDegradation } from '../../src/ai/degrade.js';
@@ -40,7 +41,7 @@ test('consulta semanal bloqueia modelo que deixa de ser gratuito e volta a autor
   chat:async messages=>{inferences++;assert.equal(messages[1].content,'você ainda tem aparelho');return {provider:'free-cloud',text:'availability'};}
  };
  const gateway=new CommercialGateway({store,cloud,registry:new ModelRegistry({store}),clock:()=>now,
-  fetcher:async url=>{catalogCalls++;assert.equal(url,'https://openrouter.ai/api/v1/models');return {ok:true,json:async()=>({data:[{id:'openrouter/free',pricing:{prompt:price,completion:'0'}}]})};}});
+  fetcher:async url=>{catalogCalls++;assert.equal(url,'https://openrouter.ai/api/v1/models');return {ok:true,json:async()=>({data:[{id:FREE_CLOUD_MODEL,pricing:{prompt:price,completion:'0'}}]})};}});
  const messages=buyerClassificationMessages('Você ainda tem esse aparelho?');
  const ask=()=>gateway.classify('desapega-triage',messages,{consent:true});
  assert.equal(await gateway.classify('desapega-triage',messages),null);
@@ -65,7 +66,7 @@ test('falhas consecutivas abrem pausa com recuperação pelo caminho comercial',
   calls++;return calls>5?{provider:'free-cloud',text:'availability'}:null;
  }};
  router.commercialGateway=new CommercialGateway({store,cloud,registry:router.registry,clock:()=>at,
-  fetcher:async()=>({ok:true,json:async()=>({data:[{id:'openrouter/free',pricing:{prompt:'0',completion:'0'}}]})})});
+  fetcher:async()=>({ok:true,json:async()=>({data:[{id:FREE_CLOUD_MODEL,pricing:{prompt:'0',completion:'0'}}]})})});
  const ask=()=>router.chat(buyerClassificationMessages('Você ainda tem esse aparelho?'),{commercialModel:'desapega-triage'});
  for(let i=0;i<5;i++)assert.equal((await ask()).provider,'deterministic');
  assert.equal(router.commercialGateway.status(true).health.disabled,false);
@@ -86,7 +87,7 @@ test('modo local não reutiliza consentimento e a inferência comercial recebe a
  const cloud={status:()=>({configured:true,dailyRequests:0,dailyLimit:45,cooldownUntil:0}),chat:async messages=>{
   received=messages[1].content;return {provider:'free-cloud',text:'payment'};
  }};
- router.commercialGateway=new CommercialGateway({store,cloud,registry:router.registry,fetcher:async()=>({ok:true,json:async()=>({data:[{id:'openrouter/free',pricing:{prompt:'0',completion:'0'}}]})})});
+ router.commercialGateway=new CommercialGateway({store,cloud,registry:router.registry,fetcher:async()=>({ok:true,json:async()=>({data:[{id:FREE_CLOUD_MODEL,pricing:{prompt:'0',completion:'0'}}]})})});
  const ask=()=>router.chat(buyerClassificationMessages('Sou Maria Aparecida Silva, moro no Edifício Vitória, apto 203. Posso pagar em dinheiro?'),{commercialModel:'desapega-triage'});
  assert.equal((await ask()).provider,'deterministic');assert.equal(received,null);
  store.setSetting('ai.config',{preferredMode:'free-cloud',cloudOptIn:true});

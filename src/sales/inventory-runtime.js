@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { linkedProductIds } from './own-listings.js';
 
 const key=id=>'sales.availability.'+id;
 const saleKey=id=>'sales.confirmed-sold.'+id;
@@ -61,57 +62,65 @@ export function confirmProductSale(store,productId,{soldPlatform=null,saleSignal
  if(soldPlatform!==null&&!['olx','facebook','lab'].includes(soldPlatform))throw Error('Plataforma da venda inválida.');
  return store.transaction(()=>{
   const product=store.getProduct(productId);if(!product)throw Error('Produto não encontrado.');
-  if(store.listJobs({status:'running'}).some(job=>job.productId===productId&&job.kind==='reply-buyer'))
+  const productIds = new Set(linkedProductIds(store, productId));
+  if(store.listJobs({status:'running'}).some(job=>productIds.has(job.productId)&&job.kind==='reply-buyer'))
    return {blocked:true,reason:'buyer_reply_in_progress'};
-  if(store.listJobs({status:'awaiting_verification'}).some(job=>job.productId===productId&&job.kind==='reply-buyer'))
+  if(store.listJobs({status:'awaiting_verification'}).some(job=>productIds.has(job.productId)&&job.kind==='reply-buyer'))
    return {blocked:true,reason:'buyer_reply_unresolved'};
-  const inFlightNotice=store.listApprovals({status:'pending'}).filter(approval=>approval.productId===productId)
+  const inFlightNotice=store.listApprovals({status:'pending'}).filter(approval=>productIds.has(approval.productId))
    .some(approval=>store.getOutboxByIdempotencyKey?.('approval:'+approval.id)?.status==='sending');
   if(inFlightNotice)return {blocked:true,reason:'seller_notification_in_progress'};
-  const old=store.getSetting(saleRecordKey(productId),null);
-  if(old&&old.soldPlatform!==soldPlatform)throw Error('Venda já confirmada em outra origem.');
-  const productListings=store.listListings().filter(l=>l.productId===productId);
-  if(!old){
-   const previousListings=productListings.map(listing=>({
-    id:listing.id,status:listing.status,
-    availability:availabilityIntent(store,listing.id)?.availability??(listing.status==='published'?'active':listing.status==='paused'?'paused':null)
-   }));
-   store.setSetting(saleRecordKey(productId),{soldPlatform,confirmedAt:new Date().toISOString(),previousListings,...(saleSignalId?{saleSignalId}:{})});
+  const old = new Map([...productIds].map(id => [id, store.getSetting(saleRecordKey(id), null)]));
+  if ([...old.values()].some(record => record && record.soldPlatform !== soldPlatform)) throw Error('Venda já confirmada em outra origem.');
+  const productListings = store.listListings().filter(listing => productIds.has(listing.productId));
+  const confirmedAt = new Date().toISOString();
+  for (const id of productIds) {
+   if (!old.get(id)) {
+    const previousListings = productListings.filter(listing => listing.productId === id).map(listing => ({
+     id: listing.id, status: listing.status,
+     availability: availabilityIntent(store, listing.id)?.availability ?? (listing.status === 'published' ? 'active' : listing.status === 'paused' ? 'paused' : null),
+    }));
+    store.setSetting(saleRecordKey(id), { soldPlatform, confirmedAt, previousListings, ...(id === productId && saleSignalId ? { saleSignalId } : {}) });
+   }
+   store.setSetting(saleKey(id), true);
   }
-  store.setSetting(saleKey(productId),true);
-  for(const approval of store.listApprovals({status:'pending'}))if(approval.productId===productId)store.resolveApproval(approval.id,{status:'expired',decisionNote:'Venda confirmada.'});
-  for(const job of store.listJobs({status:'queued'}))if(job.productId===productId&&['prepare-listing','publish-listing','reply-buyer','edit-listing'].includes(job.kind))store.setJobStatus(job.id,'cancelled','Venda confirmada.');
+  for(const approval of store.listApprovals({status:'pending'}))if(productIds.has(approval.productId))store.resolveApproval(approval.id,{status:'expired',decisionNote:'Venda confirmada.'});
+  for(const job of store.listJobs({status:'queued'}))if(productIds.has(job.productId)&&['prepare-listing','publish-listing','reply-buyer','edit-listing'].includes(job.kind))store.setJobStatus(job.id,'cancelled','Venda confirmada.');
   const listings=productListings.map(l=>requestAvailability(store,l.id,l.platform===soldPlatform?'sold':'paused',{reason:'confirmed-sale'}));
   store.audit('product.sold',{productId,soldPlatform,listingsUpdated:listings.length});
-  return {product,listings,duplicate:Boolean(old)};
+  return {product,listings,duplicate:[...old.values()].every(Boolean)};
  });
 }
 
 export function reopenProductSale(store,productId,{idempotencyKey,expectedSignalId=null}={}){
  if(typeof idempotencyKey!=='string'||!/^[a-zA-Z0-9:_-]{1,160}$/.test(idempotencyKey))throw Error('Informe uma chave de idempotência válida.');
- const receipt='sales.reopen.'+createHash('sha256').update(JSON.stringify([productId,idempotencyKey])).digest('hex');
  return store.transaction(()=>{
+  const productIds = linkedProductIds(store, productId).sort();
+  const receipt='sales.reopen.'+createHash('sha256').update(JSON.stringify([productIds.length===1?productId:productIds,idempotencyKey])).digest('hex');
   const previous=store.getSetting(receipt,null);
   if(previous)return {...previous,duplicate:true};
   if(!store.getProduct(productId))throw Error('Produto não encontrado.');
   const sale=store.getSetting(saleRecordKey(productId),null);
   if(!store.getSetting(saleKey(productId),false)||expectedSignalId&&sale?.saleSignalId!==expectedSignalId)throw Error('Venda ativa não encontrada.');
-  const pending=store.listJobs().some(job=>job.productId===productId&&
+  const pending=store.listJobs().some(job=>productIds.includes(job.productId)&&
    ['update-listing','publish-listing','reply-buyer','edit-listing'].includes(job.kind)&&
    ['running','awaiting_verification'].includes(job.status));
   if(pending)return {blocked:true,reason:'external_effect_unresolved'};
-  store.deleteSetting(saleKey(productId));store.deleteSetting(saleRecordKey(productId));
-  const snapshot=new Map((sale?.previousListings??[]).map(entry=>[entry.id,entry]));
-  const held=isPublicationHeld(store,productId);
-  const listings=store.listListings().filter(listing=>listing.productId===productId).map(listing=>{
+  const saleRecords = new Map(productIds.map(id => [id, store.getSetting(saleRecordKey(id), null)]));
+  for (const id of productIds) {
+   store.deleteSetting(saleKey(id));
+   store.deleteSetting(saleRecordKey(id));
+  }
+  const snapshot=new Map([...saleRecords.values()].flatMap(record => record?.previousListings ?? []).map(entry=>[entry.id,entry]));
+  const listings=store.listListings().filter(listing=>productIds.includes(listing.productId)).map(listing=>{
    const previous=snapshot.get(listing.id);
    if(!listing.externalUrl&&['draft','prepared','error'].includes(previous?.status)){
     store.deleteSetting(key(listing.id));
     store.updateListingStatus(listing.id,previous.status);
     return {id:listing.id,jobId:null,requestedStatus:previous.status};
    }
-   const restoreActive=previous?previous.availability==='active':listing.platform===sale?.soldPlatform&&Boolean(listing.externalUrl);
-   const target=restoreActive&&!held?'active':'paused';
+   const restoreActive=previous?previous.availability==='active':listing.platform===saleRecords.get(listing.productId)?.soldPlatform&&Boolean(listing.externalUrl);
+   const target=restoreActive&&!isPublicationHeld(store,listing.productId)?'active':'paused';
    const result=requestAvailability(store,listing.id,target,{reason:'sale-reopened',reopen:true});
    return {id:listing.id,jobId:result.jobId,requestedStatus:result.requestedStatus};
   });

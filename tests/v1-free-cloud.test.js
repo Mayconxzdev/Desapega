@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FreeCloudGateway } from '../src/ai/free-cloud.js';
+import { FREE_CLOUD_MODEL, FreeCloudGateway } from '../src/ai/free-cloud.js';
 import {BUYER_CLASSIFICATION_PROMPT} from '../src/ai/buyer-agent-contract.js';
 
 const messages=[{role:'system',content:BUYER_CLASSIFICATION_PROMPT},{role:'user',content:'Ainda tem?'}];
@@ -20,7 +20,7 @@ test('não aceita chave malformada nem muda modelo por parâmetro',()=>{
  const store={getSetting:()=>null,setSetting:()=>{throw Error('unexpected')}};
  const gateway=new FreeCloudGateway({store});
  assert.throws(()=>gateway.configure('paid-key'),/inválida/);
- assert.equal(gateway.status().model,'openrouter/free');
+ assert.equal(gateway.status().model,'google/gemma-4-26b-a4b-it:free');
 });
 
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -45,7 +45,7 @@ test('rota fixa gratuita, teto de preço zero, chave protegida e ledger persiste
  const f=fixture(t,async(url,opts)=>{
    calls++;assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
    const body=JSON.parse(opts.body);
-   assert.equal(body.model,'openrouter/free');assert.equal(body.provider.max_price.prompt,0);
+   assert.equal(body.model,FREE_CLOUD_MODEL);assert.equal(body.provider.max_price.prompt,0);
    assert.equal(body.provider.max_price.completion,0);assert.equal(body.provider.data_collection,'deny');
    assert.equal(opts.redirect,'error');
    return {ok:true,json:async()=>({choices:[{message:{content:'availability'}}],usage:{cost:0}})};

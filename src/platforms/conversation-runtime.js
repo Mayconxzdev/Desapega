@@ -12,9 +12,10 @@ export function conversationUrl(platform,raw){
   return permitted?u.origin+u.pathname.replace(/\/$/,''):null;
  }catch{return null;}
 }
-async function openThread(page,platform,url){
+async function openThread(page,platform,url,{readTimeoutMs=null}={}){
  if(!conversationUrl(platform,url))return null;
- await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+ const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:readTimeoutMs??30000});
+ if(readTimeoutMs!==null&&response?.status?.()===429)throw Object.assign(new Error('Limite de acesso da plataforma.'),{code:'INBOX_RESTRICTED'});
  if(conversationUrl(platform,page.url())!==url||(await detectSecurityChallenge(page)).detected)return null;
  return readThread(page,platform,url);
 }
@@ -38,16 +39,35 @@ export async function readThread(page,platform,url){
  }
  return {url,listingUrl:listings[0],messages};
 }
-export async function readSellerInbox({page,platform,listings,limit=10}){
+export async function readSellerInbox({page,platform,listings,limit=20,cursor=null}){
  const home=new URL(getPlatform(platform).inboxUrl),actual=new URL(page.url());
  if(actual.hostname!==home.hostname||actual.pathname.replace(/\/$/,'')!==home.pathname.replace(/\/$/,'')||(await detectSecurityChallenge(page)).detected)return block('Caixa de entrada não confirmada.');
  const urls=await page.locator('a[href]').evaluateAll(els=>els.map(e=>e.href));
- const threads=[...new Set(urls.map(u=>conversationUrl(platform,u)).filter(Boolean))].slice(0,Math.min(limit,20));
- if(!threads.length)return block('Nenhum identificador estável de conversa encontrado.');
- const out=[];let verifiedThreads=0;
+ const available=[...new Set(urls.map(u=>conversationUrl(platform,u)).filter(Boolean))].sort();
+ if(!available.length)return block('Nenhum identificador estável de conversa encontrado.');
+ // Store the last inspected URL per account/session so an old or failing
+ // thread cannot indefinitely keep later threads out of bounded polls.
+ const last=conversationUrl(platform,cursor);
+ const start=last?Math.max(0,available.findIndex(url=>url>last)):0;
+ const batchSize=Math.max(1,Math.min(20,Number.isSafeInteger(limit)?limit:20));
+ const threads=[...available.slice(start),...available.slice(0,start)].slice(0,batchSize);
+ const out=[];let verifiedThreads=0,scannedThreads=0,nextCursor=null;
+ const deadline=Date.now()+30000;
  for(const url of threads){
-  const detail=await openThread(page,platform,url);
-  if(!detail){if((await detectSecurityChallenge(page)).detected)return block('Verificação de segurança durante leitura.');continue;}
+  const remaining=deadline-Date.now();
+  if(remaining<=0)break;
+  nextCursor=url;
+  scannedThreads++;
+  let detail;
+  try{
+   detail=await openThread(page,platform,url,{readTimeoutMs:Math.min(remaining,6000)});
+  }catch(error){
+   if(error.code==='INBOX_RESTRICTED')return {...block('A plataforma limitou a leitura das conversas.'),blocked:true};
+  }
+  if(!detail){
+   if((await detectSecurityChallenge(page)).detected)return {...block('Verificação de segurança durante leitura.'),blocked:true};
+   continue;
+  }
   const linked=listings.filter(l=>l.platform===platform&&l.status==='published'&&listingIdentity(platform,l.externalUrl)?.url===detail.listingUrl);
   if(linked.length!==1)continue;
   verifiedThreads++;
@@ -55,8 +75,9 @@ export async function readSellerInbox({page,platform,listings,limit=10}){
   if(last.sender==='buyer')out.push({productId:linked[0].productId,listingId:linked[0].id,
     conversationExternalId:url,messageExternalId:last.id,text:last.text});
  }
- if(!verifiedThreads)return block('Nenhuma conversa vinculada de forma inequívoca a anúncio próprio.');
- return {verified:true,threads:out,verifiedThreads,unverifiedThreads:threads.length-verifiedThreads};
+ const progress={nextCursor,scannedThreads,unverifiedThreads:scannedThreads-verifiedThreads,moreThreads:available.length>scannedThreads};
+ if(!verifiedThreads)return {...block('Nenhuma conversa vinculada de forma inequívoca a anúncio próprio.'),...progress};
+ return {verified:true,threads:out,verifiedThreads,...progress};
 }
 function anchorIndex(state,sourceMessageId,previousReply){
  const i=state?.messages?.findIndex(m=>m.id===sourceMessageId&&m.sender==='buyer')??-1;

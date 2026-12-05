@@ -4,7 +4,7 @@ import { selectDegradation } from './degrade.js';
 import { providerHealth } from './provider-connect.js';
 
 const CATALOG_URL='https://openrouter.ai/api/v1/models';
-const CATALOG_KEY='ai.gateway.catalog.openrouter';
+const CATALOG_KEY='ai.gateway.catalog.openrouter.'+FREE_CLOUD_MODEL;
 const HEALTH_KEY='ai.gateway.commercial.health';
 const WEEK=7*24*60*60*1000;
 const RETRY=5*60*1000;
@@ -26,6 +26,8 @@ export class CommercialGateway {
 
   async syncProvider({consent=false,signal}={}){
     if(!consent||!this.store||!this.cloud.status().configured||signal?.aborted)return false;
+    // Direct Workers AI is gated by a fresh, verified subscription before each dispatch.
+    if(this.cloud.status().provider==='cloudflare')return true;
     const current=this.catalog(),at=this.clock();
     if(current?.checkedAt<=at&&current?.nextCheckAt>at)return current.free===true;
     if(this.syncing)return this.syncing;
@@ -49,10 +51,14 @@ export class CommercialGateway {
 
   status(consent,{localFallbackAvailable=false}={}){
     const direct=this.cloud.status();
+    const cloudProvider=direct.provider??'openrouter';
     const catalog=this.catalog();
     const at=this.clock();
     const health=this.store?.getSetting(HEALTH_KEY,{})??{};
-    const configured=consent===true&&direct.configured===true&&catalog?.free===true&&catalog.checkedAt<=at&&catalog.nextCheckAt>at;
+    const eligible=cloudProvider==='cloudflare'
+      ? ['eligible','inference_ok'].includes(direct.health?.state)
+      : catalog?.free===true&&catalog.checkedAt<=at&&catalog.nextCheckAt>at;
+    const configured=consent===true&&direct.configured===true&&(eligible||cloudProvider==='cloudflare');
     const utilization=direct.dailyLimit>0?direct.dailyRequests/direct.dailyLimit:0;
     const quotaState=direct.cooldownUntil>at||utilization>=0.95?'cutoff':utilization>=0.8?'last_resort':'normal';
     const connectionHealth=providerHealth(health,at);
@@ -61,10 +67,12 @@ export class CommercialGateway {
     const p95Ms=latencies.length?latencies[Math.ceil(latencies.length*0.95)-1]:0;
     const degradation=selectDegradation({consent,configured,failures,quotaState,p95Ms,localFallbackAvailable});
     return {
-      provider:['L0','L1'].includes(degradation)?'openrouter':degradation==='L5-local'?'ollama':null,
-      eligible:configured,
+      provider:eligible&&['L0','L1'].includes(degradation)?cloudProvider:degradation==='L5-local'?'ollama':null,
+      eligible:configured&&eligible,
       degradation,
-      quotaState,p95Ms,health:connectionHealth,checkedAt:catalog?.checkedAt??null,nextCheckAt:catalog?.nextCheckAt??null,
+      quotaState,p95Ms,health:connectionHealth,
+      checkedAt:cloudProvider==='cloudflare'?direct.health?.checkedAt??null:catalog?.checkedAt??null,
+      nextCheckAt:cloudProvider==='cloudflare'?null:catalog?.nextCheckAt??null,
     };
   }
 
@@ -77,12 +85,13 @@ export class CommercialGateway {
     const timeout=AbortSignal.timeout(budget);
     const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
     const previousCatalog=this.catalog();
-    if(!await this.syncProvider({consent,signal:requestSignal})||requestSignal.aborted||!mayDispatch())return null;
+    const generation=this.cloud.generation;
+    if(!await this.syncProvider({consent,signal:requestSignal})||requestSignal.aborted||
+      !mayDispatch()||this.cloud.generation!==generation)return null;
     const {degradation,quotaState}=this.status(consent);
     if(degradation==='L3'||degradation==='L4'||quotaState==='last_resort'&&!lastResort)return null;
     const cloudBudget=previousCatalog?.free===true&&previousCatalog.nextCheckAt>started
       ? budget : Math.max(1,budget-(this.clock()-started));
-    const generation=this.cloud.generation;
     let attempted=false;
     const result=await this.cloud.chat(input,{
       signal,timeoutMs:cloudBudget,cacheClassification:true,mayDispatch,onAttempt:()=>{attempted=true;},

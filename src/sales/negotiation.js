@@ -7,6 +7,8 @@ import {confirmProductSale} from './inventory-runtime.js';
 import {safeBuyerReply,missingBuyerFact} from './buyer-reply.js';
 import {guardedGeneratedReply} from './guard-text.js';
 import {confirmedFacts,questionFact,renderConfirmedFact,registerFactQuestion} from './fact-runtime.js';
+import {acceptedBuyerPrice,buyerHandoffPending,recordBuyerHandoff} from './buyer-handoff.js';
+import {conversationUrl} from '../platforms/conversation-runtime.js';
 
 const INJECTION_COMMANDS = [
   /\bignore\s+(?:all\s+)?(?:previous|prior)\s+instructions/i,
@@ -231,10 +233,17 @@ export class NegotiationEngine {
     if(conversationHistory.some(m=>m.externalId===String(messageExternalId)))return {duplicated:true,conversation:existing};
     const alreadySold=this.store.getSetting('sales.confirmed-sold.'+productId,false);
     const buyerText=suspected?'':bodyToStore;
+    const canHandOff=enqueueReply&&listing?.status==='published'&&Boolean(this.notifications)&&
+      Boolean(conversationUrl(platform,conversationExternalId));
+    const handoffPrice=canHandOff&&!suspected&&!alreadySold?acceptedBuyerPrice({
+      text:buyerText,history:conversationHistory,priceCents:product.priceCents,minimum:storedLimit,
+      defaultDiscountPercent:policy.defaultDiscountPercent,buyerRisk,
+    }):null;
+    const hasHandoff=buyerHandoffPending(this.store,existing?.id);
     const factName=!offeredCents&&!suspected?questionFact(buyerText):null;
     const knownFact=factName?confirmedFacts(this.store,productId)[factName]:null;
     const confirmedReply=knownFact?renderConfirmedFact(factName,knownFact.value):null;
-    const generated=alreadySold?null:suspected?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText,conversationHistory,offerAssessment,offeredCents,requiresApproval});
+    const generated=alreadySold||hasHandoff||handoffPrice!==null?null:suspected?'Posso ajudar com informações do anúncio. Aceito Pix ou dinheiro em local público.':confirmedReply??await this.buildBuyerReply({product,buyerText,conversationHistory,offerAssessment,offeredCents,requiresApproval});
     const guarded=generated?guardedGeneratedReply({text:generated,product,listing,quoteCents:negotiationQuoteCents??null,buyerText,requireCurrentModel:true}):null;
     const reply=guarded?.text??null;
     let directNotice=null;
@@ -246,6 +255,15 @@ export class NegotiationEngine {
       if(recorded.duplicated)return {duplicated:true,conversation,message:recorded.message};
       if(suspected)this.store.recordEvidence({entityType:'message',entityId:recorded.message.id,action:'injection_suspected',status:'observed',details:{conversationId:conversation.id,platform}});
       if(this.store.getSetting('sales.confirmed-sold.'+productId,false))return {duplicated:false,blockedInjection:suspected,conversation,message:recorded.message,offeredCents,offerAssessment,reply:null,reason:'Produto vendido.'};
+      if(buyerHandoffPending(this.store,conversation.id))return {duplicated:false,conversation,message:recorded.message,reply:null,handoff:true};
+      const currentListing=listingId?this.store.getListing(listingId):null;
+      if(handoffPrice!==null&&currentListing?.status==='published'&&currentListing.externalUrl===listing.externalUrl&&
+        currentListing.data?.priceCents===listing.data?.priceCents&&this.store.getProduct(productId)?.minPriceCents===storedLimit&&
+        getEffectivePolicy(this.store).defaultDiscountPercent===policy.defaultDiscountPercent&&
+        recordBuyerHandoff({store:this.store,notifications:this.notifications,conversation,listing:currentListing,title:product.title,
+          priceCents:handoffPrice,formatPrice:formatBRL})){
+        return {duplicated:false,conversation,message:recorded.message,reply:null,handoff:true};
+      }
       const offerEscalated=offerAssessment?.decision==='escalate_human';
       const saleSignal=suspected?null:this.saleSignals?.observeBuyer({conversation,text:buyerText,offeredCents,suppressPrompt:offerEscalated});
       if(saleSignal?.state==='confirmed')return {duplicated:false,conversation,message:recorded.message,reply:null,reason:'Produto vendido.'};

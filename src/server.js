@@ -6,7 +6,7 @@ import { RuntimeSupervisor } from './runtime/supervisor.js';
 import { AgentTeam } from './runtime/agent-team.js';
 import {AutonomyLevel} from './autonomy/level.js';
 import {runtimeReleaseId} from './autonomy/evidence.js';
-import { scheduleInboxPolls,inboxJobCurrent,inboxPreferences,INBOX_INTERVAL_MINUTES } from './runtime/inbox-scheduler.js';
+import { scheduleInboxPolls,inboxJobCurrent,inboxPreferences,inboxScheduleStatus,INBOX_INTERVAL_MINUTES } from './runtime/inbox-scheduler.js';
 import {parseInboxHint,inboxHintPlatform} from './runtime/inbox-hint.js';
 import http from 'node:http';
 import os from 'node:os';
@@ -45,12 +45,15 @@ import {GroqSpeechGateway} from './ai/groq-speech.js';
 import {computeCommercialMetrics} from './runtime/metrics.js';
 import {guardBuyerReply,sellerAuthorizedQuote} from './sales/guard-text.js';
 import {factReplyCurrent,previousFactReply} from './sales/fact-runtime.js';
-import {requestAvailability,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
+import {requestAvailability,availabilityIntent,availabilityJobCurrent,isPublicationHeld} from './sales/inventory-runtime.js';
+import {isRemoteDraftScopeCurrent,REMOTE_DRAFT_ACTIVATION} from './sales/remote-draft.js';
 import { SaleSignalRuntime } from './sales/sale-signal.js';
 import { scanUploadedPixReceipt } from './sales/proof-ocr.js';
 import {requestListingEdit,editJobCurrent} from './sales/edit-requests.js';
 import { SalesNlpProcessor } from './sales/nlp.js';
 import { NegotiationEngine } from './sales/negotiation.js';
+import { buyerHandoffPending } from './sales/buyer-handoff.js';
+import { OwnListingsRuntime } from './sales/own-listings.js';
 import { EventHub } from './core/event-hub.js';
 import { ExtensionBridgeManager } from './integrations/extension-bridge.js';
 import { MobileCompanionGateway } from './channels/mobile-companion.js';
@@ -343,6 +346,8 @@ export function createApplication(config = appConfig(), deps = {}) {
     return adapterCache.get(platformId);
   };
 
+  const ownListings = deps.ownListings ?? new OwnListingsRuntime({store, config, getAdapter, notifications, authorize:browserPolicy});
+
   const isLiveMarketplaceEnabled=()=>{
     if(!config.livePublishingEnabled)return false;
     const homologations=store.getSetting('homologation.platforms',{})||{};
@@ -423,6 +428,8 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(operation==='publish'){
         const proof=evidence.find(e=>e.action==='publish-listing'&&e.details?.externalUrl&&(e.details?.attempt===job.attempts||(commit.details?.attempt===undefined&&job.attempts===1&&e.details?.attempt===undefined)));
         if(!proof||!commit.details?.title||!Number.isSafeInteger(commit.details?.priceCents))return {verified:false};
+        if(commit.details?.sessionDigest&&(store.getAccount(job.platform)?.id!==commit.details.accountId||
+          browserSessionDigest(config.dataDir,job.platform)!==commit.details.sessionDigest))return {verified:false,reason:'A conta de origem da publicação mudou.'};
         Object.assign(opts,{listingUrl:proof.details.externalUrl,title:commit.details.title,priceCents:commit.details.priceCents});
       }else if(operation==='sendMessage'){
         const conv=store.getConversation(job.payload?.conversationId);
@@ -435,6 +442,10 @@ export function createApplication(config = appConfig(), deps = {}) {
         const listing=store.getListing(job.payload?.listingId);
         if(!listing||listing.platform!==job.platform||listing.productId!==job.productId)return {verified:false};
         Object.assign(opts,{listingUrl:listing.externalUrl,availability:job.payload?.availability,patch:job.payload?.patch});
+        if(operation==='updateAvailability'&&availabilityIntent(store, listing.id)?.reason===REMOTE_DRAFT_ACTIVATION){
+          if(!isRemoteDraftScopeCurrent(store,config,listing))return {verified:false,reason:'A conta de origem do rascunho mudou.'};
+          Object.assign(opts,{expectedTitle:listing.data.title,expectedPriceCents:listing.data.priceCents});
+        }
       }
       const adapter=getAdapter(job.platform);
       return typeof adapter.verifyExternalOperation==='function'?adapter.verifyExternalOperation(operation,opts):{verified:false};
@@ -445,7 +456,13 @@ export function createApplication(config = appConfig(), deps = {}) {
       if (skill && (skill.platform !== job.platform || skill.operation !== 'publish' || skill.status !== 'reviewed')) {
         return {status:'assisted_required',reason:'Procedimento incompatível ou não revisado.'};
       }
-      const beforeCommit=async()=>{if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');store.beginJobCommit(job,{listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents});};
+      const accountId=store.getAccount(job.platform)?.id;
+      const sessionDigest=browserSessionDigest(config.dataDir,job.platform);
+      const beforeCommit=async()=>{
+        if(isPublicationHeld(store,product.id)||store.getSetting('sales.confirmed-sold.'+product.id,false)||store.getListing(draft.id)?.status==='paused')throw Error('Venda ou pausa confirmada antes da publicação.');
+        if(accountId!==store.getAccount(job.platform)?.id||sessionDigest!==browserSessionDigest(config.dataDir,job.platform))throw Error('A conta mudou antes da publicação.');
+        store.beginJobCommit(job,{listingId:draft.id,title:draft.data.title,priceCents:draft.data.priceCents,accountId,sessionDigest});
+      };
       const apiEligible=()=>job.platform==='olx'&&config.livePublishingEnabled&&
         ['publish','uploadPhotos'].every(op=>store.getSetting('homologation.platforms',{})?.olx?.homologatedOperations?.includes(op))&&olxTransport.canPublish(product,draft);
       const executeApi=async()=>{
@@ -473,23 +490,31 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && result?.verified!==true) return {status:'assisted_required',reason:'Caixa de entrada ainda sem prova de leitura.'};
       const threads = Array.isArray(result?.threads) ? result.threads : [];
       let synced = 0;
+      let localFailures = 0;
       for (const msg of threads) {
         store.assertJobLease(job);
         if(!inboxJobCurrent(store,config,job)||job.platform!=='lab'&&!browserPolicy(job.platform,'readInbox').allowed)return {status:'assisted_required',reason:'Escopo da leitura mudou durante o processamento.'};
         if (!msg.productId || !msg.conversationExternalId || !msg.messageExternalId || !msg.text) continue;
-        const outcome = await negotiation.processIncomingBuyerMessage({
+        try {
+          const outcome = await negotiation.processIncomingBuyerMessage({
           platform:job.platform,conversationExternalId:msg.conversationExternalId,
           messageExternalId:msg.messageExternalId,productId:msg.productId,listingId:msg.listingId || null,
           buyerName:msg.buyerName || 'Comprador',buyerHandle:msg.buyerHandle || '',text:msg.text,
           enqueueReply:job.platform==='lab'||getEffectivePolicy(store).autoReplyEnabled,
-        });
-        if(!outcome.duplicated)synced++;
+          });
+          if(!outcome.duplicated)synced++;
+        } catch {
+          // A stale or inconsistent thread must not discard other verified reads.
+          localFailures++;
+        }
       }
-      return job.platform==='lab'?{synced}:{synced,verified:true,verifiedThreads:result.verifiedThreads,unverifiedThreads:result.unverifiedThreads};
+      if(localFailures)store.audit('inbox.thread_processing_failed',{platform:job.platform,count:localFailures});
+      return job.platform==='lab'?{synced}:{synced,verified:true,verifiedThreads:result.verifiedThreads,unverifiedThreads:(result.unverifiedThreads??0)+localFailures};
     },
     async replyBuyer(job) {
       if(job.productId&&store.getSetting('sales.confirmed-sold.'+job.productId,false))return {status:'assisted_required',reason:'Venda já confirmada; resposta anterior não deve ser enviada.'};
       const conv = job.payload?.conversationId ? store.getConversation(job.payload.conversationId) : null;
+      if(buyerHandoffPending(store,conv?.id))return {status:'assisted_required',reason:'O vendedor assumiu esta conversa.'};
       const listing=conv?.listingId?store.getListing(conv.listingId):null;
       if(job.platform!=='lab' && (!conv||conv.platform!==job.platform||!listing||listing.platform!==job.platform||listing.productId!==conv.productId||listing.status!=='published')) return {status:'assisted_required',reason:'Vínculo anúncio/conversa não confirmado.'};
       if(job.payload?.automatic&&job.platform!=='lab'&&!getEffectivePolicy(store).autoReplyEnabled)return {status:'assisted_required',reason:'Atendimento automático desativado pelo vendedor.'};
@@ -518,7 +543,7 @@ export function createApplication(config = appConfig(), deps = {}) {
       if(job.platform!=='lab' && !store.listMessages(conv.id,500).some(m=>m.externalId===sourceMessageId&&m.direction==='inbound')) return {status:'assisted_required',reason:'Mensagem original não identificada.'};
       const previousReply=previousFactReply(store,job);
       if(job.payload?.priorReplyJobId&&!previousReply)return {status:'assisted_required',reason:'Envio anterior não confirmado.'};
-      const replyBeforeCommit = async()=>{if(!sourceCurrent())throw Error('Outra mensagem chegou antes do envio.');guardCurrent();if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
+      const replyBeforeCommit = async()=>{if(buyerHandoffPending(store,conv?.id))throw Error('O vendedor assumiu esta conversa.');if(!sourceCurrent())throw Error('Outra mensagem chegou antes do envio.');guardCurrent();if(!factReplyCurrent(store,job))throw Error('Informação do vendedor substituída antes do envio.');if(!quoteCurrent()||!approvalReplyCurrent(store,job))throw Error('Proposta substituída antes do envio.');if(store.getSetting('sales.confirmed-sold.'+job.productId,false))throw Error('Venda confirmada antes do envio.');store.beginJobCommit(job,{conversationId:conv?.id});};
       const replyText = job.payload?.body ?? job.payload?.text ?? '';
       return runOperation(job,'sendMessage',{threadId:conv?.externalId || job.payload?.conversationExternalId,previousReply,
         listingUrl:listing?.externalUrl,sourceMessageId,text:replyText,beforeCommit:replyBeforeCommit});
@@ -532,14 +557,24 @@ export function createApplication(config = appConfig(), deps = {}) {
       const listing=store.getListing(job.payload?.listingId);
       if(job.platform!=='lab'&&(!listing||listing.platform!==job.platform||listing.productId!==job.productId||!listing.externalUrl))return {status:'assisted_required',reason:'Anúncio externo não identificado.'};
       if(!availabilityJobCurrent(store,job))return {status:'assisted_required',reason:'Solicitação de disponibilidade substituída.'};
+      const requireExistingDraft=availabilityIntent(store,listing.id)?.reason===REMOTE_DRAFT_ACTIVATION;
+      const draftCurrent=()=>!requireExistingDraft||(isRemoteDraftScopeCurrent(store,config,store.getListing(listing.id))&&
+        !isPublicationHeld(store,job.productId)&&['publish','uploadPhotos'].every(op=>browserPolicy(job.platform,op).allowed));
+      if(!draftCurrent())return {status:'assisted_required',reason:'Não foi possível confirmar a conta e as permissões do rascunho.'};
       return runOperation(job,'updateAvailability',{listingId:job.payload?.listingId,listingUrl:listing?.externalUrl,availability:job.payload?.availability,expectedTitle:listing?.data?.title,expectedPriceCents:listing?.data?.priceCents,
-        beforeCommit:async()=>{if(!availabilityJobCurrent(store,job))throw Error('Solicitação substituída antes da confirmação.');store.beginJobCommit(job,{listingId:listing?.id});}});
+        requireExistingDraft,beforeCommit:async()=>{if(!availabilityJobCurrent(store,job)||!draftCurrent())throw Error('A solicitação ou a conta do rascunho mudou.');store.beginJobCommit(job,{listingId:listing?.id});}});
     },
   };
 
   const worker = deps.worker ?? new WorkerQueue({ store, config, handlers: workerHandlers, whatsapp,notifications,operationAuthorizationPolicy,agents });
   const workerConcurrency=()=>engine.hardwareProfile?.maxConcurrentBrowsers>=2&&os.freemem()>=2500*1024**2?2:1;
-  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents,saleSignals });
+  const nlp = deps.nlp ?? new SalesNlpProcessor({ store, aiRouter, worker, notifications,agents,saleSignals,ownListings });
+  const listingsForUi=()=>store.listListings().map(listing=>({
+    ...listing,
+    availabilityRequest:availabilityIntent(store,listing.id),
+    editRequest:store.getSetting('sales.edit.'+listing.id,null),
+    confirmedSold:store.getSetting('sales.confirmed-sold.'+listing.productId,false),
+  }));
   const scheduleInbox=(platform,trigger)=>agents.runSync('inbox.schedule',()=>scheduleInboxPolls({store,config,worker,authorize:browserPolicy,onlyPlatform:platform,trigger}),{platform});
   const mobileCompanion = deps.mobileCompanion ?? new MobileCompanionGateway({ store, eventHub, nlp, negotiation, notifications, scheduleInbox });
   const emailIntake = deps.emailIntake ?? new EmailIntakeParser({ store, eventHub, scheduleInbox });
@@ -731,7 +766,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           return json(res, 200, {
             products: store.listProducts(),
             jobs: store.listJobs(),
-            listings: store.listListings(),
+            listings: listingsForUi(),
             skills: store.listSkills(),
             audit: store.listAudit(25),
             teachSessions: teach.active(),
@@ -742,6 +777,7 @@ export function createApplication(config = appConfig(), deps = {}) {
             whatsapp: whatsapp.getStatus(),
             telegram: telegram.getStatus(),
             worker: worker.getStatus(),
+            inboxSchedule: inboxScheduleStatus({store,config,worker,authorize:browserPolicy}),
             supervisor: supervisor.status(),
             ai: await aiRouter.getStatus({ skipProbes: true }),
             setup: {
@@ -751,7 +787,7 @@ export function createApplication(config = appConfig(), deps = {}) {
           });
         }
         if (route === '/api/products') return json(res, 200, store.listProducts());
-        if(route==='/api/listings')return json(res,200,store.listListings().map(l=>({...l,availabilityRequest:store.getSetting('sales.availability.'+l.id,null),editRequest:store.getSetting('sales.edit.'+l.id,null),confirmedSold:store.getSetting('sales.confirmed-sold.'+l.productId,false)})));
+        if(route==='/api/listings')return json(res,200,listingsForUi());
         if (route === '/api/jobs') return json(res, 200, store.listJobs());
         if (route === '/api/skills') return json(res, 200, store.listSkills());
         if (route === '/api/integrations/mcp') return json(res, 200, localMcp.status());
@@ -967,6 +1003,11 @@ export function createApplication(config = appConfig(), deps = {}) {
           if(!b||Object.keys(b).length!==1||!['A1','A2','A3','A4'].includes(b.target))return json(res,400,{error:'invalid_autonomy_request'});
           const outcome=autonomy.promote(b.target,{ready:autonomyReady()});
           return json(res,outcome.ok?200:409,outcome);
+        }
+        // Descoberta limitada a anúncios próprios de celulares, sem criar anúncio ou enviar mensagens.
+        if (route === '/api/listings/discover') {
+          if (b && Object.keys(b).length !== 0) throw new HttpError('A busca não aceita ações nem dados de terceiros.', 400);
+          return json(res, 200, await ownListings.sync());
         }
         // Existentes
         if (route === '/api/products') return json(res, 201, store.addProduct(normalizeProductPayload(b)));
@@ -1415,7 +1456,7 @@ export function createApplication(config = appConfig(), deps = {}) {
         if (route === '/api/ai/free-cloud/connect') {
           if(b.consent!==true)return json(res,400,{error:'Autorize o uso de inteligência na nuvem.'});
           aiRouter.freeCloudOAuth.cancel();
-          return json(res,200,await aiRouter.connectFreeCloud(b.apiKey));
+          return json(res,200,await aiRouter.connectFreeCloud(b.apiKey,{provider:b.provider,accountId:b.accountId}));
         }
         if (route === '/api/ai/free-cloud/test') return json(res,200,await aiRouter.testFreeCloud());
         if (route === '/api/ai/free-cloud/disconnect') return json(res,200,await aiRouter.disconnectFreeCloud());

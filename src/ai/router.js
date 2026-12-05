@@ -360,7 +360,7 @@ export class AiRouter {
       ...(models.geminiModel ? { geminiModel: models.geminiModel } : {}),
       ...(models.anthropicModel ? { anthropicModel: models.anthropicModel } : {}),
     };
-    if (Object.hasOwn(apiKeys,'openrouter')) this.freeCloud.configure(apiKeys.openrouter);
+    if (Object.hasOwn(apiKeys,'openrouter')) this.freeCloud.configure(apiKeys.openrouter,{provider:'openrouter'});
     this.store.setSetting('ai.config', next);
     for (const [provider, rawKey] of Object.entries(apiKeys)) {
       if (!['openai', 'gemini', 'anthropic'].includes(provider)) continue;
@@ -373,14 +373,14 @@ export class AiRouter {
     return this.getStatus({ skipProbes: true });
   }
 
-  async connectFreeCloud(rawKey,{signal=null}={}) {
+  async connectFreeCloud(rawKey,{signal=null,provider='openrouter',accountId=null}={}) {
     if (!this.store) throw new Error('Store necessário.');
     this.providerConnection?.abort();
     const connection=new AbortController();
     this.providerConnection=connection;
     const requestSignal=signal?AbortSignal.any([signal,connection.signal]):connection.signal;
     try{
-      const check=await this.freeCloud.connect(rawKey,{signal:requestSignal});
+      const check=await this.freeCloud.connect(rawKey,{signal:requestSignal,provider,accountId});
       if(requestSignal.aborted)return {state:'unavailable'};
       if(!['eligible','quota_exhausted'].includes(check.state))return check;
       const previous=this.store.getSetting('ai.config',{})||{};
@@ -569,7 +569,7 @@ export class AiRouter {
       return {...deterministicChat(messages),degradation:policy?.fallback==='deterministic'?'L3':'L4'};
     }
     if (cfg.preferredMode === 'free-cloud') {
-      if (opts.requireVerifiedModel===true||(opts.provider&&opts.provider!=='free-cloud')||(opts.model&&opts.model!=='openrouter/free'))return deterministicChat(messages);
+      if (opts.requireVerifiedModel===true||(opts.provider&&opts.provider!=='free-cloud')||(opts.model&&opts.model!==this.freeCloud.status().model))return deterministicChat(messages);
       const canonical=cloudClassificationRequest(messages);
       if(!canonical||opts.signal?.aborted)return deterministicChat(messages);
       const localAllowed=opts.allowVerifiedLocalFallback===true&&!opts.strictProvider&&!opts.model;
@@ -578,7 +578,8 @@ export class AiRouter {
       const started=Date.now();
       const cloudBudget=Math.floor(Math.max(1,Math.min(Number(opts.timeoutMs)||budget,qualified?Math.ceil(budget*0.55):budget)));
       if(cfg.cloudOptIn){
-        const cloud=await this.freeCloud.chat(canonical,{...opts,timeoutMs:cloudBudget});
+        const mayDispatch=()=>commercialCloudAllowed(this._loadConfig())&&(opts.mayDispatch?.()??true);
+        const cloud=await this.freeCloud.chat(canonical,{...opts,timeoutMs:cloudBudget,mayDispatch});
         if(cloud&&!opts.signal?.aborted&&this._effectiveConfig().cloudOptIn===true&&this._effectiveConfig().preferredMode==='free-cloud')return cloud;
       }
       const left=budget-(Date.now()-started);

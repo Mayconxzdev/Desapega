@@ -20,6 +20,39 @@ function scope(store,config,platform){
  const digest=browserSessionDigest(config.dataDir,platform);
  return account?.status==='connected'&&account.hasSession&&digest?{accountId:account.id,sessionDigest:digest}:null;
 }
+function nextInboxReadAt(previous, interval, at) {
+ if (!previous) return at;
+ const last = Date.parse(previous.updatedAt);
+ if (!Number.isFinite(last)) return null;
+ return last + (previous.status === 'completed' ? interval : Math.max(60000, interval * 4));
+}
+function lastInboxRead(jobs, scope) {
+ return jobs.find(j => j.payload?.scheduled === true && j.payload.accountId === scope.accountId &&
+  j.payload.sessionDigest === scope.sessionDigest && j.status !== 'cancelled');
+}
+export function inboxScheduleStatus({store,config,worker,authorize,at=Date.now()}) {
+ const interval = inboxIntervalMs(store, config);
+ const platforms = {};
+ for (const platform of PLATFORMS) {
+  const current = scope(store, config, platform);
+  const eligible = config.livePublishingEnabled && !worker.isPaused() && current &&
+   authorize(platform, 'readInbox')?.allowed && hasActiveInventory(store, platform) &&
+   !worker.isCircuitOpen(platform, 'sync-inbox');
+  if (!eligible) {
+   platforms[platform] = { status: 'inactive', nextAt: null };
+   continue;
+  }
+  const jobs = store.listJobs({kind:'sync-inbox',platform});
+  if (jobs.some(j => j.status === 'running')) platforms[platform] = { status:'running', nextAt:null };
+  else if (jobs.some(j => j.status === 'queued' && inboxJobCurrent(store,config,j))) {
+   platforms[platform] = { status:'scheduled', nextAt:null };
+  } else {
+   const next = nextInboxReadAt(lastInboxRead(jobs, current), interval, at);
+   platforms[platform] = { status:'waiting', nextAt:next===null ? null : new Date(Math.max(at,next)).toISOString() };
+  }
+ }
+ return { intervalMinutes:interval / 60000, platforms };
+}
 export function inboxJobCurrent(store,config,job){
  if(job.payload?.scheduled!==true)return true; // explicit legacy/manual read jobs still pass platform policy
  const current=scope(store,config,job.platform);
@@ -45,17 +78,12 @@ export function scheduleInboxPolls({store,config,worker,authorize,at=Date.now(),
     if(!current||!allowed||!authorize(platform,'readInbox')?.allowed||!hasActiveInventory(store,platform)||worker.isCircuitOpen(platform,'sync-inbox'))return;
     const remaining=store.listJobs({kind:'sync-inbox',platform});
     if(remaining.some(j=>['queued','running'].includes(j.status)))return;
-    const previous=remaining.find(j=>j.payload?.scheduled===true&&j.payload.accountId===current.accountId&&j.payload.sessionDigest===current.sessionDigest&&j.status!=='cancelled');
+    const previous=lastInboxRead(remaining,current);
     // A missing/ambiguous inbox isn't evidence of success. Avoid a tight loop on
     // structural failures, while allowing the other platform to keep working.
     const interval=wake?10000:inboxIntervalMs(store,config);
-    if(previous){
-     const elapsed=at-Date.parse(previous.updatedAt);
-     // Bucket keys alone allow two reads across a boundary a few ms apart.
-     // Enforce the full interval since the last durable completed read.
-     if(!Number.isFinite(elapsed)||elapsed<interval)return;
-     if(previous.status!=='completed'&&elapsed<Math.max(60000,interval*4))return;
-    }
+    const next=nextInboxReadAt(previous,interval,at);
+    if(next===null||at<next)return;
     const key='sync-inbox:'+platform+':'+current.accountId+':'+current.sessionDigest+':'+Math.floor(at/interval);
     if(store.getJobByIdempotencyKey(key))return;
     created.push(store.addJob({platform,kind:'sync-inbox',idempotencyKey:key,payload:{scheduled:true,...current,trigger:wake?trigger:'poll'}}));

@@ -51,13 +51,23 @@ try {
   Write-Output "HASH_MATCH=$($files.Count)/$($files.Count)"
   Push-Location $root
   try{
-    node scripts/smoke-v1-consolidation.mjs $bundle.DirectoryName
-    if($LASTEXITCODE -ne 0){throw 'Smoke do pacote extraido falhou.'}
+    $previousPreference=$ErrorActionPreference
+    try {
+      $ErrorActionPreference='Continue'
+      node scripts/smoke-v1-consolidation.mjs $bundle.DirectoryName
+      $smokeExitCode=$LASTEXITCODE
+    } finally { $ErrorActionPreference=$previousPreference }
+    if($smokeExitCode -ne 0){throw "Smoke do pacote extraido falhou (exit $smokeExitCode)."}
     $savedNativeRoot=$env:DESAPEGA_NATIVE_TEST_SIDECAR
     try{
       $env:DESAPEGA_NATIVE_TEST_SIDECAR=$bundle.DirectoryName
-      node --test tests/companion-native-launcher.test.js
-      if($LASTEXITCODE -ne 0){throw 'Host Native Messaging empacotado falhou no protocolo binário.'}
+      $previousPreference=$ErrorActionPreference
+      try {
+        $ErrorActionPreference='Continue'
+        node --test tests/companion-native-launcher.test.js
+        $hostTestExitCode=$LASTEXITCODE
+      } finally { $ErrorActionPreference=$previousPreference }
+      if($hostTestExitCode -ne 0){throw "Host Native Messaging empacotado falhou no protocolo binário (exit $hostTestExitCode)."}
     }finally{
       if($null -eq $savedNativeRoot){Remove-Item Env:DESAPEGA_NATIVE_TEST_SIDECAR -ErrorAction SilentlyContinue}
       else{$env:DESAPEGA_NATIVE_TEST_SIDECAR=$savedNativeRoot}

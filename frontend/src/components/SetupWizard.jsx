@@ -120,8 +120,8 @@ function isCheckWarning(status) {
   return s === 'warning' || s === 'parcial' || s === 'homologacao_real' || s === 'pending';
 }
 
-export function SetupWizard({ onFinished, initialRules }) {
-  const [stepIndex, setStepIndex] = useState(0);
+export function SetupWizard({ onFinished, initialRules, initialStep = 'A' }) {
+  const [stepIndex, setStepIndex] = useState(() => Math.max(0, STEPS.findIndex(item => item.id === initialStep)));
   const [diag, setDiag] = useState(null);
   const [diagState, setDiagState] = useState('nao_iniciado');
 

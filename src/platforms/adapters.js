@@ -13,8 +13,10 @@ import { runFacebookMarketplacePublishFlow } from './facebook-marketplace-flow.j
 import {readSellerInbox,sendVerifiedReply,inspectVerifiedReply} from './conversation-runtime.js';
 import {updateVerifiedAvailability,inspectVerifiedAvailability} from './availability-runtime.js';
 import {updateVerifiedEdit,inspectVerifiedEdit} from './edit-runtime.js';
-import { listingIdentity, verifyListingCard, inspectListingCard, listingStatus, cardMatchesProduct, resolveNewListing } from './listing-evidence.js';
+import { listingIdentity, verifyListingCard, inspectListingCard, listingStatus, cardMatchesProduct } from './listing-evidence.js';
 import { createMarketplaceAutomationPolicy } from './automation-policy.js';
+import { ownListingScope, sameOwnListingScope, refreshTrackedManualListings } from '../sales/own-listings.js';
+import { inspectNewPublication } from './publication-readback.js';
 
 export const CONNECT_STATES = Object.freeze({
   OPENING_BROWSER: 'abrindo_navegador',
@@ -570,6 +572,30 @@ export class MarketplaceAdapter {
     return result;
   }
 
+  async readOwnListingCards({ scope } = {}) {
+    const platform = this.platform.id;
+    if (platform === 'lab' || !this.store || this.operationAuthorizationPolicy(platform, 'listListings')?.allowed !== true
+      || !sameOwnListingScope(scope, ownListingScope(this.store, this.dataDir, platform))) return { verified: false };
+    const statePath = path.join(this.dataDir, 'sessions', platform + '.state.enc');
+    const recordedPath = this.store.getAccountSession(platform)?.storageStatePath;
+    if (!recordedPath || path.relative(path.resolve(statePath), path.resolve(recordedPath))) return { verified: false };
+    const storageState = await this.#loadEncryptedStorageState(statePath);
+    if (!sameOwnListingScope(scope, ownListingScope(this.store, this.dataDir, platform))) return { verified: false };
+
+    const { result } = await this.engine.withSession(platform, async ({ page }) => {
+      await page.goto(this.platform.sellingUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      const expected = new URL(this.platform.sellingUrl);
+      const actual = new URL(page.url());
+      if (actual.origin !== expected.origin || actual.pathname.replace(/\/$/, '') !== expected.pathname.replace(/\/$/, '')
+        || (await detectSecurityChallenge(page)).detected || !await this.#hasAuthIndicator(page)) return { verified: false };
+      const cards = await this.collectListingEvidence(page);
+      if (this.operationAuthorizationPolicy(platform, 'listListings')?.allowed !== true
+        || !sameOwnListingScope(scope, ownListingScope(this.store, this.dataDir, platform))) return { verified: false };
+      return { verified: true, cards };
+    }, { headless: false, owner: 'inspect-own-listings', storageState, privateSession: true });
+    return result || { verified: false };
+  }
+
   /**
    * Sessão de trabalho autenticada, exclusiva e restrita à operação autorizada.
    * O chamador não pode fornecer uma URL arbitrária nem ativar homologação via payload.
@@ -634,13 +660,53 @@ export class MarketplaceAdapter {
           !(await this.#hasAuthIndicator(page))) {
         return {status:'assisted_required', reason:'Sessão não autenticada ou verificação de segurança necessária.'};
       }
+      const platform = this.platform.id;
+      const inboxOperation = platform !== 'lab' && ['readInbox', 'sendMessage'].includes(operation);
+      let inboxCursorKey = null;
+      let trackedListings = inboxOperation ? this.store?.listListings({ platform }) || [] : [];
+      if (inboxOperation && this.store && this.operationAuthorizationPolicy(platform, 'listListings')?.allowed === true) {
+        const scope = ownListingScope(this.store, this.dataDir, platform);
+        const expected = new URL(this.platform.sellingUrl);
+        const actual = new URL(page.url());
+        const scopedState = path.join(this.dataDir, 'sessions', platform + '.state.enc');
+        if (scope && actual.origin === expected.origin && actual.pathname.replace(/\/$/, '') === expected.pathname.replace(/\/$/, '')
+          && !path.relative(path.resolve(scopedState), path.resolve(statePath))) {
+          const cards = await this.collectListingEvidence(page);
+          const observed = refreshTrackedManualListings({
+            store: this.store, dataDir: this.dataDir, platform, scope, cards, discover: operation === 'readInbox',
+          });
+          trackedListings = [...trackedListings.filter(item => !item.data?.manualOrigin), ...observed];
+        } else {
+          trackedListings = trackedListings.filter(item => !item.data?.manualOrigin);
+        }
+      } else if (inboxOperation) {
+        trackedListings = trackedListings.filter(item => !item.data?.manualOrigin);
+      }
+      if (operation === 'readInbox' && inboxOperation && this.store) {
+        const scope = ownListingScope(this.store, this.dataDir, platform);
+        if (scope) inboxCursorKey = ['sales.inbox-cursor', platform, scope.accountId, scope.sessionDigest].join('.');
+      }
+      if (inboxOperation && operation === 'sendMessage') {
+        const target = this.store?.listListings({ platform }).find(item =>
+          listingIdentity(platform, item.externalUrl)?.url === listingIdentity(platform, opts.listingUrl)?.url);
+        if (target?.data?.manualOrigin && !trackedListings.some(item => item.id === target.id)) {
+          return { status: 'assisted_required', reason: 'O anúncio manual ou seu preço não pôde ser confirmado na conta.' };
+        }
+      }
       const url = operation === 'publish' ? this.platform.publishUrl :
         ['readInbox','sendMessage'].includes(operation) ? this.platform.inboxUrl : this.platform.sellingUrl;
       await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
       if (!isAllowedUrl(this.platform.id,page.url()) || (await detectSecurityChallenge(page)).detected) {
         return {status:'assisted_required',reason:'Página não autorizada ou verificação de segurança necessária.'};
       }
-      if(this.platform.id!=='lab' && operation==='readInbox') return readSellerInbox({page,platform:this.platform.id,listings:this.store?.listListings({platform:this.platform.id})||[]});
+      if (platform !== 'lab' && operation === 'readInbox') {
+        const read = await readSellerInbox({
+          page, platform, listings: trackedListings,
+          cursor: inboxCursorKey ? this.store.getSetting(inboxCursorKey, null) : null,
+        });
+        if (inboxCursorKey && read.nextCursor) this.store.setSetting(inboxCursorKey, read.nextCursor);
+        return read;
+      }
       if(this.platform.id!=='lab' && operation==='sendMessage') return sendVerifiedReply({page,platform:this.platform.id,...opts});
       if(this.platform.id!=='lab' && operation==='editListing')return updateVerifiedEdit({page,platform:this.platform.id,...opts});
       if(this.platform.id!=='lab' && operation==='updateAvailability') return updateVerifiedAvailability({page,platform:this.platform.id,...opts});
@@ -824,7 +890,7 @@ export class MarketplaceAdapter {
     let discovered=false,procedureSource=null,learnedIR=null,wizardPrelude=null,learningMemory=this.publishProcedureMemory;
     let beforeCards=null;
     const originalCommit=beforeCommit;
-    if(this.platform.id==='facebook'&&typeof originalCommit==='function'){
+    if(this.platform.id!=='lab'&&typeof originalCommit==='function'){
       beforeCommit=async()=>{
         // Snapshot before the durable commit. Failure to observe is not proof
         // of absence, and will disable URL-less post-submit identification.
@@ -958,7 +1024,9 @@ export class MarketplaceAdapter {
       const links=[...(card.matches('a[href]')?[card]:[]),...card.querySelectorAll('a[href]')];
       const title=card.querySelector('[data-testid="listing-title"],[data-testid="ad-title"],h2,h3')?.innerText || '';
       const status=card.getAttribute('data-status') || card.querySelector('[data-testid="listing-status"],[data-testid="ad-status"]')?.innerText || '';
-      return {links:links.map(a=>a.href),title,text:card.innerText||'',status:status.trim(),active:false};
+      const priceText = card.querySelector('[data-testid="listing-price"],[data-testid="ad-price"]')?.innerText || '';
+      const category = card.getAttribute('data-category') || card.querySelector('[data-testid="listing-category"],[data-testid="ad-category"]')?.innerText || '';
+      return {links:links.map(a=>a.href),title,text:card.innerText||'',status:status.trim(),active:false,priceText,category,visible:card.getClientRects().length>0};
     }));
     const mapped = rows.map(({links,...row})=>{const identities=[...new Set(links.map(link=>listingIdentity(this.platform.id,link)?.url).filter(Boolean))];return {...row,active:listingStatus(row.status)==='active',url:identities.length===1?identities[0]:null};});
     const hasMeaningfulCards = mapped.some((r) => Boolean(r.url || r.status));
@@ -971,7 +1039,7 @@ export class MarketplaceAdapter {
       return cards.filter(card=>!cards.some(parent=>parent!==card&&parent.contains(card))).map(card=>{
         const aria=String(card.getAttribute('aria-label')||'');
         const fields=aria.split(',').map(x=>x.trim());
-        return {title:fields[0],text:String(card.innerText||aria).trim(),statuses:fields.slice(1),links:[...card.querySelectorAll('a[href*="/marketplace/item/"]')].map(a=>a.href)};
+      return {title:fields[0],text:String(card.innerText||aria).trim(),statuses:fields.slice(1),links:[...card.querySelectorAll('a[href*="/marketplace/item/"]')].map(a=>a.href),visible:card.getClientRects().length>0};
       });
     });
     return fallback.map(({statuses,links,...card})=>{
@@ -1495,11 +1563,13 @@ export class MarketplaceAdapter {
             const resolved=await this.#extractFacebookItemUrlFromMenu(verifier,matches[0].title);
             if(resolved)matches[0].url=resolved;
           }
-          expected=resolveNewListing({platform:this.platform.id,title:draft.title,priceCents:draft.priceCents,beforeCards,afterCards:cards});
         }
+        const newlyObserved = inspectNewPublication({platform:this.platform.id,draft,beforeCards,afterCards:cards});
+        if (!expected && newlyObserved) expected = { id:newlyObserved.id, url:newlyObserved.url };
         if (!expected) return {verified:false,listingId:null,listingUrl:null,screenshotPath,listingStatus:'unknown'};
         const result=inspectListingCard({platform:this.platform.id,expectedUrl:expected.url,title:draft.title,priceCents:draft.priceCents,cards});
-        return {verified:result.verified,listingId:expected.id,listingUrl:expected.url,screenshotPath,listingStatus:result.status};
+        return {verified:result.verified,listingId:expected.id,listingUrl:expected.url,screenshotPath,listingStatus:result.status,
+          newDraftVerified:result.status==='draft'&&newlyObserved?.status==='draft'&&newlyObserved.url===expected.url};
       } catch {
         return {verified:false,listingId:expected?.id??null,listingUrl:expected?.url??null,screenshotPath};
       } finally { await verifier?.close().catch(()=>{}); }

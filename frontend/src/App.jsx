@@ -1,224 +1,140 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  LayoutDashboard,
-  MessageSquare,
-  Settings,
-  ShoppingBag,
-  Smartphone,
-  Wrench,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Home, Settings, ShoppingBag } from 'lucide-react';
 import { api } from './api.js';
 import { SetupWizard } from './components/SetupWizard.jsx';
-import { StatusBadge } from './components/StatusBadge.jsx';
 import { OverviewView } from './views/OverviewView.jsx';
-import { ProductsView } from './views/ProductsView.jsx';
 import { ListingsView } from './views/ListingsView.jsx';
-import { ConversationsView } from './views/ConversationsView.jsx';
-import { ActivityView } from './views/ActivityView.jsx';
 import { SettingsView } from './views/SettingsView.jsx';
-import { AdvancedToolsView } from './views/AdvancedToolsView.jsx';
 
 const NAV_ITEMS = [
-  { id: 'visao-geral', label: 'Visão Geral', icon: LayoutDashboard },
-  { id: 'produtos', label: 'Produtos', icon: Smartphone },
+  { id: 'inicio', label: 'Início', icon: Home },
   { id: 'anuncios', label: 'Anúncios', icon: ShoppingBag },
-  { id: 'conversas', label: 'Conversas', icon: MessageSquare },
-  { id: 'atividade', label: 'Atividade', icon: Activity },
   { id: 'configuracoes', label: 'Configurações', icon: Settings },
-  { id: 'ferramentas', label: 'Ferramentas avançadas', icon: Wrench },
 ];
 
 export function App() {
-  const [activeTab, setActiveTab] = useState('visao-geral');
-  const [showWizard, setShowWizard] = useState(false);
+  const [activeTab, setActiveTab] = useState('inicio');
+  const [wizardStep, setWizardStep] = useState(null);
   const [setupLoaded, setSetupLoaded] = useState(false);
-  const [overview, setOverview] = useState(null);
-  const [accounts, setAccounts] = useState([]);
-  const [conversations, setConversations] = useState([]);
-  const [approvals, setApprovals] = useState([]);
-  const [whatsapp, setWhatsapp] = useState(null);
+  const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const refreshId = useRef(0);
 
   const refreshAll = useCallback(async () => {
-    try {
-      const [ov, acc, conv, appr, wa] = await Promise.all([
-        api.overview(),
-        api.listAccounts().catch(() => []),
-        api.listConversations().catch(() => []),
-        api.listApprovals().catch(() => []),
-        api.whatsappStatus().catch(() => null),
-      ]);
-      setOverview(ov);
-      setAccounts(Array.isArray(acc) ? acc : acc?.accounts || []);
-      setConversations(Array.isArray(conv) ? conv : conv?.conversations || []);
-      setApprovals(Array.isArray(appr) ? appr : appr?.approvals || []);
-      setWhatsapp(wa);
-      setError('');
-    } catch (e) {
-      setError(e.message || 'Falha ao conectar ao backend local.');
+    const requestId = ++refreshId.current;
+    const [overview, accounts, readiness, approvals] = await Promise.allSettled([
+      api.overview(), api.listAccounts(), api.getSetupReadiness(), api.listApprovals(),
+    ]);
+    if (requestId !== refreshId.current) return;
+    if (overview.status !== 'fulfilled' || accounts.status !== 'fulfilled') {
+      setError('Não foi possível atualizar o painel. Tente novamente.');
+      return;
     }
+    const accountList = accounts.value;
+    const approvalList = approvals.status === 'fulfilled' ? approvals.value : [];
+    setData({
+      ...overview.value,
+      accounts: Array.isArray(accountList) ? accountList : accountList?.accounts || [],
+      readiness: readiness.status === 'fulfilled' ? readiness.value : null,
+      approvals: Array.isArray(approvalList) ? approvalList : approvalList?.approvals || [],
+    });
+    setError('');
   }, []);
 
   useEffect(() => {
+    let active = true;
+    let unlistenTray;
     api.getSetupStatus()
-      .then((st) => {
-        if (st && st.completed === false) setShowWizard(true);
-      })
+      .then(status => { if (active && status?.completed === false) setWizardStep('A'); })
       .catch(() => {})
-      .finally(() => setSetupLoaded(true));
+      .finally(() => { if (active) setSetupLoaded(true); });
 
-    refreshAll();
+    void refreshAll();
     const timer = setInterval(refreshAll, 12000);
-
-    let unlistenTray = null;
     const tauriListen = window.__TAURI__?.event?.listen;
     if (tauriListen) {
       tauriListen('tray-toggle-pause', async () => {
         try {
-          const ov = await api.overview();
-          const paused = Boolean(ov?.worker?.paused ?? ov?.workerPaused);
-          if (paused) await api.resumeWorker();
+          const overview = await api.overview();
+          if (overview?.worker?.paused ?? overview?.workerPaused) await api.resumeWorker();
           else await api.pauseWorker();
           await refreshAll();
         } catch {
-          // ignora erro de toggle via bandeja
+          if (active) setError('Não foi possível alterar o atendimento pela bandeja.');
         }
-      })
-        .then((fn) => {
-          unlistenTray = fn;
-        })
-        .catch(() => {});
+      }).then(unlisten => {
+        if (active) unlistenTray = unlisten;
+        else unlisten();
+      }).catch(() => {});
     }
-
     return () => {
+      active = false;
+      refreshId.current++;
       clearInterval(timer);
-      if (typeof unlistenTray === 'function') unlistenTray();
+      unlistenTray?.();
     };
   }, [refreshAll]);
 
-  const pendingApprovals = approvals.filter((a) => a.status === 'pending').length;
-
-  const combinedData = {
-    ...(overview || {}),
-    accounts,
-    conversations,
-    approvals,
-    whatsapp,
-  };
-
-  if (!setupLoaded && !overview) {
-    return (
-      <div style={{ display: 'grid', placeItems: 'center', minHeight: '100vh' }}>
-        <div className="card">Conectando ao motor local do Desapega...</div>
-      </div>
-    );
+  function openWizard(step = 'A') {
+    setWizardStep(step);
   }
 
-  if (showWizard) {
-    return (
-      <SetupWizard
-        onFinished={() => {
-          setShowWizard(false);
-          refreshAll();
-        }}
-      />
-    );
+  if (!setupLoaded) {
+    return <div className="app-loading" role="status">Abrindo o Desapega…</div>;
   }
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
+  if (wizardStep) {
+    return <SetupWizard key={wizardStep} initialStep={wizardStep} onFinished={() => {
+      setWizardStep(null);
+      void refreshAll();
+    }} />;
+  }
 
+  const currentNav = NAV_ITEMS.find(item => item.id === activeTab) ?? NAV_ITEMS[0];
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">D</div>
-          <div>
-            <div className="brand-title">Desapega</div>
-            <div className="brand-sub">Assistente Híbrido</div>
-          </div>
+          <span className="brand-mark" aria-hidden="true">D</span>
+          <div className="brand-title">Desapega</div>
         </div>
-
-        <nav className="nav-list">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={activeTab === item.id ? 'page' : undefined}
-                className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(item.id)}
-              >
-                <Icon size={17} aria-hidden="true" />
-                <span>{item.label}</span>
-                {item.id === 'conversas' && pendingApprovals > 0 && (
-                  <span className="nav-badge">{pendingApprovals}</span>
-                )}
-              </button>
-            );
-          })}
+        <nav className="nav-list" aria-label="Navegação principal">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={activeTab === id ? 'page' : undefined}
+              className={'nav-item' + (activeTab === id ? ' active' : '')}
+              onClick={() => setActiveTab(id)}
+            >
+              <Icon size={17} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
         </nav>
-
-        <div className="sidebar-footer">
-          <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-            <span style={{ color: '#cbd5e1' }}>Publicação real</span>
-            <StatusBadge
-              status={overview?.livePublishingEnabled ? 'pronto' : 'draft'}
-              label={overview?.livePublishingEnabled ? 'Ativa' : 'Rascunho'}
-            />
-          </div>
-        </div>
       </aside>
 
       <div className="main-area">
-        <header className="topbar">
-          <h1 className="topbar-title">{currentNav.label}</h1>
-          <div className="topbar-actions">
-            {error && <span className="badge badge-danger">{error}</span>}
-            <StatusBadge
-              status={whatsapp?.status || 'disconnected'}
-              label={`WhatsApp: ${whatsapp?.status === 'connected' ? 'Conectado' : 'Desconectado'}`}
-            />
-          </div>
-        </header>
-
+        <header className="topbar"><h1 className="topbar-title">{currentNav.label}</h1></header>
         <main className="content">
-          {activeTab === 'visao-geral' && (
-            <OverviewView
-              data={combinedData}
-              onRefresh={refreshAll}
-              onOpenWizard={() => setShowWizard(true)}
-              onNavigate={setActiveTab}
-            />
+          {error && <div className="alert alert-danger app-load-error" role="alert">
+            <span>{error}</span>
+            <button type="button" className="btn btn-sm" onClick={refreshAll}>Atualizar painel</button>
+          </div>}
+          {!data && !error ? <p role="status">Carregando o painel…</p> : null}
+          {data && activeTab === 'inicio' && (
+            <OverviewView data={data} onRefresh={refreshAll} onOpenWizard={openWizard} onNavigate={setActiveTab} />
           )}
-          {activeTab === 'produtos' && (
-            <ProductsView products={overview?.products || []} onRefresh={refreshAll} />
+          {data && activeTab === 'anuncios' && (
+            <ListingsView listings={data.listings} products={data.products} jobs={data.jobs} onRefresh={refreshAll} />
           )}
-          {activeTab === 'anuncios' && (
-            <ListingsView
-              listings={overview?.listings || []}
-              products={overview?.products || []}
-              onRefresh={refreshAll}
-            />
-          )}
-          {activeTab === 'conversas' && (
-            <ConversationsView
-              conversations={conversations}
-              approvals={approvals}
-              onRefresh={refreshAll}
-            />
-          )}
-          {activeTab === 'atividade' && <ActivityView audit={overview?.audit || []} />}
-          {activeTab === 'configuracoes' && (
-            <SettingsView data={combinedData} onRefresh={refreshAll} />
-          )}
-          {activeTab === 'ferramentas' && (
-            <AdvancedToolsView data={combinedData} onRefresh={refreshAll} />
+          {data && activeTab === 'configuracoes' && (
+            <SettingsView data={data} onRefresh={refreshAll} onOpenWizard={openWizard} />
           )}
         </main>
       </div>
     </div>
   );
 }
+
 export default App;

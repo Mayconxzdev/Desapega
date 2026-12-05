@@ -6,6 +6,7 @@ import { redactSecrets } from './security.js';
 import { createMarketplaceAutomationPolicy } from './platforms/automation-policy.js';
 import {reconcileLatePublication,availabilityJobCurrent,availabilityIntent,isPublicationHeld,reapplyCurrentAvailabilityAfterStaleEffect} from './sales/inventory-runtime.js';
 import {editJobCurrent,applyVerifiedEdit} from './sales/edit-requests.js';
+import { observeRemoteDraft } from './sales/remote-draft.js';
 
 const SUPPORTED_KINDS = new Set([
   'prepare-listing',
@@ -240,7 +241,13 @@ export class WorkerQueue {
       if (alreadyDone) {
         if (job.kind === 'publish-listing' && job.productId) {
           const draft = this.store.getListingByProductAndPlatform(job.productId, job.platform);
-          if(draft){const listing=this.store.updateListingStatus(draft.id,'published',externalUrl);reconcileLatePublication(this.store,listing);}
+          if(draft){
+            const listing=this.store.updateListingStatus(draft.id,'published',externalUrl);
+            reconcileLatePublication(this.store,listing);
+            this.store.emitDomainEvent?.({type:'ListingVerified',resourceId:listing.id,resourceVersion:Math.max(1,job.attempts||1),
+              correlationId:job.id,payload:{platform:job.platform,productId:job.productId,externalUrl,reconciled:true}});
+            void this._notifySeller(`Anúncio ativo em ${job.platform==='olx'?'OLX':'Facebook Marketplace'} — ${listing.data.title}\n${externalUrl}`, 'publish:' + job.id);
+          }
           this.store.setJobStatus(job.id, 'published');
         } else {
           if(job.kind==='edit-listing')applyVerifiedEdit(this.store,job);
@@ -309,9 +316,9 @@ export class WorkerQueue {
     };
   }
 
-  async _notifySeller(text) {
+  async _notifySeller(text, key) {
     if(this.notifications){
-      try{this.notifications.enqueue(text);}catch{this.store.audit('worker.notification_failed',{reason:'Não foi possível enfileirar notificação.'});}
+      try{this.notifications.enqueue(text,key);}catch{this.store.audit('worker.notification_failed',{reason:'Não foi possível enfileirar notificação.'});}
       return;
     }
     if (this.whatsapp && this.whatsapp.status === 'connected' && this.whatsapp.authorizedSellerPhone) {
@@ -646,7 +653,7 @@ export class WorkerQueue {
         payload: { platform: job.platform, productId: product.id, externalUrl: listing.externalUrl, deduplicated: Boolean(pubResult?.deduplicated) },
       });
     }
-    await this._notifySeller(`Anúncio publicado em ${job.platform}: "${product.title}" (${externalUrl || 'sem URL'}).`);
+    await this._notifySeller(`Anúncio ativo em ${job.platform==='olx'?'OLX':job.platform==='facebook'?'Facebook Marketplace':job.platform} — ${product.title}\n${externalUrl}`, 'publish:' + job.id);
     return {
       job: this.store.getJob(job.id),
       listing,
@@ -660,12 +667,16 @@ export class WorkerQueue {
     const blocked = result?.blocked || ['assisted_required', 'not_implemented', 'needs_human_approval'].includes(result?.status);
     const status = blocked ? (this.store.getJobCommit?.(job) ? 'awaiting_verification' : 'needs_attention') : verified ? 'completed' : 'awaiting_verification';
     this.store.transaction(()=>{
+      const draft = status==='awaiting_verification'?observeRemoteDraft({store:this.store,config:this.config,job,result,
+        authorize:(platform,op)=>this._isOperationAllowed(platform,op)}):null;
       this.store.setClaimedJobStatus(job, status, status === 'completed' ? null : result?.reason || 'Resultado externo não confirmado.');
       if(job.kind==='reply-buyer'&&job.payload?.messageId)this.store.setMessageDelivery?.(job.payload.messageId,status==='completed'?'sent':status);
       this.store.recordEvidence({
         entityType: 'job', entityId: job.id, action: job.kind, status,
-        details: { platform: job.platform, attempt:job.attempts, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,listingStatus:result?.evidence?.listingStatus||null,messageExternalId:result?.messageExternalId||null },
+        details: { platform: job.platform, attempt:job.attempts, resultStatus: result?.status ?? 'unknown', verified: status === 'completed',externalUrl:result?.listingUrl||null,listingStatus:result?.evidence?.listingStatus||null,messageExternalId:result?.messageExternalId||null,
+          ...(draft?{draftActivationQueued:draft.activationQueued}:{}) },
       });
+      if(draft&&!draft.activationQueued)void this._notifySeller(`${job.platform==='olx'?'OLX':'Facebook Marketplace'} deixou o anúncio como rascunho. A publicação está pendente.`, 'publish-draft:' + job.id);
     });
     return { job: this.store.getJob(job.id), result };
   }

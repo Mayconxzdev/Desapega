@@ -1,5 +1,5 @@
 {
-  "desapega-triage": { "contract": "buyer-category", "provider": "openrouter", "model": "openrouter/free", "fallback": "deterministic" },
+  "desapega-triage": { "contract": "buyer-category", "provider": "free-cloud", "model": null, "fallback": "deterministic" },
   "desapega-negotiate": { "contract": "offer-policy", "provider": null, "model": null, "fallback": "deterministic" },
   "desapega-compose": { "contract": "verified-facts", "provider": null, "model": null, "fallback": "deterministic" },
   "desapega-vision": { "contract": "verified-dom", "provider": null, "model": null, "fallback": "supervised" }

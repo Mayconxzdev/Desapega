@@ -64,7 +64,9 @@ try{
  const errors=[];page.on('pageerror',err=>errors.push(err.message));
  await page.goto(base,{waitUntil:'networkidle'});
  const later=page.getByRole('button',{name:'Concluir depois'});if(await later.isVisible())await later.click();
- await page.getByRole('button',{name:/Ferramentas avan.adas/i}).click();
+ await page.getByRole('button',{name:'Configurações',exact:true}).click();
+ await page.getByText('Suporte e manutenção',{exact:true}).click();
+ await page.getByText('Diagnóstico e ferramentas avançadas',{exact:true}).click();
  const panel=page.getByRole('region',{name:'Equipe cooperativa'});await panel.waitFor({state:'visible',timeout:15000});
  for(const role of ['vendedor','produtor','publicador','negociador','vigia','supervisor','auditor'])assert.match(await panel.innerText(),new RegExp(role,'i'));
  assert.deepEqual(errors,[]);

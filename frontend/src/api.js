@@ -101,6 +101,7 @@ export const api = {
 
   // Anúncios & Fila de Trabalho
   listListings: () => request('/api/listings'),
+  discoverListings: () => request('/api/listings/discover', { method: 'POST', body: '{}' }),
   pauseListing: (id) =>
     request(`/api/listings/${encodeURIComponent(id)}/pause`, { method: 'POST', body: '{}' }),
   resumeListing:id=>request('/api/listings/'+encodeURIComponent(id)+'/resume',{method:'POST',body:'{}'}),
@@ -137,7 +138,7 @@ export const api = {
   startFreeCloudOAuth: consent=>request('/api/ai/free-cloud/oauth/start',{method:'POST',body:JSON.stringify({consent})}),
   freeCloudOAuthStatus: ()=>request('/api/ai/free-cloud/oauth/status'),
   cancelFreeCloudOAuth: ()=>request('/api/ai/free-cloud/oauth/cancel',{method:'POST',body:'{}'}),
-  connectFreeCloud: (apiKey,consent) => request('/api/ai/free-cloud/connect',{method:'POST',body:JSON.stringify({apiKey,consent})}),
+  connectFreeCloud: (apiKey,consent,options={}) => request('/api/ai/free-cloud/connect',{method:'POST',body:JSON.stringify({apiKey,consent,...options})}),
   testFreeCloud: () => request('/api/ai/free-cloud/test',{method:'POST',body:'{}'}),
   disconnectFreeCloud: () => request('/api/ai/free-cloud/disconnect',{method:'POST',body:'{}'}),
   aiProvisionStatus: () => request('/api/ai/provision/status'),

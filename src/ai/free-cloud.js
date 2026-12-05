@@ -1,14 +1,14 @@
 import { encryptSecret, decryptSecret } from '../security.js';
 import {createHmac,randomBytes} from 'node:crypto';
-import {cloudClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
-import {providerKey} from './provider-connect.js';
+import {commercialClassificationRequest,parseBuyerCategory} from './buyer-agent-contract.js';
+import {PROVIDER_CONNECT,FREE_CLOUD_PROVIDERS,freeCloudProvider,providerKey} from './provider-connect.js';
+import {cloudAccountId,cloudInferenceRequest,inspectCloudProvider} from './cloud-provider-requests.js';
 
-export const FREE_CLOUD_MODEL = 'openrouter/free';
-const KEY = 'ai.freeCloud.openrouter.key';
-const LEDGER = 'ai.freeCloud.ledger';
-const HEALTH = 'ai.freeCloud.health';
-const KEY_INFO = 'https://openrouter.ai/api/v1/key';
-const URL = 'https://openrouter.ai/api/v1/chat/completions';
+export const FREE_CLOUD_MODEL = PROVIDER_CONNECT.model;
+const SELECTION='ai.freeCloud.provider';
+const keyFor=provider=>'ai.freeCloud.'+provider.id+'.key';
+const ledgerFor=provider=>provider.id==='openrouter'?'ai.freeCloud.ledger':'ai.freeCloud.'+provider.id+'.ledger';
+const healthFor=provider=>provider.id==='openrouter'?'ai.freeCloud.health':'ai.freeCloud.'+provider.id+'.health';
 const MAX_DAILY = 45;
 const MAX_MINUTE = 18;
 const MAX_OUTPUT = 220;
@@ -26,82 +26,107 @@ export class FreeCloudGateway {
     this.generation=0;
     this.cacheSalt=randomBytes(32);
   }
-  configure(rawKey) {
+  #provider(){
+    return freeCloudProvider(this.store?.getSetting(SELECTION,'openrouter'))??PROVIDER_CONNECT;
+  }
+  #forget(provider){
+    this.store.deleteSetting(keyFor(provider));
+    this.store.deleteSetting(healthFor(provider));
+  }
+  configure(rawKey,{provider:id,accountId=null}={}) {
     if (!this.store) throw new Error('Store obrigatório');
+    const previous=this.#provider();
+    const provider=freeCloudProvider(id??(rawKey===null||rawKey===''?previous.id:'openrouter'));
+    if(!provider)throw Error('Provedor inválido');
     if (rawKey === null || rawKey === '') {
+      const disconnectAll=()=>{
+        for(const item of FREE_CLOUD_PROVIDERS)this.#forget(item);
+        this.store.deleteSetting(SELECTION);
+      };
+      if(typeof this.store.transaction==='function')this.store.transaction(disconnectAll);
+      else disconnectAll();
       this.generation++;this.cache.clear();this.inFlight.clear();
-      this.store.deleteSetting(KEY);
-      this.store.deleteSetting(HEALTH);
       return;
     }
-    const key=providerKey(rawKey);
-    if (!key) {
-      throw new Error('Chave OpenRouter inválida');
-    }
+    const key=providerKey(rawKey,provider.id);
+    if(!key)throw Error('Chave inválida');
+    const cloudId=provider.requiresAccountId?cloudAccountId(accountId):null;
+    if(provider.requiresAccountId&&!cloudId)throw Error('Conta inválida');
+    if(provider.availability==='free_plan_unverified')throw Error('Plano gratuito ainda não verificável');
+    const encrypted=encryptSecret(cloudId?JSON.stringify({key,accountId:cloudId}):key,{dataDir:this.dataDir});
+    const activate=()=>{
+      this.store.setSetting(keyFor(provider),encrypted);
+      this.store.deleteSetting(healthFor(provider));
+      if(previous.id!==provider.id){
+        // Conexões gratuitas anteriores permanecem como fallback explicitamente configurado.
+        this.store.setSetting(SELECTION,provider.id);
+      }
+    };
+    if(typeof this.store.transaction==='function')this.store.transaction(activate);
+    else activate();
     this.generation++;this.cache.clear();this.inFlight.clear();
-    this.store.setSetting(KEY, encryptSecret(key, {dataDir:this.dataDir}));
-    this.store.deleteSetting(HEALTH);
   }
   status() {
-    const raw = this.store?.getSetting(LEDGER,{}) || {};
+    const provider=this.#provider();
+    const raw = this.store?.getSetting(ledgerFor(provider),{}) || {};
     const now=this.clock();
-    return {configured: Boolean(this.store?.getSetting(KEY,null)), model: FREE_CLOUD_MODEL,
+    return {configured: Boolean(this.store?.getSetting(keyFor(provider),null)), provider:provider.id,model:provider.model,providers:FREE_CLOUD_PROVIDERS,
+      connectedProviders:FREE_CLOUD_PROVIDERS.filter(item=>Boolean(this.store?.getSetting(keyFor(item),null))).map(item=>item.id),
       dailyRequests: raw.day===utcDay(now)?raw.count:0, dailyLimit:MAX_DAILY,
-      cooldownUntil: Number(raw.cooldownUntil)||0, health:this.store?.getSetting(HEALTH,null)??null};
+      cooldownUntil: Number(raw.cooldownUntil)||0, health:this.store?.getSetting(healthFor(provider),null)??null};
   }
-  #key() {
-    try { return decryptSecret(this.store?.getSetting(KEY,null),{dataDir:this.dataDir}); } catch { return null; }
+  #credentials(provider){
+    try{
+      const secret=decryptSecret(this.store?.getSetting(keyFor(provider),null),{dataDir:this.dataDir});
+      const value=provider.requiresAccountId?JSON.parse(secret):{key:secret};
+      if(!providerKey(value?.key,provider.id)||(provider.requiresAccountId&&!cloudAccountId(value.accountId)))return null;
+      return value;
+    }catch{return null;}
   }
-  #health(state, details={}) {
+  #health(provider,state,details={}) {
     const result={state,checkedAt:this.clock(),...details};
-    this.store?.setSetting(HEALTH,result);
+    this.store?.setSetting(healthFor(provider),result);
     return result;
   }
-  async #inspect(key,signal) {
-    if(typeof key!=='string'||!key)return {state:'not_configured'};
-    try {
-      const res=await this.fetcher(KEY_INFO,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+key},signal});
-      if(!res.ok)return {state:[401,403].includes(res.status)?'invalid_key':'unavailable'};
-      const {data}=await res.json();
-      if(data?.is_free_tier!==true||data.is_management_key===true||data.is_provisioning_key===true)return {state:'ineligible_account'};
-      const remaining=data?.free_model_daily_requests?.remaining;
-      if(!Number.isSafeInteger(remaining)||remaining<0)return {state:'quota_unknown'};
-      return {state:remaining===0?'quota_exhausted':'eligible',remaining};
-    } catch {return {state:'unavailable'};}
-  }
-  async connect(rawKey,{signal=null}={}) {
-    const key=providerKey(rawKey);
+  async connect(rawKey,{signal=null,provider:id='openrouter',accountId=null}={}) {
+    const provider=freeCloudProvider(id);
+    if(!provider)return {state:'invalid_provider'};
+    const key=providerKey(rawKey,id);
     if(!key)return {state:'invalid_key'};
+    const cloudId=provider.requiresAccountId?cloudAccountId(accountId):null;
+    if(provider.requiresAccountId&&!cloudId)return {state:'invalid_account'};
     const timeout=AbortSignal.timeout(8000);
     const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
-    const check=await this.#inspect(key,requestSignal);
+    const check=await inspectCloudProvider(provider,{key,accountId:cloudId},{fetcher:this.fetcher,signal:requestSignal});
     if(requestSignal.aborted)return {state:'unavailable'};
     if(!['eligible','quota_exhausted'].includes(check.state))return check;
-    this.configure(key);
-    return this.#health(check.state,{remaining:check.remaining});
+    this.configure(key,{provider:id,accountId:cloudId});
+    return this.#health(provider,check.state,check.remaining===undefined?{}:{remaining:check.remaining});
   }
-  #hasBudget() {
-    const now=this.clock(),raw=this.store?.getSetting(LEDGER,{})||{};
+  #hasBudget(provider) {
+    const now=this.clock(),raw=this.store?.getSetting(ledgerFor(provider),{})||{};
     return (raw.day!==utcDay(now)||(Number(raw.count)||0)<MAX_DAILY)&&
       (Array.isArray(raw.recent)?raw.recent:[]).filter(t=>Number.isFinite(t)&&t>now-60000).length<MAX_MINUTE&&
       !(Number(raw.cooldownUntil)>now);
   }
-  #reserve() {
+  #reserve(provider) {
     if (!this.store) return false;
     const work=()=>{
       const now=this.clock(), day=utcDay(now);
-      const old=this.store.getSetting(LEDGER,{})||{};
+      const ledger=ledgerFor(provider);
+      const old=this.store.getSetting(ledger,{})||{};
       const count=old.day===day?Number(old.count)||0:0;
       const recent=(Array.isArray(old.recent)?old.recent:[]).filter(t=>Number.isFinite(t)&&t>now-60000);
       if(count>=MAX_DAILY||recent.length>=MAX_MINUTE||Number(old.cooldownUntil)>now)return false;
-      this.store.setSetting(LEDGER,{day,count:count+1,recent:[...recent,now],cooldownUntil:0});
+      this.store.setSetting(ledger,{day,count:count+1,recent:[...recent,now],cooldownUntil:0});
       return true;
     };
     return typeof this.store.transaction==='function'?this.store.transaction(work):work();
   }
-  #cooldown(ms) {
-    const raw=this.store.getSetting(LEDGER,{})||{};
-    this.store.setSetting(LEDGER,{...raw,cooldownUntil:Math.max(Number(raw.cooldownUntil)||0,this.clock()+ms)});
+  #cooldown(provider,ms) {
+    const ledger=ledgerFor(provider);
+    const raw=this.store.getSetting(ledger,{})||{};
+    this.store.setSetting(ledger,{...raw,cooldownUntil:Math.max(Number(raw.cooldownUntil)||0,this.clock()+ms)});
   }
   #cacheKey(text,key){
     return createHmac('sha256',this.cacheSalt).update(key).update('\0').update(text).digest('hex');
@@ -117,53 +142,70 @@ export class FreeCloudGateway {
     while(this.cache.size>128)this.cache.delete(this.cache.keys().next().value);
   }
   async chat(messages,{signal,timeoutMs=12000,cacheClassification=false,mayDispatch=()=>true,onAttempt}={}) {
-    const request=cloudClassificationRequest(messages);
+    const request=commercialClassificationRequest(messages);
     if(!request)return null;
     if(signal?.aborted||!mayDispatch())return null;
-    const key=this.#key();
-    if(typeof key!=='string'||!key)return null;
-    const cacheId=cacheClassification?this.#cacheKey(request[1].content,key):null;
-    const cached=cacheId?this.#cacheGet(cacheId):null;
-    if(cached)return {provider:'free-cloud-cache',model:FREE_CLOUD_MODEL,text:cached,fallback:false};
+    const primary=this.#provider();
+    const candidates=[primary,...FREE_CLOUD_PROVIDERS.filter(item=>item.id!==primary.id)];
     const generation=this.generation;
-    const flightId=cacheId&&!signal?cacheId+":"+String(timeoutMs):null;
-    if(flightId&&this.inFlight.has(flightId))return this.inFlight.get(flightId);
-    if(!this.#hasBudget())return null;
-    onAttempt?.();
-    const work=this.#infer(request,key,{signal,timeoutMs,cacheId,generation,mayDispatch});
-    if(!flightId)return work;
-    this.inFlight.set(flightId,work);
-    try{return await work;}finally{if(this.inFlight.get(flightId)===work)this.inFlight.delete(flightId);}
+    for(const provider of candidates){
+      // Fallback apenas entre contas que o titular conectou com plano gratuito comprovado.
+      if(signal?.aborted||this.generation!==generation||!mayDispatch())return null;
+      const credentials=this.#credentials(provider);
+      if(!credentials)continue;
+      const cacheId=cacheClassification?this.#cacheKey(request[1].content,credentials.key):null;
+      const cached=cacheId?this.#cacheGet(cacheId):null;
+      if(cached)return {provider:'free-cloud-cache',cloudProvider:provider.id,model:provider.model,text:cached,fallback:provider.id!==primary.id};
+      if(!this.#hasBudget(provider))continue;
+      const flightId=cacheId&&!signal?cacheId+":"+String(timeoutMs):null;
+      const existing=flightId?this.inFlight.get(flightId):null;
+      if(!existing)onAttempt?.();
+      const work=existing??this.#infer(provider,credentials,request,{signal,timeoutMs,cacheId,generation,mayDispatch});
+      if(flightId&&!existing)this.inFlight.set(flightId,work);
+      let result=null;
+      try{result=await work;}finally{if(flightId&&!existing&&this.inFlight.get(flightId)===work)this.inFlight.delete(flightId);}
+      if(result)return {...result,fallback:provider.id!==primary.id};
+    }
+    return null;
   }
-  async #infer(request,key,{signal,timeoutMs,cacheId,generation,mayDispatch}){
+  async #infer(provider,credentials,request,{signal,timeoutMs,cacheId,generation,mayDispatch}){
+    const stillCurrent=()=>{
+      if(this.generation!==generation)return false;
+      const current=this.#credentials(provider);
+      return current?.key===credentials.key&&current.accountId===credentials.accountId;
+    };
     try {
       const timeout=AbortSignal.timeout(Math.max(1,Math.min(15000,Number(timeoutMs)||12000)));
       const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
-      const check=await this.#inspect(key,requestSignal);
-      if(this.generation!==generation||this.#key()!==key)return null;
-      this.#health(check.state,check.remaining===undefined?{}:{remaining:check.remaining});
+      const check=await inspectCloudProvider(provider,credentials,{fetcher:this.fetcher,signal:requestSignal});
+      if(!stillCurrent())return null;
+      this.#health(provider,check.state,check.remaining===undefined?{}:{remaining:check.remaining});
       if(check.state!=='eligible'){
-        if(['invalid_key','ineligible_account'].includes(check.state))this.#cooldown(3600000);
-        else this.#cooldown(60000);
+        if(['invalid_key','ineligible_account','free_plan_unverified'].includes(check.state))this.#cooldown(provider,3600000);
+        else this.#cooldown(provider,60000);
         return null;
       }
-      if(requestSignal.aborted||!mayDispatch()||!this.#reserve())return null;
-      const res=await this.fetcher(URL,{method:'POST',redirect:'error',
-        headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+      const inference=cloudInferenceRequest(provider,credentials,request,MAX_OUTPUT);
+      if(!inference||requestSignal.aborted||!mayDispatch()||!this.#reserve(provider))return null;
+      const res=await this.fetcher(inference.url,{method:'POST',redirect:'error',
+        headers:{Authorization:'Bearer '+credentials.key,'Content-Type':'application/json'},
         signal:requestSignal,
-        body:JSON.stringify({model:FREE_CLOUD_MODEL,messages:request,max_tokens:MAX_OUTPUT,
-          temperature:0,provider:{max_price:{prompt:0,completion:0,request:0},data_collection:'deny'}})});
-      if(this.generation!==generation||this.#key()!==key||!mayDispatch())return null;
-      if(!res.ok){ if(res.status===429)this.#cooldown(60000);else if([401,402,403].includes(res.status))this.#cooldown(3600000);else if(res.status>=500)this.#cooldown(15000);return null; }
+        body:JSON.stringify(inference.body)});
+      if(!stillCurrent()||!mayDispatch())return null;
+      if(!res.ok){ if(res.status===429)this.#cooldown(provider,60000);else if([401,402,403].includes(res.status))this.#cooldown(provider,3600000);else if(res.status>=500)this.#cooldown(provider,15000);return null; }
       const body=await res.json();
-      if(this.generation!==generation||this.#key()!==key)return null;
-      if(body?.usage?.cost!==0){this.#cooldown(86400000);this.#health('cost_unverified');return null;}
+      if(!stillCurrent()||!mayDispatch())return null;
+      if(provider.id==='openrouter'&&body?.usage?.cost!==0){
+        this.#cooldown(provider,86400000);this.#health(provider,'cost_unverified');return null;
+      }
+      if(provider.id==='cloudflare'&&body?.model&&body.model!==provider.model){
+        this.#health(provider,'invalid_response');return null;
+      }
       const text=parseBuyerCategory(body?.choices?.[0]?.message?.content);
-      if(!text){this.#health('invalid_response');return null;}
-      if(this.generation!==generation||this.#key()!==key)return null;
-      this.#health('inference_ok',{remaining:Math.max(0,check.remaining-1)});
+      if(!text){this.#health(provider,'invalid_response');return null;}
+      this.#health(provider,'inference_ok',check.remaining===undefined?{}:{remaining:Math.max(0,check.remaining-1)});
       if(cacheId&&text!=='unknown')this.#cachePut(cacheId,text);
-      return {provider:'free-cloud',model:FREE_CLOUD_MODEL,text:text.trim(),fallback:false};
+      return {provider:'free-cloud',cloudProvider:provider.id,model:provider.model,text,fallback:false};
     } catch { return null; }
   }
 }

@@ -102,13 +102,13 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | W7.2 | [x] DISPENSADO | OpenClaw não obrigatório no perfil leve; manter laboratório existente, core nativo validado | sidecar leve 7 papéis, HTTP/UI/MCP; sem ativar OpenClaw |
 | W8.1 | [x] QA_OK | Status/identidade exata; rascunho nunca é ativo; item novo só com baseline e ID único | 575/575, release 4871f21fd561; Chromium interceptado, não conta real |
 | W8.2 | [ ] PARCIAL | Nova intenção de disponibilidade pode ativar mesmo rascunho com ID/URL/título/preço confirmados, 6/6 Chromium; automático pós-commit original ainda falta | d12074b; conta real C02 pendente |
-| W8.3 | [ ] PARCIAL | Browser/extensão por operação, ambas plataformas | FB histórico |
+| W8.3 | [ ] PARCIAL | Companion incluído e status do host nativo melhorado; registro Brave local aponta para manifesto ausente. Sem ID de extensão real/heartbeat nem leitura/escrita por conta legítima | PC-casa 05/12: extensão conectada=false, bridge clients=0; nenhuma evasão de bloqueio |
 | W9.1 | [ ] PARCIAL | Intervalo de inbox 20min ajustável 5–60min e preferência UI, 12/12 focal; regressão final em curso | 4794689 |
 | W9.2 | [ ] PARCIAL | Inbox/IDs/dedup e reconciliação existentes; leitura real nas duas contas não demonstrada | scheduler e conversation-runtime |
 | W10.1 | [ ] PARCIAL | Guard comercial em respostas automáticas/manuais; sellerCounter só pelo titular e piso revalidado; 19/19 focal | f03715d, 36385af |
 | W10.2 | [ ] PARCIAL | Mensagem de origem e preço/fatos revalidados pré-commit, eco/reconciliação externa ainda exige conta real | f03715d, 36385af |
 | W11 | [ ] PARCIAL | Cinco variantes PT-BR e similaridade das últimas 3, sem inferência extra; teste focal verde | 608d453 |
-| W6+.1 | [ ] PENDENTE | Multiconexão e rotas gratuitas comprovadas | W6 OpenRouter somente |
+| W6+.1 | [ ] PARCIAL | Multiconexão OpenRouter/Cloudflare, seleção UI e fallback seguro testados por fixtures; Groq exposto mas conta free sem atestação é bloqueada. Provas de inferência real por conta e terceira rota pendentes | PC-casa 05/12: teste cloud 4/4, sem custo por simulação; commercialProof=false |
 | W6+.2 | [x] DISPENSADO | Fluxo aprovado usa texto e fotos. Voz sai da interface e do runtime padrão. | Evidência histórica de voz em 7aef9a6 |
 | W6+.3 | [ ] PARCIAL | OmniRoute opcional com rota real zero custo ou dispensar | standalone/smoke W5 |
 | W12.1 | [x] QA_OK | Sete métricas com denominador e sem sucesso vazio; 609/609 regressão, ainda sem amostra comercial real | 23fe548, f00d359; commercialProof=false |
@@ -121,9 +121,9 @@ QA_OK abaixo é histórico técnico comprovado documentalmente em fa30bed, não 
 | C05 | [ ] PENDENTE | Editar/encerrar ambas com readback | QA |
 | C06 | [ ] PENDENTE | Venda real confirmada e encerrada | W3 QA |
 | D01 | [ ] PENDENTE | Instalação limpa em PC destino, login/QR | histórico parcial |
-| D02 | [ ] PARCIAL | NSIS, hash, extração e UIA física no SERVIDOR aprovados; upgrade/uninstall e preservação de dados em outro Windows ainda pendentes | f00d359; NotSigned |
+| D02 | [ ] PARCIAL | NSIS novo Windows casa 41.080.797 B, 2653/2653 hashes de sidecar, UI/HTTP/MCP e Native Messaging 1/1; upgrade/uninstall e janela nativa deste candidato ainda pendentes com porta 4177 em uso | f00d359 histórico; candidato 05/12 SHA256 D82101482EFAFC89F5DB15F17CDF590FBED9389B51DB35760F8CC618BB4736B1; NotSigned |
 | D03 | [ ] PENDENTE | Inferência real gratuita, L3 sem chave/Ollama | W5/W6 QA |
-| D04 | [x] QA_OK | Homologação técnica 609/609 em 154 arquivos, zero falhas/skips, npm audit produção 0/0; CI Windows/Linux/OpenClaw/build verdes; D01/02 e C01–C06 reais pendentes | f00d359; fonte 741f7fe647fc769bb97c118615fc4a57b91704357f95859d0ab2479c963a2480 |
+| D04 | [x] QA_OK | Base f00d359 609/609, CI 4/4 verde; no PC casa revisão nova 632/632 em 163 arquivos, 0 falhas/skips/cancelamentos/TODO, Python 3/3, Rust/MSVC 3/3, npm audit produção 0/0; NSIS novo 2653/2653 hashes e smoke UI/HTTP/MCP. CI desta nova revisão ainda não executado, sem C02–C06 | Base f00d359 CI; novo candidato local SHA D82101482EFAFC89F5DB15F17CDF590FBED9389B51DB35760F8CC618BB4736B1; commercialProof=false |
 | A4 | [ ] PENDENTE | 72h reais, gates e amostra comercial | nunca fixture |
 
 Formato de transição: ID | estado anterior → novo | agente | UTC | base/commit | arquivos | teste/comando n/n + falhas/skips | tipo de prova | artefato e SHA256 | risco | próximo ID | lease liberado. Subitem novo só por lacuna independente comprovada, sem renumerar. Não marcar feito por mera instalação de biblioteca.

@@ -24,7 +24,9 @@ export class OpenRouterOAuth {
   cancel(){if(this.active)this.#finish(this.active,'cancelled');return this.status();}
   async start(){
     if(this.active)return this.active.url?{...this.status(),authorizationUrl:this.active.url}:this.status();
-    const entry={verifier:nonce(),state:nonce(),callbackNonce:nonce(),path:'/api/ai/oauth/callback',controller:new AbortController(),url:null};
+    // OpenRouter may replace callback query parameters and omits state on denial.
+    // A random path binds both responses to the attempt independently of that query.
+    const entry={verifier:nonce(),state:nonce(),path:'/api/ai/oauth/callback/'+nonce(),controller:new AbortController(),url:null};
     const server=createServer({maxHeaderSize:8192,requestTimeout:10000,headersTimeout:5000},(req,res)=>{void this.#callback(entry,req,res);});
     entry.server=server;server.maxConnections=8;this.active=entry;this.last={state:'starting'};
     try{
@@ -34,10 +36,9 @@ export class OpenRouterOAuth {
       entry.host='127.0.0.1:'+server.address().port;
       const url=new URL(AUTH_URL);
       const callback=new URL(entry.path,'http://'+entry.host);
-      callback.searchParams.set('callback_nonce',entry.callbackNonce);
       url.search=new URLSearchParams({callback_url:callback.href,state:entry.state,
         code_challenge:createHash('sha256').update(entry.verifier).digest('base64url'),code_challenge_method:'S256',
-        key_label:'Desapega',limit:'0',expiration:'never'}).toString();
+        key_label:'Desapega',expiration:'never'}).toString();
       entry.url=url.href;this.last={state:'awaiting'};
       entry.timer=setTimeout(()=>this.#finish(entry,'expired'),this.ttlMs);entry.timer.unref();
       return {...this.status(),authorizationUrl:entry.url};
@@ -48,9 +49,12 @@ export class OpenRouterOAuth {
     try{url=new URL(req.url,'http://'+entry.host);}catch{return reply(res,400,'Solicitação inválida.');}
     if(this.active!==entry||req.method!=='GET'||req.headers.host!==entry.host||url.origin!=='http://'+entry.host||url.pathname!==entry.path||req.socket.remoteAddress!=='127.0.0.1'||this.last.state!=='awaiting')return reply(res,404,'Solicitação não encontrada.');
     const code=url.searchParams.get('code');
-    if(url.searchParams.getAll('callback_nonce').length!==1||!equal(url.searchParams.get('callback_nonce'),entry.callbackNonce))return reply(res,400,'Autorização inválida. Volte ao Desapega.');
-    if(url.searchParams.has('error')&&!code){reply(res,200,'Autorização cancelada. Volte ao Desapega.');this.#finish(entry,'denied');return;}
-    if(url.searchParams.getAll('state').length!==1||!equal(url.searchParams.get('state'),entry.state)||url.searchParams.getAll('code').length!==1||typeof code!=='string'||!code||code.length>1024||/\s/.test(code))return reply(res,400,'Autorização inválida. Volte ao Desapega.');
+    if(url.searchParams.getAll('error').length===1&&!url.searchParams.has('code')){
+      const states=url.searchParams.getAll('state');
+      if(states.length>1||(states.length===1&&!equal(states[0],entry.state)))return reply(res,400,'Autorização inválida. Volte ao Desapega.');
+      reply(res,200,'Autorização cancelada. Volte ao Desapega.');this.#finish(entry,'denied');return;
+    }
+    if(url.searchParams.has('error')||url.searchParams.getAll('state').length!==1||!equal(url.searchParams.get('state'),entry.state)||url.searchParams.getAll('code').length!==1||typeof code!=='string'||!code||code.length>1024||/\s/.test(code))return reply(res,400,'Autorização inválida. Volte ao Desapega.');
     this.last={state:'exchanging'};reply(res,200,'Autorização recebida. Volte ao Desapega para conferir o resultado.');
     try{
       const signal=AbortSignal.any([entry.controller.signal,AbortSignal.timeout(15000)]);

@@ -408,7 +408,7 @@ export class BrowserCapabilityManager {
           health[label]={reason:classified.code,retryAt:Date.now()+60_000};
           this.writeLaunchHealth(profileDir,health);
         }
-        // Pode trocar de navegador para contornar bloqueio anti-bot ou permissão negada
+        // Restrições externas não são falha de inicialização: interromper sem tentar outro navegador para evasão.
         if ([FAILURE_REASONS.PLATFORM_BLOCK,FAILURE_REASONS.PERMISSION_DENIED,FAILURE_REASONS.NOT_LOGGED_IN,FAILURE_REASONS.DNS_ERROR].includes(classified.code)) {
           this.releaseProfileLock(profileDir, fencingToken);
           throw err;

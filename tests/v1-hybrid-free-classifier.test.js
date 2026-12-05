@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {AiRouter} from '../src/ai/router.js';
+import {FREE_CLOUD_MODEL} from '../src/ai/free-cloud.js';
 import {buyerClassificationMessages} from '../src/ai/buyer-agent-contract.js';
 
 const digest='a'.repeat(64), tag='approved:local', msg=buyerClassificationMessages('Pode esclarecer isso?');
@@ -37,7 +38,7 @@ test('free-cloud buyer classification uses verified local HTTP fallback and rech
 });
 test('cloud success, strict cloud diagnostic and low RAM never invoke local fallback',async t=>{
  const f=await fixture(t);
- f.state.cloudResult={provider:'free-cloud',model:'openrouter/free',text:'condition'};
+ f.state.cloudResult={provider:'free-cloud',model:FREE_CLOUD_MODEL,text:'condition'};
  assert.equal((await f.router.chat(msg,opts)).provider,'free-cloud');
  f.state.cloudResult=null;
  assert.equal((await f.router.chat(msg,{...opts,strictProvider:true})).provider,'deterministic');
